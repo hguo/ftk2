@@ -366,6 +366,56 @@ void test_resultant_mixed_degree() {
     ASSERT_TRUE(res != 0);
 }
 
+void test_resultant_large_crt() {
+    std::cout << "  resultant_large_crt" << std::endl;
+    // These determinants are much larger than __int128, so they exercise
+    // modular determinant evaluation and signed CRT reconstruction.
+    // Oracle: the Sylvester determinant, evaluated independently with
+    // exact integer arithmetic (SymPy's sylvester().det()).
+
+    // Res(x - A, x^3 + C) = A^3 + C.  With A = 2^40 and |C| = 2^126,
+    // the sign is the sign of C because |C| > A^3.
+    {
+        __int128 A = ((__int128)1) << 40;
+        __int128 f[8] = {-A, 1};
+        __int128 g[8] = {-((__int128)1 << 126), 0, 0, 1};
+        ASSERT_EQ(resultant_sign_i128(f, 1, g, 3), -1);
+        g[0] = ((__int128)1 << 126);
+        ASSERT_EQ(resultant_sign_i128(f, 1, g, 3), 1);
+    }
+
+    // Res(x - A, x^5 + C) = A^5 + C.  A = 2^20 gives A^5 = 2^100,
+    // so C = -2^126 makes the determinant negative (degree sum 6).
+    {
+        __int128 A = ((__int128)1) << 20;
+        __int128 f[8] = {-A, 1};
+        __int128 g[8] = {-((__int128)1 << 126), 0, 0, 0, 0, 1};
+        ASSERT_EQ(resultant_sign_i128(f, 1, g, 5), -1);
+    }
+
+    // A shared linear factor makes the determinant exactly zero even
+    // though naive Bareiss intermediates overflow __int128.
+    {
+        __int128 B = ((__int128)1) << 20;
+        __int128 C = ((__int128)1) << 100;
+        __int128 f[8] = {-B * C, C, -B, 1};  // (x-B)(x^2+C)
+        __int128 g[8] = { B * C, -C, -B, 1};  // (x-B)(x^2-C)
+        ASSERT_EQ(resultant_sign_i128(f, 3, g, 3), 0);
+    }
+
+    // Regression for the old Bareiss overflow at this 3x3 determinant:
+    // |det| = 325130020445249512305489482016530768530648785382415609
+    //         1605838196966589570215330585824154651776824074763553996800,
+    // sign -1.  The leading coefficients are negative in both inputs.
+    {
+        __int128 f[8] = {2314850208468434944LL, 3023041249872445440LL,
+                         162974011515469824LL, -6764688115287195648LL};
+        __int128 g[8] = {2140898672861249536LL, 2905666184584101888LL,
+                         2096144151564255232LL, 966585070024392704LL};
+        ASSERT_EQ(resultant_sign_i128(f, 3, g, 3), -1);
+    }
+}
+
 // ============================================================================
 // poly_gcd_full_i128 tests
 // ============================================================================
@@ -807,7 +857,7 @@ void test_constructed_cases() {
        RUNTAG(V, W, 7, 2, 1, "T2_Q3+_D11"); }
     {  int V[4][3] = {{-2,-2,2},{-3,0,3},{1,2,-1},{3,-3,-2}};
        int W[4][3] = {{2,0,-2},{0,-2,0},{0,-1,0},{1,1,1}};
-       RUNTAG(V, W, 8, 1, 0, "T2_Q3-_D12"); }
+       RUNTAG(V, W, 8, 2, 1, "T2_Q3-_D12"); }
     {  int V[4][3] = {{2,2,-2},{0,0,3},{2,-1,2},{1,0,1}};
        int W[4][3] = {{2,1,-2},{-3,1,-3},{-2,1,-2},{3,-2,3}};
        RUNTAG(V, W, 9, 2, 1, "T2_Q3+_TN_D00"); }
@@ -946,6 +996,31 @@ void test_content_reduce_neg_degree() {
     ASSERT_EQ(p[0], (__int128)99);
 }
 
+void test_int128_min_magnitude_helpers() {
+    std::cout << "  int128_min_magnitude_helpers" << std::endl;
+    const __int128 mn = -((__int128)(((unsigned __int128)1 << 127) - 1)) - 1;
+    const __int128 mx =  (__int128)(((unsigned __int128)1 << 127) - 1);
+
+    // The exact magnitude 2^127 is not representable; helpers must not
+    // negate INT128_MIN in signed arithmetic (UBSan reproducer).
+    ASSERT_EQ(pvs_abs128(mn), mx);
+    ASSERT_EQ(pvs_abs128(-5), (__int128)5);
+    ASSERT_EQ(gcd_i128(mn, 0), mx);
+    ASSERT_EQ(gcd_i128(mn, mn), mx);
+    ASSERT_EQ(gcd_i128(-12, 18), (__int128)6);
+
+    __int128 p[4] = {mn, 0, mn, 0};
+    content_reduce_i128(p, 3);
+    ASSERT_EQ(p[0], (__int128)-1);
+    ASSERT_EQ(p[1], (__int128)0);
+    ASSERT_EQ(p[2], (__int128)-1);
+    ASSERT_EQ(p[3], (__int128)0);
+
+    // -2^127 (x^3 + 1): discriminant sign is that of x^3+1, i.e. negative.
+    __int128 P[4] = {mn, 0, 0, mn};
+    ASSERT_EQ(discriminant_sign_i128(P), -1);
+}
+
 // ============================================================================
 // effective_degree_i128 tests
 // ============================================================================
@@ -1055,6 +1130,19 @@ void test_poly_exact_div_neg_leading() {
     ASSERT_EQ(dq, 1);
     ASSERT_EQ(q[0], (__int128)1);
     ASSERT_EQ(q[1], (__int128)1);
+}
+
+void test_poly_exact_div_zero_dividend() {
+    std::cout << "  poly_exact_div_zero_dividend" << std::endl;
+    // Zero polynomial divided by a higher-degree exact divisor has the
+    // zero polynomial as quotient.  Degree must stay at 0 (not -1), since
+    // downstream sign evaluation indexes coefficient arrays by degree.
+    __int128 f[8] = {};
+    __int128 g[8] = {2, -2, 1};
+    __int128 q[8] = {};
+    int dq = poly_exact_div_i128(f, 0, g, 2, q);
+    ASSERT_EQ(dq, 0);
+    ASSERT_EQ(q[0], (__int128)0);
 }
 
 // ============================================================================
@@ -1339,6 +1427,51 @@ void test_prem_neg_leading() {
     ASSERT_EQ(exp, 2);
     // prem should evaluate to f(3) = 10, content-reduced
     ASSERT_TRUE(r[0] > 0);
+}
+
+void test_prem_i128_large_intermediate() {
+    std::cout << "  prem_i128_large_intermediate" << std::endl;
+    // The second elimination produces a coefficient of about 2^140 before
+    // content reduction.  The exact primitive remainder is -1.
+    // (LLDB reproducer from the former __int128 overflow in prem_i128.)
+    __int128 f[8] = {110160412LL, 237841529LL, 102393495LL};
+    __int128 g[8] = {-95647365497536813LL, -148837733381782856LL};
+    __int128 r[8] = {};
+    int actual_exp = -1;
+    int dr = prem_i128(f, 2, g, 1, r, &actual_exp);
+    ASSERT_EQ(dr, 0);
+    ASSERT_EQ(actual_exp, 2);
+    ASSERT_EQ(r[0], (__int128)-1);
+    for (int i = 1; i < 8; i++) { ASSERT_EQ(r[i], (__int128)0); }
+}
+
+void test_prem_i128_unrepresentable_result() {
+    std::cout << "  prem_i128_unrepresentable_result" << std::endl;
+    auto U128 = [](uint64_t hi, uint64_t lo) -> __int128 {
+        return (__int128)(((unsigned __int128)hi << 64) | (unsigned __int128)lo);
+    };
+    // df = dg = 2.  One elimination gives
+    //   r0 = D*C - A*F,  r1 = D*B - A*E,
+    // and content reduction leaves primitive coefficients of 130 and 128
+    // magnitude bits.  Both exceed INT128_MAX, so the result must be an
+    // explicit error rather than a valid-looking zero remainder.
+    __int128 f[8] = {U128(0x3, 0x0925e4749b575bd1),
+                     U128(0x1, 0x9b1f282e4067c358),
+                     U128(0x1, 0x0e7a269fd95bafc8)};
+    __int128 g[8] = {U128(0x2, 0x80877b6f71e1f6d2),
+                     U128(0x2, 0xa372db8f6e405d93),
+                     U128(0x2, 0xda94e3e8ab73738f)};
+    __int128 r[8] = {};
+    int actual_exp = -1;
+    int dr = prem_i128(f, 2, g, 2, r, &actual_exp);
+    ASSERT_EQ(dr, PVS_POLY_ERROR);
+    ASSERT_EQ(actual_exp, 1);
+    for (int i = 0; i < 8; i++) { ASSERT_EQ(r[i], (__int128)0); }
+
+    // GCD propagates the same explicit failure.
+    __int128 h[4] = {};
+    ASSERT_EQ(poly_gcd_full_i128(f, 2, g, 2, h), PVS_POLY_ERROR);
+    for (int i = 0; i < 4; i++) { ASSERT_EQ(h[i], (__int128)0); }
 }
 
 // ============================================================================
@@ -2537,7 +2670,7 @@ void test_d_cases_3d() {
     // 3D D12: P[k]≡0 (PV curve lies on face)
     { int V[4][3]={{-2,-2,2},{-3,0,3},{1,2,-1},{6,-5,-3}};
       int W[4][3]={{2,0,-2},{0,-2,0},{0,-1,0},{2,3,1}};
-      RUNTAG(V, W, 100012, 1, 0, "T2_Q3-_D12"); }
+      RUNTAG(V, W, 100012, 2, 1, "T2_Q3-_D12"); }
 
     #undef RUNTAG
 }
@@ -2642,6 +2775,7 @@ int main() {
     test_content_reduce_negative();
     test_content_reduce_degree_zero();
     test_content_reduce_neg_degree();
+    test_int128_min_magnitude_helpers();
 
     std::cout << "\n=== effective_degree_i128 ===" << std::endl;
     test_effective_degree();
@@ -2661,12 +2795,15 @@ int main() {
     test_prem_equal_degree();
     test_prem_exact_division();
     test_prem_neg_leading();
+    test_prem_i128_large_intermediate();
+    test_prem_i128_unrepresentable_result();
 
     std::cout << "\n=== poly_exact_div_i128 ===" << std::endl;
     test_poly_exact_div_linear();
     test_poly_exact_div_quadratic();
     test_poly_exact_div_equal_degree();
     test_poly_exact_div_neg_leading();
+    test_poly_exact_div_zero_dividend();
 
     std::cout << "\n=== poly_sqfree_i128 ===" << std::endl;
     test_sqfree_already();
@@ -2707,6 +2844,7 @@ int main() {
     test_resultant_no_shared_root();
     test_resultant_cubic_shared();
     test_resultant_mixed_degree();
+    test_resultant_large_crt();
     test_resultant_constant_f();
     test_resultant_constant_f_neg();
     test_resultant_constant_f_zero();

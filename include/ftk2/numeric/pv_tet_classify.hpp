@@ -657,10 +657,21 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
             return (int)cc.punctures.size() - 1;
         };
 
-        // Pair consecutive D12 endpoints
+        // Pair consecutive D12 endpoints.  The solver may already have found
+        // and paired these same edge punctures (now that zero-face edge
+        // detection is explicit); do not add a duplicate pair.
         for (int i = 0; i + 1 < (int)d12_eps.size(); i += 2) {
             int pi_a = get_or_create_pi(d12_eps[i]);
             int pi_b = get_or_create_pi(d12_eps[i + 1]);
+            bool already_paired = false;
+            for (const auto& pp : cc.pairs) {
+                if ((pp.pi_a == pi_a && pp.pi_b == pi_b) ||
+                    (pp.pi_a == pi_b && pp.pi_b == pi_a)) {
+                    already_paired = true;
+                    break;
+                }
+            }
+            if (already_paired) continue;
             int iv_idx = cc.punctures[pi_a].interval_idx;
             cc.pairs.push_back({pi_a, pi_b, false, false, iv_idx});
         }

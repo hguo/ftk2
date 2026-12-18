@@ -93,8 +93,30 @@ FTK_HOST_DEVICE inline double pvs_epsilon() {
     return DBL_EPSILON;
 }
 
+// Unsigned magnitude and GCD helpers.  These avoid negating INT128_MIN,
+// whose magnitude (2^127) is not representable as a positive __int128.
+FTK_HOST_DEVICE inline unsigned __int128 pvs_abs_i128_u(__int128 x) {
+    return x < 0 ? (unsigned __int128)(-(x + 1)) + 1 : (unsigned __int128)x;
+}
+
+FTK_HOST_DEVICE inline unsigned __int128 pvs_gcd_u128(unsigned __int128 a,
+                                                       unsigned __int128 b) {
+    while (b != 0) {
+        unsigned __int128 t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+// Absolute value with a defined result for INT128_MIN.  The exact magnitude
+// 2^127 does not fit in signed __int128, so saturate to INT128_MAX.  Callers
+// use this for magnitude comparisons, where saturation preserves the
+// "too large" outcome.
 FTK_HOST_DEVICE inline __int128 pvs_abs128(__int128 x) {
-    return x < 0 ? -x : x;
+    const unsigned __int128 int128_max = ((unsigned __int128)1 << 127) - 1;
+    unsigned __int128 m = pvs_abs_i128_u(x);
+    return (m > int128_max) ? (__int128)int128_max : (__int128)m;
 }
 
 // Device-safe min/max for uint64_t (replaces std::min)
@@ -864,12 +886,15 @@ FTK_HOST_DEVICE void compute_tet_QP_i128(const T V[4][3], const T W[4][3],
 
 /**
  * @brief GCD of two __int128 values (Euclidean algorithm, handles negatives).
+ *
+ * The exact gcd can be 2^127 (for example gcd(INT128_MIN, 0)), which is not
+ * representable as a positive __int128.  That one case saturates to
+ * INT128_MAX; all representable gcds are returned exactly.
  */
 FTK_HOST_DEVICE inline __int128 gcd_i128(__int128 a, __int128 b) {
-    if (a < 0) a = -a;
-    if (b < 0) b = -b;
-    while (b) { __int128 t = a % b; a = b; b = t; }
-    return a;
+    const unsigned __int128 int128_max = ((unsigned __int128)1 << 127) - 1;
+    unsigned __int128 g = pvs_gcd_u128(pvs_abs_i128_u(a), pvs_abs_i128_u(b));
+    return (g > int128_max) ? (__int128)int128_max : (__int128)g;
 }
 
 /**
@@ -886,17 +911,28 @@ FTK_HOST_DEVICE inline __int128 gcd_i128(__int128 a, __int128 b) {
 FTK_HOST_DEVICE inline int discriminant_sign_i128(const __int128 P[4]) {
     if (P[3] == 0) return 0;  // not a cubic
 
-    // Step 1: GCD-normalize to minimize coefficient magnitude.
-    __int128 g = gcd_i128(gcd_i128(P[0] < 0 ? -P[0] : P[0],
-                                    P[1] < 0 ? -P[1] : P[1]),
-                           gcd_i128(P[2] < 0 ? -P[2] : P[2],
-                                    P[3] < 0 ? -P[3] : P[3]));
+    // Step 1: GCD-normalize to minimize coefficient magnitude.  Use unsigned
+    // magnitudes so INT128_MIN (whose magnitude is 2^127) is never negated
+    // in signed arithmetic.
+    unsigned __int128 g = pvs_gcd_u128(
+        pvs_gcd_u128(pvs_abs_i128_u(P[0]), pvs_abs_i128_u(P[1])),
+        pvs_gcd_u128(pvs_abs_i128_u(P[2]), pvs_abs_i128_u(P[3])));
     if (g == 0) return 0;
 
-    __int128 a = P[3] / g;   // leading coefficient
-    __int128 b = P[2] / g;
-    __int128 c = P[1] / g;
-    __int128 d = P[0] / g;   // constant term
+    __int128 a, b, c, d;
+    if (g == ((unsigned __int128)1 << 127)) {
+        // Every nonzero coefficient is INT128_MIN; dividing by 2^127 gives -1.
+        a = (P[3] == 0) ? 0 : -1;
+        b = (P[2] == 0) ? 0 : -1;
+        c = (P[1] == 0) ? 0 : -1;
+        d = (P[0] == 0) ? 0 : -1;
+    } else {
+        __int128 sg = (__int128)g;
+        a = P[3] / sg;   // leading coefficient
+        b = P[2] / sg;
+        c = P[1] / sg;
+        d = P[0] / sg;   // constant term
+    }
 
     // Step 2: overflow guard — if any coefficient ≥ 2^30, return 0.
     static constexpr __int128 THRESH = __int128(1) << 30;
@@ -933,13 +969,22 @@ FTK_HOST_DEVICE inline int discriminant_sign_i128(const __int128 P[4]) {
 // Does not change roots.  Mandatory before PRS/resultant to avoid overflow.
 FTK_HOST_DEVICE inline void content_reduce_i128(__int128* poly, int deg) {
     if (deg < 0) return;
-    __int128 g = 0;
+    unsigned __int128 g = 0;
     for (int i = 0; i <= deg; i++) {
-        __int128 v = poly[i] < 0 ? -poly[i] : poly[i];
-        if (g == 0) g = v;
-        else { while (v != 0) { __int128 t = g % v; g = v; v = t; } }
+        unsigned __int128 v = pvs_abs_i128_u(poly[i]);
+        if (v == 0) continue;
+        g = (g == 0) ? v : pvs_gcd_u128(g, v);
     }
-    if (g > 1) for (int i = 0; i <= deg; i++) poly[i] /= g;
+    if (g <= 1) return;
+    if (g == ((unsigned __int128)1 << 127)) {
+        // The only nonzero signed coefficient with magnitude 2^127 is
+        // INT128_MIN; dividing it by 2^127 gives 1.
+        for (int i = 0; i <= deg; i++)
+            if (poly[i] != 0) poly[i] = (poly[i] < 0) ? -1 : 1;
+        return;
+    }
+    __int128 sg = (__int128)g;
+    for (int i = 0; i <= deg; i++) poly[i] /= sg;
 }
 
 // Return the effective degree of poly[0..max_deg] (strip trailing zeros).
@@ -950,36 +995,340 @@ FTK_HOST_DEVICE inline int effective_degree_i128(const __int128* poly, int max_d
 }
 
 // --- 1.2  Pseudo-Remainder -------------------------------------------------
+//
+// Exact pseudo-remainder.  Intermediate coefficients are kept in a fixed-width
+// signed integer (1280 bits) and the whole polynomial is content-reduced after
+// every elimination step.  This is needed because a single prem step can
+// produce coefficients much larger than __int128 even though the primitive
+// remainder is small.  All arithmetic is integer-only and device-compatible.
+//
+// The public interface is __int128-based; callers use the project's bounded
+// quantized inputs, for which the primitive remainder fits __int128.
+
+// 1280 bits: after eight elimination steps on arbitrary __int128
+// coefficients the magnitudes are at most 2^(127 + 8*128) = 2^1151.
+// (Each step is r <- lc(g)*r - lc(r)*g*x^shift, i.e. two products.)
+static constexpr int PVS_BIG_LIMBS = 20;   // 20 x 64-bit limbs
+
+// Sentinel degree returned when an exact polynomial result cannot be
+// represented in the __int128 API (or an input violates the degree
+// contract).  Callers must check for a negative degree before using the
+// output polynomial; the output is zeroed on this path so it cannot be
+// mistaken for a valid zero remainder.
+static constexpr int PVS_POLY_ERROR = -1;
+
+struct pvs_big_uint {
+    uint64_t limb[PVS_BIG_LIMBS];
+};
+
+struct pvs_big_int {
+    int sign;              // -1, 0, +1
+    pvs_big_uint mag;      // magnitude
+};
+
+FTK_HOST_DEVICE inline pvs_big_uint pvs_big_uzero() {
+    pvs_big_uint a;
+    for (int i = 0; i < PVS_BIG_LIMBS; i++) a.limb[i] = 0;
+    return a;
+}
+
+FTK_HOST_DEVICE inline pvs_big_int pvs_big_zero() {
+    pvs_big_int a;
+    a.sign = 0;
+    a.mag = pvs_big_uzero();
+    return a;
+}
+
+FTK_HOST_DEVICE inline bool pvs_big_is_zero(const pvs_big_uint& a) {
+    for (int i = 0; i < PVS_BIG_LIMBS; i++) if (a.limb[i] != 0) return false;
+    return true;
+}
+
+FTK_HOST_DEVICE inline pvs_big_uint pvs_big_u_from_u128(unsigned __int128 x) {
+    pvs_big_uint a = pvs_big_uzero();
+    a.limb[0] = (uint64_t)x;
+    a.limb[1] = (uint64_t)(x >> 64);
+    return a;
+}
+
+FTK_HOST_DEVICE inline pvs_big_int pvs_big_from_i128(__int128 x) {
+    pvs_big_int a = pvs_big_zero();
+    if (x == 0) return a;
+    a.sign = (x > 0) ? 1 : -1;
+    a.mag = pvs_big_u_from_u128(pvs_abs_i128_u(x));
+    return a;
+}
+
+FTK_HOST_DEVICE inline int pvs_big_ucmp(const pvs_big_uint& a,
+                                         const pvs_big_uint& b) {
+    for (int i = PVS_BIG_LIMBS - 1; i >= 0; i--) {
+        if (a.limb[i] < b.limb[i]) return -1;
+        if (a.limb[i] > b.limb[i]) return 1;
+    }
+    return 0;
+}
+
+// out = a + b (unsigned)
+FTK_HOST_DEVICE inline void pvs_big_uadd(const pvs_big_uint& a,
+                                          const pvs_big_uint& b,
+                                          pvs_big_uint& out) {
+    unsigned __int128 carry = 0;
+    for (int i = 0; i < PVS_BIG_LIMBS; i++) {
+        unsigned __int128 cur = (unsigned __int128)a.limb[i] + b.limb[i] + carry;
+        out.limb[i] = (uint64_t)cur;
+        carry = cur >> 64;
+    }
+}
+
+// out = a - b modulo 2^(64*PVS_BIG_LIMBS).  Correct as ordinary subtraction
+// whenever a >= b; the modulo behavior is also used by binary long division.
+FTK_HOST_DEVICE inline void pvs_big_usub(const pvs_big_uint& a,
+                                          const pvs_big_uint& b,
+                                          pvs_big_uint& out) {
+    uint64_t borrow = 0;
+    for (int i = 0; i < PVS_BIG_LIMBS; i++) {
+        unsigned __int128 sub = (unsigned __int128)b.limb[i] + borrow;
+        unsigned __int128 ai = a.limb[i];
+        out.limb[i] = (uint64_t)(ai - sub);
+        borrow = (ai < sub) ? 1 : 0;
+    }
+}
+
+FTK_HOST_DEVICE inline int pvs_big_cmp(const pvs_big_int& a,
+                                        const pvs_big_int& b) {
+    if (a.sign != b.sign) return (a.sign < b.sign) ? -1 : 1;
+    if (a.sign == 0) return 0;
+    int c = pvs_big_ucmp(a.mag, b.mag);
+    return (a.sign > 0) ? c : -c;
+}
+
+FTK_HOST_DEVICE inline pvs_big_int pvs_big_neg(pvs_big_int a) {
+    a.sign = -a.sign;
+    return a;
+}
+
+FTK_HOST_DEVICE inline pvs_big_int pvs_big_add(const pvs_big_int& a,
+                                                const pvs_big_int& b) {
+    if (a.sign == 0) return b;
+    if (b.sign == 0) return a;
+    pvs_big_int r;
+    if (a.sign == b.sign) {
+        r.sign = a.sign;
+        pvs_big_uadd(a.mag, b.mag, r.mag);
+    } else {
+        int c = pvs_big_ucmp(a.mag, b.mag);
+        if (c == 0) return pvs_big_zero();
+        if (c > 0) {
+            r.sign = a.sign;
+            pvs_big_usub(a.mag, b.mag, r.mag);
+        } else {
+            r.sign = b.sign;
+            pvs_big_usub(b.mag, a.mag, r.mag);
+        }
+    }
+    return r;
+}
+
+FTK_HOST_DEVICE inline pvs_big_int pvs_big_sub(const pvs_big_int& a,
+                                                const pvs_big_int& b) {
+    return pvs_big_add(a, pvs_big_neg(b));
+}
+
+// Multiply a signed big integer by a signed __int128.  The extra two limbs in
+// the temporary hold the full 64x128 partial products.
+FTK_HOST_DEVICE inline pvs_big_int pvs_big_mul_i128(const pvs_big_int& a,
+                                                     __int128 b) {
+    if (a.sign == 0 || b == 0) return pvs_big_zero();
+    pvs_big_int r = pvs_big_zero();
+    r.sign = (b < 0) ? -a.sign : a.sign;
+    unsigned __int128 ub = pvs_abs_i128_u(b);
+    uint64_t m[2] = {(uint64_t)ub, (uint64_t)(ub >> 64)};
+    uint64_t tmp[PVS_BIG_LIMBS + 2];
+    for (int i = 0; i < PVS_BIG_LIMBS + 2; i++) tmp[i] = 0;
+    for (int i = 0; i < PVS_BIG_LIMBS; i++) {
+        unsigned __int128 carry = 0;
+        for (int j = 0; j < 2; j++) {
+            unsigned __int128 cur = (unsigned __int128)a.mag.limb[i] * m[j]
+                                  + tmp[i + j] + carry;
+            tmp[i + j] = (uint64_t)cur;
+            carry = cur >> 64;
+        }
+        int k = i + 2;
+        while (carry != 0 && k < PVS_BIG_LIMBS + 2) {
+            unsigned __int128 cur = (unsigned __int128)tmp[k] + carry;
+            tmp[k] = (uint64_t)cur;
+            carry = cur >> 64;
+            k++;
+        }
+    }
+    // Quantized PRS bounds keep the result within PVS_BIG_LIMBS.
+    for (int i = 0; i < PVS_BIG_LIMBS; i++) r.mag.limb[i] = tmp[i];
+    return r;
+}
+
+// Unsigned binary long division: q = a / b, rem = a % b.
+FTK_HOST_DEVICE inline void pvs_big_udivmod(const pvs_big_uint& a,
+                                             const pvs_big_uint& b,
+                                             pvs_big_uint& q,
+                                             pvs_big_uint& rem) {
+    q = pvs_big_uzero();
+    rem = pvs_big_uzero();
+    if (pvs_big_is_zero(b)) return;  // guarded by callers
+    if (pvs_big_ucmp(a, b) < 0) { rem = a; return; }
+
+    int top = -1;
+    for (int i = PVS_BIG_LIMBS - 1; i >= 0; i--) {
+        if (a.limb[i] != 0) {
+            uint64_t x = a.limb[i];
+            int bit = 63;
+            while (bit > 0 && ((x >> bit) & 1ULL) == 0) bit--;
+            top = i * 64 + bit;
+            break;
+        }
+    }
+    for (int pos = top; pos >= 0; pos--) {
+        uint64_t carry = rem.limb[PVS_BIG_LIMBS - 1] >> 63;
+        for (int i = PVS_BIG_LIMBS - 1; i > 0; i--)
+            rem.limb[i] = (rem.limb[i] << 1) | (rem.limb[i - 1] >> 63);
+        rem.limb[0] <<= 1;
+        rem.limb[0] |= (a.limb[pos >> 6] >> (pos & 63)) & 1ULL;
+        if (carry != 0 || pvs_big_ucmp(rem, b) >= 0) {
+            pvs_big_usub(rem, b, rem);
+            q.limb[pos >> 6] |= 1ULL << (pos & 63);
+        }
+    }
+}
+
+FTK_HOST_DEVICE inline pvs_big_uint pvs_big_ugcd(pvs_big_uint a, pvs_big_uint b) {
+    while (!pvs_big_is_zero(b)) {
+        // Fast path for the common case where both values fit in 128 bits.
+        bool afit = true, bfit = true;
+        for (int i = 2; i < PVS_BIG_LIMBS; i++) {
+            if (a.limb[i] != 0) afit = false;
+            if (b.limb[i] != 0) bfit = false;
+        }
+        if (afit && bfit) {
+            unsigned __int128 ua = (unsigned __int128)a.limb[0]
+                                 | ((unsigned __int128)a.limb[1] << 64);
+            unsigned __int128 ub = (unsigned __int128)b.limb[0]
+                                 | ((unsigned __int128)b.limb[1] << 64);
+            while (ub != 0) {
+                unsigned __int128 t = ua % ub;
+                ua = ub;
+                ub = t;
+            }
+            return pvs_big_u_from_u128(ua);
+        }
+        pvs_big_uint q, r;
+        pvs_big_udivmod(a, b, q, r);
+        a = b;
+        b = r;
+    }
+    return a;
+}
+
+// Divide every coefficient by the positive GCD of all coefficients.
+FTK_HOST_DEVICE inline void pvs_big_content_reduce(pvs_big_int* r, int deg) {
+    pvs_big_uint g = pvs_big_uzero();
+    bool any = false;
+    for (int i = 0; i <= deg; i++) {
+        if (r[i].sign == 0) continue;
+        if (!any) { g = r[i].mag; any = true; }
+        else g = pvs_big_ugcd(g, r[i].mag);
+        if (g.limb[0] == 1) {
+            bool one = true;
+            for (int k = 1; k < PVS_BIG_LIMBS; k++) if (g.limb[k] != 0) { one = false; break; }
+            if (one) break;
+        }
+    }
+    if (!any || pvs_big_is_zero(g)) return;
+    if (g.limb[0] == 1) {
+        bool one = true;
+        for (int k = 1; k < PVS_BIG_LIMBS; k++) if (g.limb[k] != 0) { one = false; break; }
+        if (one) return;
+    }
+    for (int i = 0; i <= deg; i++) {
+        if (r[i].sign == 0) continue;
+        pvs_big_uint q, rem;
+        pvs_big_udivmod(r[i].mag, g, q, rem);
+        r[i].mag = q;
+    }
+}
+
+FTK_HOST_DEVICE inline bool pvs_big_to_i128(const pvs_big_int& a, __int128& out) {
+    if (a.sign == 0) { out = 0; return true; }
+    for (int i = 2; i < PVS_BIG_LIMBS; i++) if (a.mag.limb[i] != 0) return false;
+    unsigned __int128 m = (unsigned __int128)a.mag.limb[0]
+                        | ((unsigned __int128)a.mag.limb[1] << 64);
+    const unsigned __int128 lim = (unsigned __int128)1 << 127;
+    if (m >= lim) {
+        if (a.sign > 0 || m != lim) return false;
+        out = -((__int128)(lim - 1)) - 1;  // INT128_MIN
+        return true;
+    }
+    out = (a.sign > 0) ? (__int128)m : -(__int128)m;
+    return true;
+}
+
 // Computes r = prem(f, g) and returns deg(r).  Content-reduces the result.
 // f has degree df, g has degree dg, with dg <= df.
 // r must have space for at least df+1 entries.
 // If actual_exp is non-null, writes the actual number of g[dg] multiplications
 // performed (may be less than df-dg+1 when intermediate leading coeffs vanish).
+//
+// Returns PVS_POLY_ERROR (-1) if the primitive remainder has a coefficient
+// outside the __int128 range.  In that case r is zeroed and must not be used
+// as a polynomial; this is distinct from a valid zero remainder (degree 0,
+// r[0] == 0).
 FTK_HOST_DEVICE inline int prem_i128(const __int128* f, int df,
                      const __int128* g, int dg,
                      __int128* r,
                      int* actual_exp = nullptr) {
-    // Copy f into r
-    for (int i = 0; i <= df; i++) r[i] = f[i];
-    for (int i = df + 1; i < 8; i++) r[i] = 0;  // zero pad
+    if (df < 0 || dg < 0 || df > 7 || dg > 7) {  // fixed storage / degree guard
+        for (int i = 0; i < 8; i++) r[i] = 0;
+        if (actual_exp) *actual_exp = 0;
+        return PVS_POLY_ERROR;
+    }
+
+    pvs_big_int br[8];
+    for (int i = 0; i <= df; i++) br[i] = pvs_big_from_i128(f[i]);
+    for (int i = df + 1; i < 8; i++) br[i] = pvs_big_zero();
 
     int dr = df;
     int n_muls = 0;
     while (dr >= dg && dr >= 0) {
-        if (r[dr] == 0) { dr--; continue; }
+        if (br[dr].sign == 0) { dr--; continue; }
         n_muls++;
-        __int128 rdr = r[dr];
+        pvs_big_int rdr = br[dr];
         __int128 gdq = g[dg];
         int shift = dr - dg;
         // r = gdq * r - rdr * g * x^shift
-        for (int i = 0; i <= dr; i++) r[i] *= gdq;
-        for (int i = 0; i <= dg; i++) r[shift + i] -= rdr * g[i];
+        for (int i = 0; i <= dr; i++)
+            br[i] = pvs_big_mul_i128(br[i], gdq);
+        for (int i = 0; i <= dg; i++) {
+            pvs_big_int t = pvs_big_mul_i128(rdr, g[i]);
+            br[shift + i] = pvs_big_sub(br[shift + i], t);
+        }
         dr--;
+        if (dr >= 0) pvs_big_content_reduce(br, dr);
     }
-    if (dr < 0) { dr = 0; r[0] = 0; }
-    while (dr > 0 && r[dr] == 0) dr--;
+    if (dr < 0) { dr = 0; br[0] = pvs_big_zero(); }
+    while (dr > 0 && br[dr].sign == 0) dr--;
+    pvs_big_content_reduce(br, dr);
 
-    content_reduce_i128(r, dr);
+    bool fits = true;
+    for (int i = 0; i <= dr; i++) {
+        if (!pvs_big_to_i128(br[i], r[i])) { fits = false; break; }
+    }
+    for (int i = dr + 1; i < 8; i++) r[i] = 0;
+    if (!fits) {
+        // The primitive remainder is outside the __int128 API's range.
+        // Quantized ExactPV2 inputs stay well inside this limit.  Report an
+        // explicit error instead of a valid-looking zero remainder.
+        for (int i = 0; i < 8; i++) r[i] = 0;
+        if (actual_exp) *actual_exp = n_muls;
+        return PVS_POLY_ERROR;
+    }
     if (actual_exp) *actual_exp = n_muls;
     return dr;
 }
@@ -987,9 +1336,18 @@ FTK_HOST_DEVICE inline int prem_i128(const __int128* f, int df,
 // --- 1.3  Polynomial GCD with Coefficients ---------------------------------
 // Returns degree of h = gcd(f, g) and writes the GCD polynomial to h.
 // h must have space for at least min(df,dg)+1 entries.
+// Returns PVS_POLY_ERROR (-1) if an exact intermediate remainder is outside
+// the __int128 range; h is zeroed on that path.
 FTK_HOST_DEVICE inline int poly_gcd_full_i128(const __int128* f_in, int df,
                               const __int128* g_in, int dg,
                               __int128* h) {
+    if (df < 0 || dg < 0 || df > 7 || dg > 7) {
+        int hn = (df < dg ? df : dg) + 1;
+        if (hn < 1) hn = 1;
+        if (hn > 8) hn = 8;
+        for (int i = 0; i < hn; i++) h[i] = 0;
+        return PVS_POLY_ERROR;
+    }
     __int128 p[8] = {}, q[8] = {};
     for (int i = 0; i <= df; i++) p[i] = f_in[i];
     for (int i = 0; i <= dg; i++) q[i] = g_in[i];
@@ -1017,6 +1375,13 @@ FTK_HOST_DEVICE inline int poly_gcd_full_i128(const __int128* f_in, int df,
         }
         __int128 r[8] = {};
         int dr = prem_i128(p, dp, q, dq, r);
+        if (dr < 0) {
+            int hn = (df < dg ? df : dg) + 1;
+            if (hn < 1) hn = 1;
+            if (hn > 8) hn = 8;
+            for (int i = 0; i < hn; i++) h[i] = 0;
+            return PVS_POLY_ERROR;
+        }
 
         dp = dq;
         for (int i = 0; i < 8; i++) p[i] = q[i];
@@ -1024,9 +1389,17 @@ FTK_HOST_DEVICE inline int poly_gcd_full_i128(const __int128* f_in, int df,
         for (int i = 0; i < 8; i++) q[i] = r[i];
     }
 
-    // Make leading coefficient positive for canonical form
-    if (dp > 0 && p[dp] < 0)
-        for (int i = 0; i <= dp; i++) p[i] = -p[i];
+    // Make leading coefficient positive for canonical form.  Negating
+    // INT128_MIN is not representable, so leave the polynomial as-is if any
+    // coefficient has magnitude 2^127 (the roots are unchanged either way).
+    if (dp > 0 && p[dp] < 0) {
+        bool can_negate = true;
+        const unsigned __int128 min_mag = (unsigned __int128)1 << 127;
+        for (int i = 0; i <= dp; i++)
+            if (pvs_abs_i128_u(p[i]) == min_mag) { can_negate = false; break; }
+        if (can_negate)
+            for (int i = 0; i <= dp; i++) p[i] = -p[i];
+    }
 
     for (int i = 0; i <= dp; i++) h[i] = p[i];
     return dp;
@@ -1042,6 +1415,12 @@ FTK_HOST_DEVICE inline int poly_exact_div_i128(const __int128* f, int df,
     for (int i = 0; i <= df; i++) rem[i] = f[i];
 
     int dq = df - dg;
+    // The zero polynomial has degree 0 in this codebase's convention.
+    // This case occurs when a zero face polynomial is divided by h.
+    if (dq < 0) {
+        q[0] = 0;
+        return 0;
+    }
     for (int i = 0; i <= dq; i++) q[i] = 0;
 
     for (int i = dq; i >= 0; i--) {
@@ -1053,9 +1432,146 @@ FTK_HOST_DEVICE inline int poly_exact_div_i128(const __int128* f, int df,
     return dq;
 }
 
-// --- 1.5  Resultant Sign via Bareiss ---------------------------------------
+// --- 1.5  Resultant Sign via Modular Determinant + CRT ---------------------
 // Returns +1, -1, or 0 for sign(Res(f, g)).
-// Content-reduces inputs first to keep intermediate products in __int128.
+//
+// The Sylvester determinant is the resultant.  Computing it directly with
+// Bareiss elimination can overflow __int128 even when the final determinant
+// fits, because intermediate minors are much larger than the inputs.
+//
+// Instead, evaluate the determinant modulo several 31-bit primes and
+// reconstruct the signed result with CRT.  A Hadamard bound on an N×N
+// Sylvester matrix with |entries| < 2^128 gives
+//
+//   |det| < N! · 2^(128N) < 2^(128N + 3N)   (N <= 7).
+//
+// Thirty-two 31-bit primes give a 992-bit modulus, comfortably larger than
+// twice that bound.  Thus the CRT residue is the exact signed determinant,
+// not a probabilistic sign test.  All arithmetic is integer-only.
+
+// Fixed-width unsigned integer for the CRT modulus/residue (16×64 = 1024 bits).
+struct pvs_uint1024 {
+    uint64_t limb[16];
+
+    FTK_HOST_DEVICE pvs_uint1024() {
+        for (int i = 0; i < 16; i++) limb[i] = 0;
+    }
+    FTK_HOST_DEVICE void set_one() {
+        for (int i = 0; i < 16; i++) limb[i] = 0;
+        limb[0] = 1;
+    }
+    FTK_HOST_DEVICE bool is_zero() const {
+        for (int i = 0; i < 16; i++) if (limb[i] != 0) return false;
+        return true;
+    }
+    FTK_HOST_DEVICE int cmp(const pvs_uint1024& o) const {
+        for (int i = 15; i >= 0; i--) {
+            if (limb[i] < o.limb[i]) return -1;
+            if (limb[i] > o.limb[i]) return 1;
+        }
+        return 0;
+    }
+    // *this *= m, where m < 2^31.  Product is known to fit in 1024 bits.
+    FTK_HOST_DEVICE void mul_small(uint64_t m) {
+        unsigned __int128 carry = 0;
+        for (int i = 0; i < 16; i++) {
+            unsigned __int128 cur = (unsigned __int128)limb[i] * m + carry;
+            limb[i] = (uint64_t)cur;
+            carry = cur >> 64;
+        }
+    }
+    // *this += a*m.  Used for one CRT reconstruction step.
+    FTK_HOST_DEVICE void add_mul(const pvs_uint1024& a, uint64_t m) {
+        unsigned __int128 carry = 0;
+        for (int i = 0; i < 16; i++) {
+            unsigned __int128 cur = (unsigned __int128)a.limb[i] * m
+                                  + limb[i] + carry;
+            limb[i] = (uint64_t)cur;
+            carry = cur >> 64;
+        }
+    }
+    FTK_HOST_DEVICE uint64_t mod_small(uint64_t p) const {
+        uint64_t rem = 0;
+        for (int i = 15; i >= 0; i--) {
+            unsigned __int128 cur = ((unsigned __int128)rem << 64) | limb[i];
+            rem = (uint64_t)(cur % p);
+        }
+        return rem;
+    }
+    FTK_HOST_DEVICE void shr1() {
+        for (int i = 0; i < 15; i++)
+            limb[i] = (limb[i] >> 1) | (limb[i + 1] << 63);
+        limb[15] >>= 1;
+    }
+};
+
+// Inverse modulo a 31-bit prime (extended Euclid; all products < 2^62).
+FTK_HOST_DEVICE inline uint64_t pvs_mod_inv_u64(uint64_t a, uint64_t p) {
+    int64_t t = 0, newt = 1;
+    int64_t r = (int64_t)p, newr = (int64_t)a;
+    while (newr != 0) {
+        int64_t q = r / newr;
+        int64_t tmp = t - q * newt; t = newt; newt = tmp;
+        tmp = r - q * newr; r = newr; newr = tmp;
+    }
+    if (t < 0) t += (int64_t)p;
+    return (uint64_t)t;
+}
+
+// Determinant of the Sylvester matrix modulo one 31-bit prime.
+FTK_HOST_DEVICE inline uint64_t pvs_resultant_mod_prime(
+    const __int128* f, int df, const __int128* g, int dg, uint64_t p)
+{
+    int N = df + dg;
+    uint64_t M[7][7] = {};
+    for (int i = 0; i < dg; i++) {
+        for (int j = 0; j <= df; j++) {
+            __int128 v = f[j] % (__int128)p;
+            if (v < 0) v += p;
+            M[i][i + df - j] = (uint64_t)v;
+        }
+    }
+    for (int i = 0; i < df; i++) {
+        for (int j = 0; j <= dg; j++) {
+            __int128 v = g[j] % (__int128)p;
+            if (v < 0) v += p;
+            M[dg + i][i + dg - j] = (uint64_t)v;
+        }
+    }
+
+    uint64_t det = 1;
+    bool odd_swap = false;
+    for (int col = 0; col < N; col++) {
+        int pivot = -1;
+        for (int row = col; row < N; row++)
+            if (M[row][col] != 0) { pivot = row; break; }
+        if (pivot < 0) return 0;  // singular over this prime
+        if (pivot != col) {
+            for (int j = 0; j < N; j++) {
+                uint64_t t = M[col][j];
+                M[col][j] = M[pivot][j];
+                M[pivot][j] = t;
+            }
+            odd_swap = !odd_swap;
+        }
+        uint64_t pv = M[col][col];
+        det = (uint64_t)((unsigned __int128)det * pv % p);
+        if (col + 1 >= N) continue;
+        uint64_t inv = pvs_mod_inv_u64(pv, p);
+        for (int row = col + 1; row < N; row++) {
+            if (M[row][col] == 0) continue;
+            uint64_t factor = (uint64_t)((unsigned __int128)M[row][col] * inv % p);
+            for (int j = col + 1; j < N; j++) {
+                uint64_t prod = (uint64_t)((unsigned __int128)factor * M[col][j] % p);
+                uint64_t v = M[row][j];
+                M[row][j] = (v >= prod) ? (v - prod) : (v + p - prod);
+            }
+        }
+    }
+    if (odd_swap && det != 0) det = p - det;
+    return det;
+}
+
 FTK_HOST_DEVICE inline int resultant_sign_i128(const __int128* f_in, int df,
                                const __int128* g_in, int dg) {
     // Handle degenerate degrees
@@ -1065,7 +1581,6 @@ FTK_HOST_DEVICE inline int resultant_sign_i128(const __int128* f_in, int df,
             // Res(const f, g) = f^dg
             __int128 v = f_in[0];
             if (v == 0) return 0;
-            // f^dg: sign depends on parity
             int s = (v > 0) ? 1 : -1;
             if (dg % 2 == 0) return 1;
             return s;
@@ -1080,7 +1595,7 @@ FTK_HOST_DEVICE inline int resultant_sign_i128(const __int128* f_in, int df,
         return 0;
     }
 
-    // Content-reduce copies
+    // Content reduction does not change the sign and keeps residues small.
     __int128 fc[8] = {}, gc[8] = {};
     for (int i = 0; i <= df; i++) fc[i] = f_in[i];
     for (int i = 0; i <= dg; i++) gc[i] = g_in[i];
@@ -1088,69 +1603,39 @@ FTK_HOST_DEVICE inline int resultant_sign_i128(const __int128* f_in, int df,
     content_reduce_i128(gc, dg);
 
     int N = df + dg;
-    if (N > 7) return 0;  // overflow guard: too large for our fixed arrays
+    if (N > 7) return 0;  // fixed-size Sylvester matrix guard
 
-    // Build Sylvester matrix: dg rows of f-coefficients, df rows of g-coefficients
-    __int128 M[7][7] = {};
-    for (int i = 0; i < dg; i++)
-        for (int j = 0; j <= df; j++)
-            M[i][i + df - j] = fc[j];
-    for (int i = 0; i < df; i++)
-        for (int j = 0; j <= dg; j++)
-            M[dg + i][i + dg - j] = gc[j];
+    // 32 distinct 31-bit primes: product > 2^960, while |det| < 2^925.
+    static const uint64_t primes[32] = {
+        2147483647ULL, 2147483629ULL, 2147483587ULL, 2147483579ULL,
+        2147483563ULL, 2147483549ULL, 2147483543ULL, 2147483497ULL,
+        2147483489ULL, 2147483477ULL, 2147483423ULL, 2147483399ULL,
+        2147483353ULL, 2147483323ULL, 2147483269ULL, 2147483249ULL,
+        2147483237ULL, 2147483179ULL, 2147483171ULL, 2147483137ULL,
+        2147483123ULL, 2147483077ULL, 2147483069ULL, 2147483059ULL,
+        2147483053ULL, 2147483033ULL, 2147483029ULL, 2147482951ULL,
+        2147482949ULL, 2147482943ULL, 2147482937ULL, 2147482921ULL
+    };
 
-    // Bareiss fraction-free elimination with overflow-safe products.
-    // Standard Bareiss: M[r][j] = (M[c][c]*M[r][j] - M[r][c]*M[c][j]) / prev
-    // The numerator can overflow __int128 for 6×6 matrices with ~16-bit entries.
-    // Fix: factor out gcd(M[c][c], M[r][c]) before multiplying.
-    __int128 prev_pivot = 1;
-    int sign_swaps = 0;
-    for (int col = 0; col < N; col++) {
-        // Partial pivoting
-        int pivot = -1;
-        for (int row = col; row < N; row++)
-            if (M[row][col] != 0) { pivot = row; break; }
-        if (pivot < 0) return 0;  // zero determinant
-        if (pivot != col) {
-            for (int j = 0; j < N; j++) {
-                __int128 t = M[col][j]; M[col][j] = M[pivot][j]; M[pivot][j] = t;
-            }
-            sign_swaps++;
-        }
-        for (int row = col + 1; row < N; row++) {
-            // Compute (a*b - c*d) / prev for each j, where a=M[c][c], c=M[r][c],
-            // b=M[r][j], d=M[c][j].
-            // Factor out gcd(|a|,|c|) to reduce product sizes and prevent overflow.
-            __int128 a = M[col][col], c = M[row][col];
-            __int128 g1 = gcd_i128(a, c);
-            if (g1 == 0) g1 = 1;
-            __int128 a1 = a / g1, c1 = c / g1;
-            for (int j = col + 1; j < N; j++) {
-                // a*b - c*d = g1*(a1*b - c1*d).
-                // Also factor gcd(|b|,|d|) to further reduce.
-                __int128 b = M[row][j], d = M[col][j];
-                __int128 g2 = gcd_i128(b, d);
-                if (g2 == 0) g2 = 1;
-                __int128 b2 = b / g2, d2 = d / g2;
-                // a*b - c*d = g1*g2*(a1*b2 - c1*d2)
-                __int128 inner = a1 * b2 - c1 * d2;
-                __int128 outer = g1 * g2;
-                // Divide by prev_pivot: result = outer * inner / prev_pivot
-                __int128 p = prev_pivot;
-                __int128 gp = gcd_i128(outer, p);
-                M[row][j] = (outer / gp) * (inner / (p / gp));
-            }
-        }
-        for (int row = col + 1; row < N; row++)
-            M[row][col] = 0;
-        prev_pivot = M[col][col];
+    pvs_uint1024 x;      // CRT residue, 0 <= x < M
+    pvs_uint1024 M;      // product of primes processed so far
+    M.set_one();
+    for (int pi = 0; pi < 32; pi++) {
+        uint64_t p = primes[pi];
+        uint64_t r = pvs_resultant_mod_prime(fc, df, gc, dg, p);
+        uint64_t xm = x.mod_small(p);
+        uint64_t mm = M.mod_small(p);
+        uint64_t inv = pvs_mod_inv_u64(mm, p);
+        uint64_t diff = (r >= xm) ? (r - xm) : (r + p - xm);
+        uint64_t t = (uint64_t)((unsigned __int128)diff * inv % p);
+        x.add_mul(M, t);
+        M.mul_small(p);
     }
 
-    __int128 det = M[N-1][N-1];
-    if (det == 0) return 0;
-    int s = (det > 0) ? 1 : -1;
-    if (sign_swaps % 2) s = -s;
-    return s;
+    if (x.is_zero()) return 0;
+    pvs_uint1024 half = M;
+    half.shr1();
+    return (x.cmp(half) > 0) ? -1 : 1;
 }
 
 // --- 1.6  Sign at Unique Root (one-root case) ------------------------------
@@ -1317,6 +1802,10 @@ FTK_HOST_DEVICE inline int poly_sqfree_i128(const __int128* f, int df, __int128*
 
     __int128 g[8] = {};
     int dg = poly_gcd_full_i128(f, df, fp, dfp, g);
+    if (dg < 0) {
+        for (int i = 0; i <= df && i < 8; i++) sf[i] = 0;
+        return PVS_POLY_ERROR;
+    }
 
     if (dg == 0) {
         // gcd is constant → f is already square-free
@@ -1524,6 +2013,7 @@ FTK_HOST_DEVICE inline int signs_at_roots_i128(const __int128* f_in, int df_max,
             __int128 r[8] = {};
             int prem_exp;
             int dr = prem_i128(g, dg, f, df, r, &prem_exp);
+            if (dr < 0) return 0;  // exact remainder not representable
             // prem performed prem_exp multiplications by lc(f).
             // At roots of f: lc(f)^prem_exp * g(α) = content * r(α)
             // content > 0 (from content_reduce), so:
@@ -1638,6 +2128,7 @@ FTK_HOST_DEVICE inline int signs_at_roots_i128(const __int128* f_in, int df_max,
         if (dg >= df) {
             int prem_exp;
             dr1 = prem_i128(g, dg, f, df, r1, &prem_exp);
+            if (dr1 < 0) return 0;  // exact remainder not representable
             int lc_sign1 = (f[df] > 0) ? 1 : -1;
             scale1 = (prem_exp % 2 == 0) ? 1 : lc_sign1;
         } else {
@@ -1710,6 +2201,7 @@ FTK_HOST_DEVICE inline int signs_at_roots_i128(const __int128* f_in, int df_max,
         // Double or triple root — use square-free part
         __int128 sf[8] = {};
         int dsf = poly_sqfree_i128(f, df, sf);
+        if (dsf < 0) return 0;  // exact square-free part not representable
         // Recurse on square-free part (has the distinct roots only)
         return signs_at_roots_i128(sf, dsf, g, dg, signs, max_signs, _depth + 1);
     }
@@ -1725,6 +2217,7 @@ FTK_HOST_DEVICE inline int signs_at_roots_i128(const __int128* f_in, int df_max,
     if (dg >= df) {
         int prem_exp;
         dr = prem_i128(g, dg, f, df, r, &prem_exp);
+        if (dr < 0) return 0;  // exact remainder not representable
         int lc_f_sign = (f[df] > 0) ? 1 : -1;
         scale_sign = (prem_exp % 2 == 0) ? 1 : lc_f_sign;
     } else {
@@ -2371,13 +2864,22 @@ FTK_HOST_DEVICE inline int pair_punctures_rp1(
         int next = (ai + 1) % n_sorted;
         int pj = sorted[next];
 
-        // Evaluate signs on arc interior using rp1_sign_on_arc
+        // Evaluate signs on arc interior using rp1_sign_on_arc.
+        // An infinity puncture has root_idx = -1; do not index the sign
+        // tables with it.  rp1_sign_on_arc uses sign_at_inf_i128 instead.
         int sp[4] = {};
-        for (int k = 0; k < n_faces; k++)
-            sp[k] = rp1_sign_on_arc(P_red[k], degP_red[k], n_distinct_red[k], k,
-                                     fi, ri, sign_pk[fi][ri][k]);
-        int sq = rp1_sign_on_arc(Q_red, degQ_red, 0, -1,
-                                  fi, ri, sign_qr[fi][ri]);
+        if (ri < 0) {
+            for (int k = 0; k < n_faces; k++)
+                sp[k] = sign_at_inf_i128(P_red[k], degP_red[k]);
+        } else {
+            for (int k = 0; k < n_faces; k++)
+                sp[k] = rp1_sign_on_arc(P_red[k], degP_red[k], n_distinct_red[k], k,
+                                         fi, ri, sign_pk[fi][ri][k]);
+        }
+        int sq = (ri < 0)
+            ? sign_at_inf_i128(Q_red, degQ_red)
+            : rp1_sign_on_arc(Q_red, degQ_red, 0, -1,
+                              fi, ri, sign_qr[fi][ri]);
 
         // Inside iff all P_red[k]/Q_red >= 0
         bool inside = rp1_arc_is_inside(n_faces, sp, sq);
@@ -4017,9 +4519,16 @@ FTK_HOST_DEVICE inline ExactPV2Result solve_pv_tet_v2(const __int128 Q_raw[4],
     // h = gcd(P_0, P_1, P_2, P_3)
     __int128 h[4] = {};
     int dh = poly_gcd_full_i128(P[0], degP[0], P[1], degP[1], h);
+    if (dh < 0) {  // exact gcd not representable: treat as no pass-through
+        dh = 0; h[0] = 1; h[1] = h[2] = h[3] = 0;
+    }
     for (int k = 2; k < 4; k++) {
         __int128 h2[4] = {};
         int dh2 = poly_gcd_full_i128(h, dh, P[k], degP[k], h2);
+        if (dh2 < 0) {
+            dh = 0; h[0] = 1; h[1] = h[2] = h[3] = 0;
+            break;
+        }
         dh = dh2;
         for (int i = 0; i < 4; i++) h[i] = h2[i];
     }
@@ -4083,7 +4592,8 @@ FTK_HOST_DEVICE inline ExactPV2Result solve_pv_tet_v2(const __int128 Q_raw[4],
                 // disc = 0: compute square-free part
                 __int128 sf[8] = {};
                 int dsf = poly_sqfree_i128(P[k], degP[k], sf);
-                n_distinct[k] = dsf;  // degree of square-free part = number of distinct roots
+                // degree of square-free part = number of distinct roots
+                n_distinct[k] = (dsf < 0) ? 0 : dsf;
             }
         }
 
@@ -4270,6 +4780,30 @@ FTK_HOST_DEVICE inline ExactPV2Result solve_pv_tet_v2(const __int128 Q_raw[4],
     // For each pair (i,j) with i<j: if Res(P_i, P_j) == 0 → shared root
     for (int i = 0; i < 4; i++) {
         for (int j = i + 1; j < 4; j++) {
+            // A zero face polynomial P[j] ≡ 0 means the PV curve lies on
+            // face j.  Every root of P[i] is then on edge (i,j), since the
+            // zero face supplies the second zero barycentric coordinate.
+            // The zero polynomial has degree 0 in our convention, so test
+            // its constant coefficient explicitly (a nonzero constant has
+            // no roots and must not trigger this path).
+            bool zero_i = (degP[i] == 0 && P[i][0] == 0);
+            bool zero_j = (degP[j] == 0 && P[j][0] == 0);
+            if (zero_i || zero_j) {
+                if (zero_i && zero_j) continue;
+                int z = zero_i ? i : j;       // identically-zero face
+                int f = zero_i ? j : i;       // face carrying the roots
+                if (degP[f] <= 0) continue;   // constant nonzero: no roots
+                for (int r = 0; r < n_all; r++) {
+                    if (all_roots[r].is_infinity) continue;
+                    if (all_roots[r].face != f) continue;
+                    // The zero face has no root list of its own, so there
+                    // is no duplicate to suppress: keep this endpoint.
+                    all_roots[r].is_edge = true;
+                    all_roots[r].edge_faces[0] = f < z ? f : z;
+                    all_roots[r].edge_faces[1] = f < z ? z : f;
+                }
+                continue;
+            }
             if (degP[i] == 0 || degP[j] == 0) continue;
             int res = resultant_sign_i128(P[i], degP[i], P[j], degP[j]);
             if (res == 0) {
@@ -4592,6 +5126,7 @@ FTK_HOST_DEVICE inline ExactPV2Result solve_pv_tet_v2(const __int128 Q_raw[4],
             else {
                 __int128 sf[8] = {};
                 n_qr_roots = poly_sqfree_i128(Q_red, degQ_red, sf);
+                if (n_qr_roots < 0) n_qr_roots = 0;
             }
         }
     }
@@ -4709,6 +5244,7 @@ FTK_HOST_DEVICE inline ExactPV2Result solve_pv_tet_v2(const __int128 Q_raw[4],
         else if (dsh < 0) result.h_n_roots = 1;
         else {
             __int128 sf[4]; result.h_n_roots = poly_sqfree_i128(h, dh, sf);
+            if (result.h_n_roots < 0) result.h_n_roots = 0;
         }
     }
     // P_red and n_distinct_red (P[k] is already P_red after Step 1)
@@ -5068,11 +5604,18 @@ FTK_HOST_DEVICE inline ExactPV2Result2D solve_pv_tri_2d(
     // h = gcd(P_0, P_1, P_2)
     __int128 h[3] = {};
     int dh = poly_gcd_full_i128(P[0], degP[0], P[1], degP[1], h);
+    if (dh < 0) {  // exact gcd not representable: treat as no pass-through
+        dh = 0; h[0] = 1; h[1] = h[2] = 0;
+    }
     {
         __int128 h2[3] = {};
         int dh2 = poly_gcd_full_i128(h, dh, P[2], degP[2], h2);
-        dh = dh2;
-        for (int i = 0; i < 3; i++) h[i] = h2[i];
+        if (dh2 < 0) {
+            dh = 0; h[0] = 1; h[1] = h[2] = 0;
+        } else {
+            dh = dh2;
+            for (int i = 0; i < 3; i++) h[i] = h2[i];
+        }
     }
 
     __int128 Q_red[3] = {};
