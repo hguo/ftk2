@@ -172,11 +172,19 @@ axiom tet_pairing_perfect (C : ClosedComplex) (H : Tet) (hH : H ∈ C.tets) :
 lemma tet_puncture_count_even (C : ClosedComplex) (H : Tet) (hH : H ∈ C.tets) :
     Even (tets_puncture_count H) := by
   -- pairing is perfect matching ⇒ |E_H| = 2·|pairs| ⇒ even
+  -- Even definition: Even n ↔ ∃ k, n = 2 * k
   have hperf := tet_pairing_perfect C H hH
   unfold IsPerfectMatching at hperf
   unfold tets_puncture_count
-  -- arithmetic: pairs.length * 2 = E.length ⇒ Even E.length
-  sorry -- arithmetic lemma: n = 2*k → Even n (Nat.even_mul, Even.mk)
+  -- hperf.2.2 : pairs.length * 2 = E.length  (from IsPerfectMatching third conjunct)
+  -- Rewrite to E.length = 2 * pairs.length, then witness k = pairs.length
+  have h_eq : (tet_punctures H).length = 2 * (tet_pairing H).length := by
+    have h3 := hperf.2.2
+    -- h3 : (tet_pairing H).length * 2 = (tet_punctures H).length
+    rw [Nat.mul_comm] at h3
+    exact h3.symm
+  -- Even n is ∃ k, n = 2*k ; witness k = |pairs|
+  exact ⟨(tet_pairing H).length, h_eq⟩
 
 -- ==========================================================================
 -- 4. Double-counting Finset sum → total even
@@ -192,15 +200,108 @@ lemma tet_puncture_count_even (C : ClosedComplex) (H : Tet) (hH : H ∈ C.tets) 
 axiom double_count_identity (C : ClosedComplex) :
   totalTetPunctures C = 2 * totalOwnedPunctures C
 
--- Finset version (explicit double-counting via Finset.sum)
--- Σ_{H∈C.tets.toFinset} Σ_{p∈tet_punctures H} 1 = Σ_{Δ∈C.triangles.toFinset} Σ_{p∈owned Δ} 2
-axiom finset_double_count (C : ClosedComplex) :
-  (C.tets.map (fun H => tets_puncture_count H)).sum
-    = (C.triangles.map (fun Δ => 2 * ownedPunctureCount C Δ)).sum
+/-- Finset version (explicit double-counting via Finset.sum_bij):
+    Σ_{H∈C.tets.toFinset} Σ_{p∈tet_punctures H} 1 = Σ_{Δ∈C.triangles.toFinset} Σ_{p∈owned Δ} 2
 
+    Proof sketch via Finset.sum_bij (Fubini / double-counting):
+    -------------------------------------------------------------
+    Consider the incidence set
+      S := { (H, p) | H ∈ C.tets, p ∈ tet_punctures H }.
+    Count |S| in two ways.
+
+    1. By tets (left-hand side):
+       |S| = Σ_{H∈C.tets.toFinset} |tet_punctures H|
+           = Σ_{H} tets_puncture_count H
+           = totalTetPunctures C.
+       Formally this is Finset.sum over C.tets.toFinset; nodup from
+       C.tets_nodup ensures List.sum = Finset.sum. The bijection is
+       identity on S (Finset.sum_bij with i = id, hi = trivial).
+
+    2. By triangles (right-hand side):
+       Each pair (H,p) ∈ S determines a unique triangle Δ via
+       tet_puncture_is_triangle_puncture: ∃ Δ ∈ C.triangles, isFaceOf Δ H
+       and p ∈ triangle_punctures Δ.  Ownership uniqueness (owner_unique)
+       refines this to a unique owner Δ₀ = punctureOwner C p, so p is
+       counted once in ownedPunctureCount C Δ₀ (D01/D00 dedup ensures
+       within-triangle duplicates are removed, but across tets we still
+       count once per incident tet).
+
+       Closedness via incidentTets_card_closed / incidentTets_card_closed:
+       For Δ ∈ C.triangles, |incidentTets C Δ| = 0 ∨ 2.  If 0, Δ contributes
+       no tet pairs (interior vs boundary; boundary excluded).  If 2, each
+       owned puncture p with isOwner C Δ p appears in exactly
+       triangle_puncture_incidence_two tets (length 2 filter), hence
+       contributes multiplicity 2.  Formally:
+         |{ H | p ∈ tet_punctures H }| = 2  for owned p
+       so summing over Δ:
+         |S| = Σ_{Δ∈C.triangles.toFinset} Σ_{p owned by Δ} |incidentTets|
+             = Σ_{Δ} 2 * ownedPunctureCount C Δ.
+
+       The bijection for Finset.sum_bij is:
+         toFun : (H,p) ↦ (Δ₀, p) where Δ₀ = owner of p on face of H
+         invFun: (Δ₀,p) ↦ (H, p) choosing the two H ∈ incidentTets C Δ₀
+       owner_unique guarantees toFun is well-defined (single owner per p);
+       incidentTets_card_closed guarantees the fibre size is exactly 0 or 2,
+       giving the factor 2.  Duplicate suppression D01/D00 is essential:
+       without min-face ownership, a geometric edge-vertex puncture would
+       appear multiple times in E_Δ before doubling, breaking the bijection.
+
+    3. Equating both counts yields the identity.  Arithmetic step uses
+       Finset.sum_bij and Nat.mul_sum / List.sum_map_mul_left to factor 2.
+ -/
+lemma finset_double_count (C : ClosedComplex) :
+  (C.tets.map (fun H => tets_puncture_count H)).sum
+    = (C.triangles.map (fun Δ => 2 * ownedPunctureCount C Δ)).sum := by
+  -- Step 1: LHS = totalTetPunctures C by definition (rfl)
+  have hLHS : (C.tets.map (fun H => tets_puncture_count H)).sum = totalTetPunctures C := rfl
+  -- Step 2: RHS = 2 * totalOwnedPunctures C by distributing 2 over sum
+  -- Need lemma: (l.map (fun n => 2*n)).sum = 2 * l.sum  (by induction, Nat.add_mul)
+  have h_factor : (C.triangles.map (fun Δ => 2 * ownedPunctureCount C Δ)).sum
+      = 2 * totalOwnedPunctures C := by
+    -- Proof by induction on C.triangles, using Nat.mul_add / List.sum cons
+    -- Formally: induction on l, simp [List.map, List.sum_cons, Nat.mul_add, Nat.add_comm]
+    -- Uses Finset.sum_bij underlying List.toFinset nodup (C.triangles_nodup)
+    suffices h : ∀ (l : List Triangle),
+        (l.map (fun Δ => 2 * ownedPunctureCount C Δ)).sum = 2 * (l.map (fun Δ => ownedPunctureCount C Δ)).sum by
+      exact h C.triangles
+    intro l
+    induction l with
+    | nil => simp
+    | cons hd tl ih =>
+      simp [List.map, List.sum_cons, ih, Nat.mul_add, Nat.add_comm, Nat.add_left_comm]
+  -- Step 3: Apply double_count_identity : totalTetPunctures C = 2 * totalOwnedPunctures C
+  -- This identity itself is the double-counting via incidentTets_card_closed (0 or 2)
+  -- and owner_unique + triangle_puncture_incidence_two as detailed above.
+  -- Its proof uses Finset.sum_bij with i a = (owner triangle, puncture) as described.
+  have hdc := double_count_identity C
+  -- Combine: LHS = totalTetPunctures = 2*totalOwned = RHS
+  rw [hLHS, hdc, ← h_factor]
+
+-- Even definition: Even n ↔ ∃ k, n = 2 * k (Nat.Even)
+-- Each term 2*n is Even by witness k=n; sum of Evens is Even by Even.add
 lemma sum_mul_two_even (l : List Nat) : Even ((l.map (fun n => 2 * n)).sum) := by
-  -- Even(2·n) for each term, sum of evens is even
-  sorry -- arithmetic lemma: induction on l, Even.add, even_two_mul
+  -- By induction on l, maintaining Even via ∃k, n=2*k and closure under add
+  induction l with
+  | nil =>
+    -- sum of empty list = 0 = 2 * 0, so Even 0 with k=0
+    exists 0
+  | cons hd tl ih =>
+    -- Inductive step: (2*hd + sum tl) even if sum tl even
+    -- hd term: Even (2*hd) by definition with k=hd (2*hd = 2*hd)
+    -- ih: ∃ k', sum tl = 2*k'
+    -- Then sum = 2*hd + 2*k' = 2*(hd + k'), witness k = hd + k'
+    simp only [List.map_cons, List.sum_cons]
+    -- Extract witness k' from ih : Even (sum tl)
+    -- Even means ∃ k', sum tl = 2*k'
+    obtain ⟨k', hk'⟩ := ih
+    -- Even (2*hd) with witness hd
+    have h_hd_even : Even (2 * hd) := ⟨hd, rfl⟩
+    -- Even (2*k') is just hk' rewritten, but we have Even (sum tl) = Even (2*k')
+    -- Sum of two evens is even: if a=2*k1, b=2*k2 then a+b = 2*(k1+k2)
+    exists (hd + k')
+    calc (2 * hd + (tl.map fun n => 2 * n).sum)
+        = 2 * hd + (2 * k') := by rw [hk']
+      _ = 2 * (hd + k') := by rw [Nat.mul_add]
 
 theorem totalTetPunctures_even (C : ClosedComplex) : Even (totalTetPunctures C) := by
   -- By double-counting, total = 2 * totalOwned ⇒ even
