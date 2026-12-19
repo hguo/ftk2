@@ -125,3 +125,6 @@ target_link_libraries(ftk2_terrain_pv_demo ftk2)
 
 add_executable(ftk2_exact_pv_4d_tracking exact_pv_4d_tracking.cpp)
 target_link_libraries(ftk2_exact_pv_4d_tracking PRIVATE ftk2 VTK::IOXML VTK::CommonCore VTK::CommonDataModel)
+
+add_executable(ftk2_exact_pv_4d_tracking_multipuncture exact_pv_4d_tracking_multipuncture.cpp)
+target_link_libraries(ftk2_exact_pv_4d_tracking_multipuncture PRIVATE ftk2 VTK::IOXML VTK::CommonCore VTK::CommonDataModel)
