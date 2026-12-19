@@ -6,3 +6,4 @@ definitions, theorem statements, and proof structure with `sorry`.
 
 - `EvenT.lean` — even-T invariant: sum of punctures over closed 3-complex even
 - `GP.lean` — G_P degree-2 and disjoint cycles (1-manifold) in pentatope
+- `QuadDisc.lean` — first verified kernel: `quad_disc_sign` + `sign_poly_at_rational` via `int256_t` (base for incremental)
