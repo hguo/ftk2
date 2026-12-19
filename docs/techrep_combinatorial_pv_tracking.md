@@ -260,16 +260,7 @@ Quantize via `quant`/`quant_tet`; do not rescale field to `>5·10⁶` without re
 
 ## 9. Limitations and Future Work
 
-### 9.1 Resolved (this report)
-
-* `2·f[2]` denominator `q` in double-root sign tests — overflow-safe via `sign_poly_at_double_root_neg_p_i128`, avoids forming `2·q` in `__int128` (`val·q·2` in `int256_t`; safe even for `q=INT128_MIN`).
-* Bounded double-tube field — product `f(x,y)` now `f=(r₁²-R²)(r₂²-R²)/((r₁²+R²)(r₂²+R²))·R²` (`|f|≤R²` for any `N`, zero set `{r₁=R}∪{r₂=R}` unchanged; `QB=16` tet path `|P|≤2⁷⁵` gives `>10³×` headroom to `5·10⁶` precondition).
-* Whole-pentatope volume `D34` — `Q≡0` (`rank<2`, all 10 `V_i,W_i` coplanar) detected via `is_pentatope_whole_volume_i128` (`__int128` det, `D23` extension for `σ⁴`) and surfaced as `PVSurfacePatch::is_volume` (`D34` analogue); generic `k=2` sheet path remains dominant.
-* Generic `G_P` sheet — `G_P` cycles `∪fan(C)` implemented as `examples/exact_pv_4d_combinatorial.cpp` (Freudenthal `24/cube`, `10` triangles `→5` tets `Qred` pairing, `G_P` degree-2 cycles, cone fan; `Np=24·∏(N_d-1)` generic).
-
-### 9.2 Remaining Future Work
-
-* Formal verification: `formal/` `925` lines `6` Lean files (`ArithModel` `Int256` `QuadDisc` `PremCRT` `EvenT` `GP`) + `ROADMAP.md` 6-step plan to zero `sorry` (`Int256`→`Prem`→`CRT`→`Qred/RP1`→`EvenT`→`G_P`); outline with definitions/theorems, incremental kernel closures ongoing (see `formal/README.md`).
+* Formal verification: `formal/` `6` Lean files + `ROADMAP.md` 6-step plan to zero `sorry` (`Int256`→`Prem`→`CRT`→`Qred/RP1`→`EvenT`→`G_P`); outline with definitions/theorems, incremental kernel closures ongoing (see `formal/README.md`).
 
 ---
 
