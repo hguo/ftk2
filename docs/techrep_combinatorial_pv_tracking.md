@@ -261,7 +261,7 @@ Quantize via `quant`/`quant_tet`; do not rescale field to `>5·10⁶` without re
 ## 9. Limitations and Future Work
 
 * `2·f[2]` denominator `q` in double-root sign tests handled via `sign_poly_at_double_root_neg_p_i128` — avoids forming `2·q` in `__int128` (`val·q·2` in `int256_t`; safe even for `q=INT128_MIN`).
-* Product `f(x,y)` for double-tube magnifies field; larger `R` or `N` may need `QB=16` or field renormalization.
+* Product `f(x,y)` for double-tube now bounded via `f=(r₁²-R²)(r₂²-R²)/((r₁²+R²)(r₂²+R²))·R²` (`|f|≤R²` for any `N`, zero set `{r₁=R}∪{r₂=R}` unchanged; `QB=16` tet path `|P|≤2⁷⁵` gives `>10³×` headroom to `5·10⁶` precondition).
 * Whole-pentatope PV volume `Q≡0` (`rank<2`, all 10 `V_i,W_i` coplanar) now detected via `is_pentatope_whole_volume_i128` (`__int128` det, `D23` extension for `σ⁴`) and surfaced as `PVSurfacePatch::is_volume` (`D34` analogue); generic `k=2` sheet path remains dominant.
 * Formal Coq/Lean proof of even-T and `G_P` `1`-manifold under `int256_t` PRS is future work.
 

@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
     const double cz = NZ / 2.0 + 0.5;
     const double R = 3.5;
     const double A = 2.0;
-    const double S = 8.0; // scale for product to keep magnitudes moderate
+    const double S = 8.0; // legacy scale (replaced by bounded normalization below)
 
     std::cout << "=== ExactPV 4D Multipuncture Demo: Double-Tube Sheet ===\n";
     std::cout << "  Mesh: " << NX << " x " << NY << " x " << NZ << " x " << NT << "\n";
@@ -68,7 +68,10 @@ int main(int argc, char** argv) {
         for(uint64_t z=0;z<NZ;++z) for(uint64_t y=0;y<NY;++y) for(uint64_t x=0;x<NX;++x){
             double r1sq = (double(x)-cx1)*(double(x)-cx1)+(double(y)-cy1)*(double(y)-cy1);
             double r2sq = (double(x)-cx2)*(double(x)-cx2)+(double(y)-cy2)*(double(y)-cy2);
-            double f = (r1sq - R*R)*(r2sq - R*R)/S;
+            // Bounded renormalization: f = (r1²-R²)(r2²-R²)/((r1²+R²)(r2²+R²)) * R²
+            // Zero set {r1=R}∪{r2=R} unchanged, |f|≤R² for any N (vs O(N⁴) for /S).
+            double denom = (r1sq + R*R)*(r2sq + R*R) + 1e-12;
+            double f = (r1sq - R*R)*(r2sq - R*R) / denom * (R*R);
             uv.f(0,x,y,z)=1.0; uv.f(1,x,y,z)=0.0; uv.f(2,x,y,z)=0.0;
             uv.f(3,x,y,z)=1.0; uv.f(4,x,y,z)=double(z)-z0; uv.f(5,x,y,z)=f;
         }
