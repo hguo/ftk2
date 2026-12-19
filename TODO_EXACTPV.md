@@ -1,76 +1,54 @@
-# ExactPV Research Questions and TODO
+# ExactPV TODO — refreshed 2026-12-18 (post-27ecbd7)
 
-## Degeneracy Handling (Research Question)
-
-**Issue**: When vector fields are parallel everywhere (or over extended regions), the ExactPV solver encounters degenerate polynomials where all coefficients vanish or nearly vanish.
-
-**Example**:
-- Field configuration: V = k*U everywhere (constant scalar multiple)
-- Result: Entire volume is a parallel vector surface
-- Current behavior: Solver may return 0 features or numerical instability
-
-**Research Questions**:
-1. How to detect and distinguish:
-   - Volumetric degeneracy (entire region is PV surface)
-   - Surface degeneracy (2D patches are PV surfaces)
-   - Isolated features (discrete puncture points/curves)
-
-2. How to meaningfully report degenerate regions:
-   - Should we output "entire mesh is degenerate"?
-   - Should we detect boundaries of degenerate regions?
-   - How to handle mixed cases (some simplices degenerate, others not)?
-
-3. Numerical precision concerns:
-   - Near-degenerate cases (vectors nearly parallel)
-   - Tolerance for declaring degeneracy
-   - Robustness of polynomial solvers
-
-**Current Status**:
-- Triangle solver (`solve_pv_triangle`) returns INT_MAX for degenerate cases
-- Tetrahedron solver (`solve_pv_tetrahedron`) needs similar handling
-- Engine doesn't distinguish degenerate vs no-feature cases
-
-**Potential Solutions**:
-- Add explicit degeneracy detection before polynomial solving
-- Return a special feature type for degenerate simplices
-- Implement hierarchical analysis (check degeneracy at coarse level first)
-- Use perturbation analysis for near-degenerate cases
+> Git history march–dec 2026 is authoritative. Items marked ✓ are done; stale pre-27ecbd7
+> narrative about "redesign the field to get one curve" is archived in `docs/archive/`.
 
 ---
 
-## Codimension Naming Confusion
+## Completed ✓ (march–dec 2026)
 
-**Issue**: The base `Predicate<M, T>` template uses M to mean "number of data components", but misleadingly calls it "codimension" in the base class.
+- [x] **ExactPV2 float-free pipeline** — remove all floats from topological decisions; delete ExactPV-v1 thresholds/Sturm/SoS paths (`d7d561c`). Files: `include/ftk2/numeric/parallel_vector_solver.hpp`, `include/ftk2/numeric/pv_tet_classify.hpp`.
+- [x] **1280-bit big-int PRS** — `PVS_BIG_LIMBS=20`, `prem_i128` with per-step content reduction, `PVS_POLY_ERROR=-1` sentinel for unrepresentable remainders (`27ecbd7`).
+- [x] **CRT resultant** — 32 × 31-bit primes, modulus M=2^992 > 2·Hadamard (917-bit bound), exact Sylvester determinant sign (`27ecbd7`, replaces overflowing Bareiss).
+- [x] **INT128_MIN safety** — `pvs_abs_i128_u`/`pvs_gcd_u128` in unsigned arithmetic, `pvs_abs128` saturation, fixed `gcd_i128`/`content_reduce_i128`/`discriminant_sign_i128` (`27ecbd7`).
+- [x] **RP1 infinity-puncture fix** — `sign_at_inf_i128` and RP1 pairing so λ=∞ punctures participate in topology (`27ecbd7`, `277b380`, `4f11593`).
+- [x] **D12 zero-face handling** — detect `P[k]≡0`, run edge detection on that face, suppress duplicate pairings; verified seeds 8 & 100012 (`T2_Q3-_D12`, `27ecbd7`, `aca4d76`).
+- [x] **D01/D11/D22/D33 high-dimensional degeneracies** — detection, tagging, and visualization (`59a642f`, `b6cb2df`, `a25c436`, `80ae67f`).
+- [x] **Cw/Cw2 and waypoint correctness** — tangency-at-infinity, waypoint isolation, seed replay v2 (`4f11593`), Cv/Cw critical segments.
+- [x] **2D RP1 unification** — unified `pair_punctures_rp1` + interval arithmetic extracted to shared primitives (`2955dea`, `277b380`, 47 tests).
+- [x] **CUDA / GPU integration** — pure-integer solver and classifier ported to device code.
+- [x] **Coverage & regressions** — `tests/test_pv_primitives.cpp` + `tests/test_pv_2d_primitives.cpp` (≈930+ primitive/classification assertions, 109 diverse categories, constructed degenerates, 2D suites). Run `make check`/`ctest`; counts live in the test files and git log, not in this doc.
+- [x] **Odd-T invariant enforced** — exact pairing guarantees even degree per tet; odd-T is always a bug (`4f11593`).
 
-**Example**:
-- `ExactPVPredicate : public Predicate<6, T>` - M=6 means 6 data components
-- But actual mathematical codimension = 2 (set separately)
+## Active / research (open)
 
-**Fix**: This is a framework-level naming issue. Consider:
-- Renaming M to "NumComponents" or "DataDimension"
-- Keeping "codimension" separate as it currently is
-- Adding clarifying comments
+- [ ] **4D PV (spacetime) surfaces** — `examples/exact_pv_4d_tracking` demo exists; needs broader validation, performance profiling, and output-format stabilization. *Note: not blocking the 3D pipeline.*
+- [ ] **Large-mesh performance** — benchmark pure-integer batch path on ≥ 10M tets; profile CRT vs PRS hot spots; vectorize/memoize Sylvester primes.
+- [ ] **Stitching at scale** — distributed/global curve assembly from per-tet pairs (MPI / out-of-core). Per-tet results are correct; global assembly is the open engineering task.
+- [ ] **Visualization polish** — bubble/ring annotations, `is_edge`/`is_vertex` JSON, color contracts for degenerate bands (ongoing churn in `v18`/`v19` figure suites).
+- [ ] **Degeneracy taxonomy extensions** — Tn (multi-root tangency) subcases and rare Q2± / ISR interactions that still lack constructed seeds.
+- [ ] **Documentation & API** — stabilize `docs/exactpv2.md` as the spec; high-level `ftk2` API bindings for ExactPV2 results (Python / VTK pipeline).
+
+### Explicitly closed as obsolete (do not reopen)
+
+- [x] ~~Redesign the synthetic circular field to produce exactly one closed curve~~ — obsolete; ExactPV2 classifies correctly for any field, single- or multi-locus.
+- [x] ~~Per-triangle stitching algorithm (`ff78491`) as the primary extraction path~~ — superseded by per-tet combinatorial pairing.
 
 ---
 
-## Future Work
+## Old notes (pre-27ecbd7, retained for context)
 
-- [ ] Implement degeneracy detection and handling
-- [ ] Add tetrahedron extraction to engine (currently only triangles)
-- [ ] CUDA implementation of ExactPV extraction
-- [ ] Adaptive sampling of parametric curves for visualization
-- [ ] Critical point detection on PV curves
-- [ ] High-level API integration
-- [ ] VTK output for curves and puncture points
-- [ ] Performance testing on large meshes
-- [ ] Add unit tests for degenerate cases
-- [ ] Documentation with examples
+### Degeneracy research questions (now largely answered)
+
+- Volumetric/surface/isolated degeneracy taxonomy is now encoded as Dnm/B/Q/T/Cv/Cw/SR/ISR/TN categories in the classifier.
+- Reporting is via `ClassifiedCase::{category,n_punctures,n_pairs}` and per-simplex tags; degenerate regions are not silently dropped.
+
+### Framework naming
+
+- `Predicate<M,T>` uses `M` for "number of data components" (historical "codimension" misnomer) — unchanged, low priority.
 
 ---
 
-## Notes
-
-- First working integration completed: 2025-01-XX
-- Example: `examples/exact_pv_simple.cpp`
-- Successfully finds puncture points on triangular meshes
-- Lambda parameter stored in `scalar` field of FeatureElement
+- First working ExactPV integration: 2025-01
+- Example: `examples/exact_pv_simple.cpp` (original demo, retained for reference)
+- March–dec 2026 hardening: `git log --oneline --since="2026-03-01"` is the record.

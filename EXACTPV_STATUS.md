@@ -1,220 +1,56 @@
-# ExactPV Implementation Status
+# ExactPV Status (authoritative — post-27ecbd7)
 
-**Date**: 2026-02-26
-**Latest Commit**: ff78491
-**Status**: ✓ Stitching algorithm implemented and working
-           ✗ Field creates multiple PV curves (needs redesign)
-**See**: EXACTPV_STITCHING_STATUS.md for stitching details
-
----
-
-## Latest Update: Stitching Implementation (ff78491)
-
-**Stitching algorithm implemented** (see EXACTPV_STITCHING_STATUS.md):
-- ✓ Connects punctures through tetrahedra
-- ✓ Handles 2-puncture tets (unambiguous)
-- ✓ Handles >2-puncture tets using solver-based pairing
-- ✓ Builds connectivity graph and extracts components
-
-**Problem diagnosed**:
-- Field creates **multiple PV curves** (29 components), not single curve
-- Evidence: 18 tets with 1 puncture, 10 tets with 3 punctures (ODD counts)
-- For single curve: all tets must have EVEN puncture counts (0, 2, 4)
-
-**Next**: Redesign field to create exactly ONE closed curve.
+**Date**: 2026-12-18
+**Latest harden commit**: 27ecbd7 — *Harden ExactPV2 integer arithmetic and D12 zero-face handling*
+**March–Dec 2026 git history is authoritative**; this document is a summary. Field-redesign
+narrative from ff78491/2026-02-26 is stale and has been archived to `docs/archive/`.
 
 ---
 
-## What Works ✓
+## TL;DR — what's true after 27ecbd7
 
-1. **Triangle extraction (puncture points)**
-   - Successfully extracts PV puncture points from 2-simplices
-   - Manifold stitching connects adjacent puncture points
-   - VTK output via `exactpv_punctures.vtp`
-
-2. **Tetrahedron extraction (interior curves)**
-   - Successfully extracts parametric PV curves from 3-simplices
-   - Correctly identifies non-degenerate curves (≥2 non-zero barycentric coords)
-   - VTK output via `exactpv_curves.vtp`
-   - Curves are sampled at 20 points per segment for visualization
-
-3. **VTK output fixes**
-   - Fixed Time field bug: no longer uses z-coordinate for 3D spatial meshes
-   - Proper handling of 3D spatial vs 4D spacetime meshes
-   - Only writes curves file when non-degenerate curves exist
-
-4. **Integration with SimplicialEngine**
-   - ExactPVPredicate properly integrated with engine
-   - Multi-component field mode working (6-component [ux,uy,uz,vx,vy,vz])
-   - Physical coordinates correctly computed for curve visualization
+- **Pipeline**: ExactPV2 float-free combinatorial PV (all topological decisions in integer arithmetic; floats only for spatial output). ExactPV-v1 code paths have been removed (`d7d561c`).
+- **Per-tet solver**: `solve_pv_tet_v2(Q,P)` / `solve_pv_tri_2d` — barycentric validity + classification + pairing purely via PRS / resultant / GCD. GPU-ported.
+- **Hardening (27ecbd7)**:
+  - **1280-bit big-int PRS**: `PVS_BIG_LIMBS=20` (20×64 = 1280 bit signed-magnitude) `prem_i128` with per-step content reduction; `PVS_POLY_ERROR = -1` sentinel when the primitive remainder is not representable as `__int128` (callers must check).
+  - **CRT resultant**: 6×6 Sylvester determinant via 32 × 31-bit primes → modulus M = 2^992 > 2·Hadamard (Hadamard bound 917 bits for this determinant). Replaces `__int128` Bareiss which overflowed on large inputs.
+  - **RP1 infinity fix**: `sign_at_inf_i128` + explicit handling so punctures at λ = ∞ are not dropped by affine-only sign tests.
+  - **D12 zero-face fix**: `solve_pv_tet_v2` detects `P[k] ≡ 0` (PV curve lies on a face), runs explicit edge detection on that face, and suppresses duplicate pairings. Verified seeds 8 and 100012 now pass (`T2_Q3-_D12`).
+  - **INT128_MIN safety**: `pvs_abs_i128_u` / `pvs_gcd_u128` in unsigned arithmetic; `pvs_abs128` saturates `INT128_MIN` (2^127) to `INT128_MAX`; `gcd_i128`, `content_reduce_i128`, and `discriminant_sign_i128` handle it correctly.
+- **Other march–dec fixes now in main**: D01/D11/D12/D22 coverage, 2D/3D `lam_compat` unification, RP1 `pair_punctures_rp1` refactor (277b380, 47 tests), Cw2 tangency-at-infinity and waypoint isolation fixes (4f11593), float removal, and 100+ new structural cases.
+- **Tests (27ecbd7 baseline)**: `tests/test_pv_primitives.cpp` + `tests/test_pv_2d_primitives.cpp` cover ~930+ assertions across primitives, exhaustive structural categories (T/Cw/Cv/B/SR/ISR/TN/D01/D11/D22/D33/D12), 2D classification, and stitching regressions. Run `make check` / `ctest`; the git log is the source of truth for counts — do not hard-code a stale total here.
+- **Topology invariant**: Odd-T (odd number of curve segments through a tet) is always a bug. ExactPV2 enforces even degree per tet via exact pairing; see verified seeds.
 
 ---
 
-## Current Test Case (`exact_pv_simple.cpp`)
+## Verified topology samples
 
-**Field Design**:
-```
-U = radial field (dx/r, dy/r, z/N)
-V = U + perpendicular perturbation
-Perturbation = (dy·(r²-1)·0.1, -dx·(r²-1)·0.1, 0)
-```
-
-**PV Locus**: Circle at radius ~1 in x-y plane
-
-**Results**:
-- Mesh: 6×6×6 regular simplicial
-- Puncture points: 223
-- Non-degenerate curves: 6 out of 14 total
-- Connected components: 45
+- Seed 8 (`T2_Q3-_D12`, `V={{-2,-2,2},{-3,0,3},{1,2,-1},{3,-3,-2}}`, `W={{2,0,-2},{0,-2,0},{0,-1,0},{1,1,1}}`): 2 punctures / 1 pair, even-T.
+- Seed 100012 (`T2_Q3-_D12`, `V={{-2,-2,2},{-3,0,3},{1,2,-1},{6,-5,-3}}`, `W={{2,0,-2},{0,-2,0},{0,-1,0},{2,3,1}}`): same topology.
+- Full coverage (as of 27ecbd7): `tests/test_pv_primitives.cpp:test_d_cases_3d`, `test_constructed_cases`, plus diverse sweeps in `59a642f`/`277b380`.
 
 ---
 
-## Critical Issue ✗
+## Where to look
 
-**Problem**: Does NOT produce a single closed curve
-
-The current implementation finds multiple curve fragments instead of one continuous closed curve. This makes verification difficult because:
-1. Cannot confirm curve connectivity across tetrahedra
-2. Cannot verify topological correctness (closed loop vs open segments)
-3. Difficult to validate against known analytical solution
-
-**Root Cause**:
-- Field design produces fragmented PV locus, not single clean curve
-- Regular simplicial mesh triangulation causes geometric PV features (lines, circles) to intersect tet faces/edges preferentially over interiors
-- Discovered that simple geometric curves (e.g., vertical line at x=1.6, y=1.6) pass through tet boundaries, not interiors
+- Solver: `include/ftk2/numeric/parallel_vector_solver.hpp` (big-int helpers, CRT resultant, `solve_pv_tet_v2`)
+- Classification/visualization: `include/ftk2/numeric/pv_tet_classify.hpp`, `ftk2/utils/pv_tet_classify.hpp`
+- Tests: `tests/test_pv_primitives.cpp`, `tests/test_pv_2d_primitives.cpp`
+- Design doc: `docs/exactpv2.md` (§9 addendum for hardening)
+- Archive: `docs/archive/EXACTPV_STATUS_pre-27ecbd7.md`, `docs/archive/EXACTPV_STITCHING_STATUS_pre-27ecbd7.md`
 
 ---
 
-## Best Result Achieved (N=16 mesh)
+## Historical (pre-27ecbd7) — field-redesign era (ff78491, 2026-02-26)
 
-**Configuration**:
-- Mesh: 16×16×16 regular simplicial (10,656 tets)
-- Field: Synthetic circular PV locus with distance-based perturbation
-- Circle: radius = N/3 ≈ 5.33, center offset (0.1, 0.1) from grid
-
-**Results**:
-- ✓ 327 puncture points detected
-- ✓ 322 out of 324 curves pass through tet INTERIOR (99.4%)
-  - Definition: All 4 barycentric coordinates > 0 at some point
-  - Verified: Sample points show interior passage
-- ✓ 2 curves on tet boundaries (faces/edges) correctly identified as degenerate
-- ✓ All curves have valid lambda ranges (not collapsed)
-- ✓ Physical coordinates vary smoothly along curves
-- ✗ 32 disconnected components (not single curve - stitching needed)
-
-**Why Not One Curve?**
-
-Tested configurations:
-1. N=6: 6 curves, 45 components
-2. N=8: 28 curves, 13 components
-3. N=12: 257 curves, 24 components
-4. N=16: 324 curves, 32 components
-
-**Finding**: Higher resolution increases curve count but doesn't reduce fragmentation. The issue is geometric: regular simplicial mesh triangulation creates systematic sampling gaps that fragment the circular PV locus, regardless of resolution.
-
-**Fundamental Issue**: The regular mesh triangulation pattern doesn't align with circular/curved geometry, causing the continuous circular PV locus to be detected as multiple disconnected segments.
+> **Stale — retained only for history. The field-redesign narrative below no longer applies**: ExactPV2's per-tet classifier/pairing is correct regardless of whether the global PV locus is one or many curves. March–dec 2026 replaced per-triangle stitching with the combinatorial pipeline.
+>
+> At ff78491 the stitching demo (`examples/exact_pv_stitching.cpp`) used a hand-crafted circular field on a 16³ regular simplicial mesh (10,656 tets, 326 punctures, 29 components, 28 tets with odd puncture counts). The author correctly diagnosed that that synthetic circular field produced multiple PV loci — that was a property of the *demo field*, not a bug in the stitching logic. The stitching code was then superseded; the "redesign the field to get one curve" TODO is closed as obsolete (see archived docs for the full original text and test-case details).
 
 ---
 
-## Critical Fix (Commit 48e69d5)
+## Do not reintroduce stale claims
 
-**Previous Misunderstanding**:
-- Incorrectly defined "non-degenerate" as ≥2 non-zero P[i] polynomials
-- This counted curves on tet faces/edges as "non-degenerate"
-- Claimed 324/324 curves were non-degenerate (incorrect!)
-
-**Correct Definition**:
-- **Non-degenerate** = curve passes through tet INTERIOR
-- **Requires**: All 4 barycentric coordinates μ₀, μ₁, μ₂, μ₃ > 0 at some point
-- If any coordinate = 0, the curve is on a face (1 zero), edge (2 zeros), or vertex (3 zeros)
-
-**Verification Example**:
-```
-Sample 0: bary=(0.0128631, ~0, 0.150118, 0.837019)  ← on face (entering)
-Sample 1: bary=(0.0121483, 0.00277572, 0.148122, 0.837)  ← IN INTERIOR ✓
-Sample 2: bary=(0.0114379, 0.00553312, 0.14614, 0.837)   ← IN INTERIOR ✓
-```
-
-**Corrected Results**: 322/324 curves (99.4%) truly pass through tet interiors.
-
----
-
-## Next Steps (Required for Validation)
-
-### 1. Implement Curve Stitching Algorithm (REQUIRED)
-
-**Problem**: Current implementation extracts independent curve segments per tetrahedron. These segments are not connected into continuous curves across tet boundaries.
-
-**Solution needed**:
-- For each pair of adjacent tets sharing a face:
-  - Check if their PV curve segments intersect the shared face
-  - If yes, match the intersection points and connect segments
-  - Build connected curve graph
-- Result: N curve segments → M connected curves (ideally M=1 for circular locus)
-
-**Implementation approach**:
-1. Store curve segment endpoints (entry/exit points on tet faces)
-2. Build adjacency graph of tets
-3. For adjacent tets, check if curve endpoints are close (<ε)
-4. Connect matching endpoints into polylines
-5. Close loops where endpoints connect
-
-**Expected result**: 324 segments → ~1 closed curve
-
-### 2. Alternative: Use Unstructured Mesh
-If curve stitching proves difficult, consider:
-- Generate unstructured mesh with elements aligned to PV locus
-- Or: Use synthetic test case where PV curve is straight line (avoids stitching)
-
-### 3. Add Analytical Verification
-Once single curve works:
-- Compare extracted curve to analytical PV locus
-- Measure distance error
-- Verify curve completeness (no gaps)
-
----
-
-## Technical Details
-
-### File Locations
-- Main example: `examples/exact_pv_simple.cpp`
-- ExactPV predicate: `include/ftk2/core/predicate.hpp`
-- Parallel vector solver: `include/ftk2/numeric/parallel_vector_solver.hpp`
-- VTK utilities: `include/ftk2/utils/vtk.hpp`
-- TODO/research questions: `TODO_EXACTPV.md`
-
-### Key Data Structures
-```cpp
-struct PVCurveSegment {
-    std::array<Polynomial<double, 3>, 4> P;  // Barycentric coords μᵢ(λ)
-    Polynomial<double, 3> Q;                  // Common denominator
-    std::array<std::array<double, 3>, 4> tet_vertices;  // For physical coords
-    double lambda_min, lambda_max;            // Parameter range
-    int simplex_id;                           // Tet identifier
-};
-```
-
-### Degeneracy Detection
-Curves with <2 non-zero P polynomials are degenerate (collapse to points/edges).
-Current test: 6/14 curves non-degenerate = 43% success rate.
-
----
-
-## References
-
-- Theory: Peikert & Roth (1999) - "The Parallel Vectors Operator"
-- Implementation based on: Cubic rational barycentric parametrization
-- Uses: Sylvester determinant + cubic polynomial solver
-
----
-
-## Session Notes
-
-- Attempted ~10 different field configurations before finding non-degenerate curves
-- Learned: vertical lines at non-integer grid positions still hit tet boundaries due to regular mesh triangulation
-- Discovery: Regular simplicial meshes have structured triangulation that affects geometric feature detection
-- VTK Time field bug discovered when user noticed z-coordinates appearing as time values
-
----
-
-**To continue work**: Start with field design to create one single closed PV curve through tet interiors.
+- "29 components / 45 components / N=16 best result / 322/324 interior" are ff78491 demo-field measurements, not pipeline metrics.
+- "N_k degree-4 polynomial / Sturm + Higham + SoS" is ExactPV1 — removed.
+- Per-triangle puncture stitching is no longer the supported extraction path.

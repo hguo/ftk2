@@ -42,3 +42,11 @@ add_test(NAME test_pv_primitives COMMAND ftk2_test_pv_primitives)
 add_executable(ftk2_test_pv_2d_primitives test_pv_2d_primitives.cpp)
 target_link_libraries(ftk2_test_pv_2d_primitives PRIVATE ftk2)
 add_test(NAME test_pv_2d_primitives COMMAND ftk2_test_pv_2d_primitives)
+
+add_executable(ftk2_test_hardening test_hardening.cpp)
+target_link_libraries(ftk2_test_hardening PRIVATE ftk2)
+add_test(NAME test_hardening COMMAND ftk2_test_hardening)
+
+add_executable(ftk2_test_parity_stress test_parity_stress.cpp)
+target_link_libraries(ftk2_test_parity_stress PRIVATE ftk2)
+add_test(NAME test_parity_stress COMMAND ftk2_test_parity_stress)

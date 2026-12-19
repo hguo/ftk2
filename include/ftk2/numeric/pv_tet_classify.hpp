@@ -1188,31 +1188,44 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
     }
 
     // ── Step 8b: Include non-pass-through Cv1/Cv0/Cw1/Cw0 waypoints in T ──
+    // NOTE: After the 3D solver fix (removing unconditional Cv exclusion),
+    // edge punctures at λ=0 are already present in cc.punctures.  Do not
+    // double-count them.  Only add the waypoint if not already represented.
     {
         if (has_C0v || has_C1v) {
-            int cv_faces[4] = {}, ncv = 0;
-            for (int k = 0; k < 4; k++)
-                if (P_i128[k][0] == 0) cv_faces[ncv++] = k;
-            bool is_pt = false;
-            for (int a = 0; a < ncv && !is_pt; a++)
-                for (int b = a+1; b < ncv && !is_pt; b++)
-                    if (P_i128[cv_faces[a]][1] * P_i128[cv_faces[b]][1] < 0)
-                        is_pt = true;
-            if (!is_pt) {
-                int iv_idx = 0;
-                if (cc.n_Q_roots > 0 && degQ >= 1) {
-                    __int128 f_x[2] = {0, 1};
-                    int signs[3] = {};
-                    int nr = ftk2::signs_at_roots_i128(Q_i128, degQ, f_x, 1, signs, 3);
-                    int n_neg = 0;
-                    for (int i = 0; i < nr; i++)
-                        if (signs[i] < 0) n_neg++;
-                    iv_idx = n_neg;
+            bool cv_in_punctures = false;
+            for (const auto& pi : cc.punctures) {
+                if (pi.is_edge && pi.root_idx >= 0) {
+                    // Check if this edge puncture is at λ=0 (Cv waypoint)
+                    // Quick: constant term zero indicates root at 0 exists
+                    if (P_i128[pi.face][0] == 0) { cv_in_punctures = true; break; }
                 }
-                if (iv_idx >= 0 && iv_idx < (int)cc.intervals.size()
-                    && cc.intervals[iv_idx].n_pv > 0) {
-                    cc.intervals[iv_idx].n_pv++;
-                    n_face++;
+            }
+            if (!cv_in_punctures) {
+                int cv_faces[4] = {}, ncv = 0;
+                for (int k = 0; k < 4; k++)
+                    if (P_i128[k][0] == 0) cv_faces[ncv++] = k;
+                bool is_pt = false;
+                for (int a = 0; a < ncv && !is_pt; a++)
+                    for (int b = a+1; b < ncv && !is_pt; b++)
+                        if (P_i128[cv_faces[a]][1] * P_i128[cv_faces[b]][1] < 0)
+                            is_pt = true;
+                if (!is_pt) {
+                    int iv_idx = 0;
+                    if (cc.n_Q_roots > 0 && degQ >= 1) {
+                        __int128 f_x[2] = {0, 1};
+                        int signs[3] = {};
+                        int nr = ftk2::signs_at_roots_i128(Q_i128, degQ, f_x, 1, signs, 3);
+                        int n_neg = 0;
+                        for (int i = 0; i < nr; i++)
+                            if (signs[i] < 0) n_neg++;
+                        iv_idx = n_neg;
+                    }
+                    if (iv_idx >= 0 && iv_idx < (int)cc.intervals.size()
+                        && cc.intervals[iv_idx].n_pv > 0) {
+                        cc.intervals[iv_idx].n_pv++;
+                        n_face++;
+                    }
                 }
             }
         }

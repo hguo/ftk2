@@ -864,7 +864,8 @@ public:
         std::cout << "Manifold stitching: " << n_manifold_unions << " unions from manifold simplices" << std::endl;
 
         // Debug: count roots after manifold stitching only and check timestep connectivity
-        {
+        // Guarded on total_dimension==4: c0[3] is OOB on 3-D meshes.
+        if (mesh_ && mesh_->get_total_dimension() == 4) {
             std::set<uint64_t> roots_after_manifold;
             std::map<uint64_t, std::set<int>> root_to_timesteps;
 

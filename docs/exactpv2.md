@@ -352,7 +352,95 @@ Phase 3: Curve Assembly
 ```
 
 
-## 9. Comparison: ExactPV1 vs ExactPV2
+## 9. Hardening addendum (27ecbd7 — 2026-12-18)
+
+This section is authoritative over §10's open questions where they overlap. The march–dec 2026
+git history is the source of truth; what follows is a summary for readers who should not have
+to reconstruct it from diffs.
+
+### 9.1  Big-int PRS: `PVS_BIG_LIMBS = 20` and `PVS_POLY_ERROR`
+
+Exact `prem(f,g) = lc(g)^{m-n+1}·f mod g` in `__int128` overflows on quantized inputs even
+when the *primitive* remainder is small: intermediates can reach `2^(127+8·128)=2^1151` after
+eight elimination steps. 27ecbd7 introduces a fixed-width signed-magnitude integer
+
+```cpp
+static constexpr int PVS_BIG_LIMBS = 20;   // 20 × 64 = 1280 bits
+static constexpr int PVS_POLY_ERROR = -1;  // sentinel degree
+struct pvs_big_int { int sign; pvs_big_uint mag; /* PVS_BIG_LIMBS limbs */ };
+```
+
+used only inside `prem_i128`. Each elimination step is content-reduced (divide by GCD of
+coefficients, using unsigned `pvs_gcd_u128` so `INT128_MIN` magnitude `2^127` need not be
+negated as a signed value — see §9.4). For the project's bounded quantized inputs the
+primitive remainder fits `__int128` and is returned exactly; if it does not, or an input
+violates the degree contract, the routine returns degree `PVS_POLY_ERROR` and zeroes the
+output so callers cannot mistake it for a valid zero remainder. The public API stays
+`__int128`-based and device-compatible.
+
+New tests: `test_prem_*` including `seed2520` (original bug case), large-intermediate
+`prem`, and unrepresentable-remainder paths.
+
+### 9.2  CRT resultant: M = 2^992 > 2 · Hadamard (917 bits)
+
+The `__int128` Bareiss fraction-free determinant overflowed on 6×6 Sylvester matrices from
+large-coefficient cubics. 27ecbd7 replaces it with an exact modular determinant + CRT:
+
+- 32 distinct 31-bit primes `p_i` (pairwise coprime), product `M = ∏ p_i` is a 992-bit
+  modulus stored as `pvs_uint1024` (16×64).
+- For an N=6 Sylvester matrix with entries bounded by input quantization, the Hadamard
+  bound `H = ∏ ‖row_i‖₂` satisfies `log₂ H ≤ 917`. The implementation chooses primes so
+  `M > 2·H`; thus the signed CRT residue `x ∈ [0,M)` maps to the exact signed determinant
+  (`x−M` if `x ≥ M/2`). No floating point, no overflow.
+- Determinant per prime via Gaussian elimination mod `p_i`; CRT reconstruction is
+  `x += a·M_step` with 1024-bit intermediate, then sign recovery against `M/2`.
+
+New tests: `test_resultant_large_crt` (sympy oracle `sylvester().det()`), mixed-degree
+resultants, and the `325130…` 3×3 determinant that overflowed Bareiss.
+
+### 9.3  RP1 infinity-puncture fix and D12 zero-face handling
+
+- **RP1 / ∞**: affine sign tests (`eval at λ*`) miss punctures at λ=∞ (the point at
+  infinity on RP¹). 27ecbd7 adds `sign_at_inf_i128(p,deg)` — sign of the leading
+  coefficient — and threads `left_root_idx < 0` (∞ endpoint) through
+  `solve_pv_tet_v2`/`pair_punctures_rp1`/`rp1_sign_on_arc`. Q-interval assignment for
+  arcs incident to ∞ now uses `sign_at_inf_i128(Q_red)` rather than evaluation at a
+  finite λ.
+- **D12 (zero face)**: `P[k] ≡ 0` means the PV curve lies on face `k`. Previously this
+  was misclassified (missing punctures, or duplicates from double-counting the zero
+  face). Now: `solve_pv_tet_v2` records `zero_faces[]`, runs explicit edge detection
+  for the triangle `P[k]≡0`, and suppresses duplicates when the same puncture would be
+  reported via both the zero-face path and the generic D01 path.
+
+Verified seeds: **8** (`T2_Q3-_D12`, `V={{-2,-2,2},{-3,0,3},{1,2,-1},{3,-3,-2}}`,
+`W={{2,0,-2},{0,-2,0},{0,-1,0},{1,1,1}}`) and **100012** (same field with
+`V[3]={6,-5,-3}, W[3]={2,3,1}`) — both `n_punctures=2, n_pairs=1, category=T2_Q3-_D12`.
+
+### 9.4  INT128_MIN and content-reduction fixes
+
+`INT128_MIN = −2^127` has magnitude `2^127`, not representable as a positive `__int128`.
+27ecbd7 fixes every place this was negated in signed arithmetic:
+
+- `pvs_abs_i128_u` / `pvs_gcd_u128` do magnitude and GCD in `unsigned __int128`.
+- `pvs_abs128` saturates to `INT128_MAX` when the magnitude is `2^127` (callers use it for
+  magnitude comparisons where saturation preserves the "too large" outcome).
+- `gcd_i128`, `content_reduce_i128`, and `discriminant_sign_i128`'s GCD-normalization
+  handle the all-`INT128_MIN` case (dividing by `2^127` yields `−1` per coefficient).
+
+### 9.5  Test baselines at 27ecbd7
+
+- `tests/test_pv_primitives.cpp` + `tests/test_pv_2d_primitives.cpp` — primitive ops
+  (`prem`, resultants, signs, content reduction), exhaustive structural cases (T/Cw/Cv/B/
+  SR/ISR/TN/D01/D11/D22/D33/D12), 2D classification suites, and diverse random sweeps
+  from `59a642f`/`277b380`.
+- Representative tallies at the time of writing are ≈ 930+ assertions; exact totals live
+  in the test files and `git log` — **do not** copy a stale number into downstream docs.
+  Verify with `ctest` / `make check`; odd-T (odd number of segments through a tet) is
+  treated as a hard failure.
+
+---
+
+## 9bis. Comparison: ExactPV1 vs ExactPV2
 
 | Property | ExactPV1 | ExactPV2 |
 |----------|----------|----------|
@@ -370,7 +458,39 @@ Phase 3: Curve Assembly
 | Background needed | Sturm sequences, Higham bounds, SoS | Resultants, PRS, polynomial GCD |
 
 
-## 10. Open Questions and Risks
+## 10. Open Questions and Risks (updated 2026-12-18)
+
+> Items 1–2 and 6 below were answered by 27ecbd7 (see §9). They are retained for history
+> and struck to avoid re-opening closed work.
+
+1. ~~**PRS for three-root cubics** — overflow bounds~~ → **Resolved**: 1280-bit big-int PRS
+   with per-step content reduction and `PVS_POLY_ERROR` sentinel (27ecbd7 §9.1). No `__int128`
+   overflow on quantized inputs.
+
+2. ~~**GCD computation overflow**~~ → **Resolved**: unsigned-magnitude GCD helpers and
+   `INT128_MIN` saturation (27ecbd7 §9.4); content reduction is mandatory before PRS/resultant.
+
+3. **Q = sum(P_k) vs Q = det(A − λB)**: Mathematically identical (from Σμ_k=1 ⇒ ΣP_k=Q) but
+   subject to different rounding/overflow in finite arithmetic. The current solver computes Q
+   via `det(A−λB)` and cross-checks `ΣP_k`; 27ecbd7's CRT/bignum work bounds the two sides
+   within the same Hadamard envelope, but an explicit equivalence regression across all Dnm
+   seeds would be welcome.
+
+4. **Face polynomial = tet P_k?** Paper states P_k "reduces to" the face characteristic
+   polynomial. Equality up to a nonzero scalar suffices (roots identical); PRS/resultant tests
+   are homogeneous in each polynomial.
+
+5. **ISR handling precision**: After factoring `h = gcd(P_0,…,P_3)`, `Q_red = Q/h` can drop
+   degree (e.g., cubic → linear for deg(h)=2). Current code handles degree reduction
+   gracefully; edge cases with multiple shared factors remain under-tested.
+
+6. ~~**Practical validation vs ExactPV1**~~ → **Resolved**: ExactPV-v1 removed in `d7d561c`;
+   ExactPV2 is the only pipeline. Validation is now against the paper's combinatorial
+   specification and the curated/constructed case suites (`tests/test_pv_primitives.cpp`).
+
+*Superseded risks — original text follows for provenance:*
+
+## 10 (original, pre-27ecbd7). Open Questions and Risks — archived
 
 1. **PRS for three-root cubics:** The one-root case is clean (single
    resultant).  The three-root case requires a PRS chain with multiple
