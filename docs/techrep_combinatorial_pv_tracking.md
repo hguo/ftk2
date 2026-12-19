@@ -269,7 +269,7 @@ Quantize via `quant`/`quant_tet`; do not rescale field to `>5·10⁶` without re
 
 ### 9.2 Remaining Future Work
 
-* Formal verification outline only: `formal/EvenT.lean` (even-T double-counting, `sorry`) + `formal/GP.lean` (`G_P` 2-regular `→` disjoint cycles, `sorry`) provide definitions and theorem statements; `formal/QuadDisc.lean` provides first verified kernel (`quad_disc_sign` and `sign_poly_at_rational` via `int256_t`); full machine-checked `int256_t` PRS/CRT proofs remain future work.
+* Formal verification: `formal/` `925` lines `6` Lean files (`ArithModel` `Int256` `QuadDisc` `PremCRT` `EvenT` `GP`) + `ROADMAP.md` 6-step plan to zero `sorry` (`Int256`→`Prem`→`CRT`→`Qred/RP1`→`EvenT`→`G_P`); outline with definitions/theorems, incremental kernel closures ongoing (see `formal/README.md`).
 
 ---
 
