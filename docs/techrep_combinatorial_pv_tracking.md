@@ -116,11 +116,13 @@ Roots live on `RP¹=S¹` (`λ=+∞≡-∞`). Affine sign tests miss `λ=∞` pun
 
 ### 5.1 Do You Need to Triangulate the 4D Mesh? Yes — Freudenthal Pentatopes
 
-A regular 4-D grid `NX×NY×NZ×NT` (here `16×16×16×8`) is **not** itself simplicial. FTK2 triangulates each 4-D hypercube `([i,i+1]×[j,j+1]×[k,k+1]×[l,l+1])` via the **Freudenthal subdivision** into `4! = 24 pentatopes** (4-simplices, 5 vertices). Total pentatopes:
+A regular 4-D grid `N=(N0,…,N3)` is **not** itself simplicial. FTK2 triangulates each 4-D hypercube `∏[ii,ii+1]` via the **Freudenthal subdivision** into `4! = 24` pentatopes (4-simplices, 5 vertices). Total pentatopes (generic):
 
 ```
-Np = 24·(NX-1)(NY-1)(NZ-1)(NT-1)  ≈ 24·15³·7 = 567,000 for 16×16×16×8
+Np = 24·∏_{d=0}^{3}(N_d-1)
 ```
+
+
 
 Each pentatope `σ⁴ = [v0 v1 v2 v3 v4]` has:
 
@@ -139,16 +141,16 @@ Each pentatope `σ⁴ = [v0 v1 v2 v3 v4]` has:
 For `d=4,m=2,k=2`, the **only** place where topology is decided is the **triangle** (2-facet). The full native algorithm (Phase-6 `solve_pv_pentatope`, currently stub `parallel_vector_solver.hpp:6456` returning `false`) mirrors the 3-D tet pipeline:
 
 ```
-For each triangle T=[a b c] (10·Np ≈ 5.6M triangles for 16⁴):
+For each triangle `T=[a b c]` (≤10·`Np`):
   V[3][3],W[3][3] → quantize (QB=20/16) → Pk[4]=det(A-λB) (cubic)
   disc(Pk) → 1 or 3 roots
   punctures ← valid roots where Pj(α) share sign (PRS, §3.3)
 
-For each tetrahedron H=[a b c d] (5·Np ≈ 2.8M tets):
+For each tetrahedron `H=[a b c d]` (≤5·`Np`):
   collect Pk from its 4 triangles → Q=ΣPk → GCD pass-through h → Qred
   pair punctures on H via RP¹ ordering on Qred-intervals (§3.5)
 
-For each pentatope σ⁴=[a b c d e] (Np ≈ 567k):
+For each pentatope `σ⁴=[a b c d e]` (`Np`):
   collect its 5 tetrahedra pairings → 5× (0-2 tris) on boundary of σ⁴
   surface patch = cone/fan over those boundary segments:
     • 3 tets with 1 segment each → 3 segments form triangle patch (k=2)
@@ -157,7 +159,7 @@ For each pentatope σ⁴=[a b c d e] (Np ≈ 567k):
   (engine.hpp:852 manifold stitching + 897 coface/face FTK-style unions)
 ```
 
-Complexity is **linear** in #triangles + #tets + #pentatopes — unavoidable for combinatorial guarantee (no spatial search tree can skip a triangle that may contain a puncture). In practice `15³·7·24` pentatopes → `≈5.6M` triangles dominates; each triangle does ≤3 Sturm-equivalent PRS operations (constant `O(1)` integer ops, not `O(log ε)` float).
+Complexity is **linear** in `#triangles + #tets + #pentatopes = Θ(Np)` — unavoidable for combinatorial guarantee. Each triangle does `≤3` PRS ops (`O(1)` integer, not `O(log ε)` float).
 
 ### 5.3 Pure Combinatorial Reconstruction (No Heuristics)
 
@@ -170,20 +172,21 @@ d=2→isolated λ, d=3→segment, d=4→sheet λ↦line L(λ).
 
 Quantized `Â,B̂∈Z^{3×d}` (`2^{QB}`) gives integer cubics `P_T(λ)=det[Â-λB̂|V̂_d-λŴ_d]`, `Q_H=det(Â-λB̂)=ΣP_T`, `|P|≤18M³2^{3QB}<2¹²⁷`. Roots identical to float (`det(sA-λsB)=s³det(A-λB)`).
 
-**Triangles → points (0-D, 10·Np≈5.6M):**
+**Triangles → points (0-D, ≤10·`Np`):**
 `disc(P_T)`→1|3 roots (square-free if 0), `valid⇔sign(N_k(α))==sign(D(α))` via `prem(N_k,P_T)` chain; `Res=0`→edge/vertex owned by `min vertex`, `P_T≡0`→D12 edge scan.
 
-**Tets → segments (1-D, 5·Np≈2.8M):**
+**Tets → segments (1-D, ≤5·`Np`):**
 `Q, P_T → h=gcd(P0..P3)→Qred=Q/h, Pred=P/h` (`poly_exact_div` guarded); `qint=#{β:Qred(β)<α}` via `sign(Qred(α))`; sort `E_H` on `RP1` (`Res·lc` / `prem→quad→lin`) and pair `(0,1),(2,3)…` per `Qred`-interval → `S_H={(e_a,e_b)}` stored as `((T,i),(T',j))`, even invariant else hard failure. `sign_at_inf` + `left_root_idx<0` threads `RP1` infinity.
 
-**Pentatopes → patches (2-D, Np≈567k):**
+**Pentatopes → patches (2-D, `Np`):**
 ```
 G_P: V=∪E_H (≤30, dedup by (T,root_idx)), E=∪S_H (≤10)
 generic deg 2 ⇒ disjoint cycles C (proof: rank 3→L(λ) line, L(λ)∩σ segment endpoints trace G_P, ∂(sheet∩σ)=sheet∩∂σ 1-manifold)
-each C (|C|=3..6 typical) → cone D_C inside σ: |C|=3→1 tri, 4→quad→2 tris min-lex diagonal, 5/6→fan from min-lex vertex
-float centroid bary(σ)=1/5Σv_i only for VTK xyz: topology is cone on C, any two disks spanning same C in convex σ isotopic rel boundary
+each C (|C|=3..6 typical) → cone D_C inside σ: |C|=3→1 tri, 4→quad→2 tris min-lex* diagonal, 5/6→fan from min-lex vertex
+*min-lex = lexicographically minimal global id (triIdx,root_idx); guarantees two σ⁴ sharing a tet pick the same diagonal.
+any two disks spanning same C in convex σ are isotopic rel boundary.
 ```
-No `resolution/epsilon` sampling, no `atan2`/`nearest-center`. Global sheet = `∪_{σ⁴}∪_{C∈Gσ} fan(C)`; `UF` over `(T,i)` already unifies shared `T` across pentatopes, DSU over output tris `edge=(id_u,id_v)` gives `ComponentId`.
+Global sheet = `∪_{σ⁴}∪_{C∈Gσ} fan(C)`; `UF` over `(T,i)` already unifies shared `T` across pentatopes, `DSU` over output tris `edge=(id_u,id_v)` gives `ComponentId`.
 
 ### 5.4 Degeneracy Taxonomy (All Patterns)
 
@@ -202,15 +205,26 @@ No `resolution/epsilon` sampling, no `atan2`/`nearest-center`. Global sheet = `�
 
 ### 5.5 Multipuncture on Same Triangle & Multiple Surfaces per Pentatope
 
-*Same `T` multipuncture:* `Δ>0` + `2` `α_i` both inside → triangle contributes **2 vertices** `(T,0),(T,1)` distinct `global puncture ids` via `(triIdx,root_idx)`. Positions via `solve_pv_triangle_device` bary `2×(N_k/D)`. In `σ⁴`, `T∈2 H∈σ⁴` → each `id` incident to its `H` pairs `S_H` (e.g. `T4` tet `2` `α` on same `T` paired to two other faces → `4` punctures `2` edges). DFS on `Gσ` keeps them separate; `|E_H|=2` gives `2` edges in `Gσ`.
+*Same `T` multipuncture:* `Δ>0` + `2` `α_i` both inside → triangle contributes **2 vertices** `(T,0),(T,1)` distinct `global puncture ids` via `(triIdx,root_idx)`. In `σ⁴`, `T∈2 H∈σ⁴` → each `id` incident to its `H` pairs `S_H`. `DFS` on `Gσ` keeps them separate.
 
-*Multiple surfaces per `σ⁴`:* disjoint sheets (double-tube `f=(r1²-R²)(r2²-R²)/S`, `r1=|(x,y)-(5,8)|,r2=|(x,y)-(11,8)|,R=3.5`) → hypercube spanning both circles → `Gσ` has **2 components** `C1∩C2=∅` with disjoint `V` sets (different `T` near `(5,8)` vs `(11,8)` or different `root_idx` on same `T`). Each `C` `→ fan(C)` independently; `DSU` over output edges `key=(id_u,id_v)` never unions → `ComponentId` `0/1` distinct (`vtkIntArray` + `Time=t` `FloatArray` via `vtkUnstructuredGrid`/`vtkXMLUnstructuredGridWriter`). Merge saddle `8`-cycle at pinch handled as single `C`.
+*Multiple surfaces per `σ⁴`:* disjoint sheets (e.g. product `f=(r₁²-R²)(r₂²-R²)/S` with two circles `|x-c₁|=R`, `|x-c₂|=R`) → hypercube spanning both → `Gσ` has **2 components** `C1∩C2=∅` with disjoint `V` sets (different `T` or different `root_idx` on same `T`). Each `C` `→ fan(C)` independently; `DSU` over output edges `key=(id_u,id_v)` never unions → distinct `ComponentId`. Merge saddle `8`-cycle at pinch handled as single `C`.
 
-Legacy per-slice `angular sort`/`nearest-center`→`quad strip` (`exact_pv_4d_tracking*.cpp`, `384/672` `656/1148`) kept only for regression; it misses in-`Δt` `Gσ` saddles and fails on `T4/P≡0`.
+
 
 ---
 
-## 6. Experiments
+## 6. Implementation (VTK Output)
+
+Methodology (§5) is VTK-free; this section maps its combinatorial output to VTK.
+
+* Points: `vtkPoints` from global puncture positions `x=Σμ_i v_i` (`μ` from `N_k/D`, `v_i∈ℝ⁴`), `t` stored as point data.
+* Cells: `vtkCellArray` triangles `fan(C)` per cycle `C` via `InsertNextCell(VTK_TRIANGLE)`.
+* Attributes: `vtkFloatArray "Time"` (`t`), `vtkIntArray "ComponentId"` (DSU root), attached via `GetPointData()->AddArray` / `SetActiveScalars("Time")`.
+* Writers: `vtkUnstructuredGrid` + `vtkXMLUnstructuredGridWriter` (`.vtu`) and `vtkPolyData` + `vtkXMLPolyDataWriter` (`.vtp`), `SetDataModeToAscii`, `DYLD_LIBRARY_PATH=.../vtk-9.4.2/lib` at run. No manual XML strings.
+
+---
+
+## 7. Experiments
 
 | Suite | Cases | Result |
 |-------|-------|--------|
@@ -227,7 +241,7 @@ Odd-T remains **hard failure**; previous 7 odd expectations (`T1/T3/T5` at `Cv1`
 
 ---
 
-## 7. Usage
+## 8. Usage
 
 ```cpp
 auto uv = build_slice_data(t); // ndarray {6,NX,NY,NZ}  U|V
@@ -244,7 +258,7 @@ Quantize via `quant`/`quant_tet`; do not rescale field to `>5·10⁶` without re
 
 ---
 
-## 8. Limitations and Future Work
+## 9. Limitations and Future Work
 
 * `2·f[2]` denominator `q` in double-root sign tests could overflow `2·INT128_MIN` — quantized inputs never hit, future `pvs_mul2_sat`.
 * Product `f(x,y)` for double-tube magnifies field; larger `R` or `N` may need `QB=16` or field renormalization.
@@ -253,7 +267,7 @@ Quantize via `quant`/`quant_tet`; do not rescale field to `>5·10⁶` without re
 
 ---
 
-## 9. Reproducibility
+## 10. Reproducibility
 
 *Commit history authoritative* (Mar–Dec 2026): `27ecbd7` (1280-bit/CRT/D12/RP¹), `6c372ee` (4D demo), `2636c10` (ignore VTU), `ac81987` (neg_p/quad_disc/Cv parity + tests), `v2` pure 4D `G_P` sheet (this update). Archived `docs/archive/*_pre-27ecbd7.md` + `docs/techrep_combinatorial_pv_tracking_pure.md`/`v2.md` (analytic derivation). Run with `DYLD_LIBRARY_PATH=/vtk-9.4.2/lib:...` and `xcrun clang++ -std=c++17 -Iinclude`.
 
