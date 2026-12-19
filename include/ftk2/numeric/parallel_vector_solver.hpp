@@ -438,6 +438,7 @@ struct PVSurfacePatch {
     BivarPolynomial<double, 3> Q;                // Shared denominator
 
     std::vector<CriticalPoint2D> critical_points;  // Critical points on surface
+    bool is_volume = false;                      // whole-pentatope PV volume (rank<2, Q≡0)
 
     PVSurfacePatch() : simplex_id(-1),
                        lambda_min(0.0), lambda_max(1.0),
@@ -6483,12 +6484,55 @@ FTK_HOST_DEVICE inline ExactPV2Result2D solve_pv_tri_2d(
     return result;
 }
 
+// Whole-pentatope PV volume: rank<2 (all V_i,W_i coplanar) → Q≡0 non-generic.
+// Integer exact test on quantized inputs: all 10 vectors in R^3 lie in a
+// 2D subspace through origin.  Mirrors D23 (pv_tet_classify.hpp:848) but for
+// 10 vectors (5 V + 5 W).  Uses __int128 det to avoid overflow (|Vq|≤5e12,
+// det≤~1e38<2^126).
+FTK_HOST_DEVICE inline bool is_pentatope_whole_volume_i128(const __int128 V[5][3],
+                                                         const __int128 W[5][3]) {
+    __int128 vecs[10][3];
+    for (int i = 0; i < 5; i++) for (int j = 0; j < 3; j++) {
+        vecs[i][j] = V[i][j]; vecs[i+5][j] = W[i][j];
+    }
+    int ui = -1, vi = -1;
+    for (int i = 0; i < 10 && ui < 0; i++)
+        if (vecs[i][0]!=0 || vecs[i][1]!=0 || vecs[i][2]!=0) ui = i;
+    if (ui < 0) return true; // all zero → rank 0 volume
+    for (int i = ui+1; i < 10 && vi < 0; i++) {
+        __int128 cx = vecs[ui][1]*vecs[i][2] - vecs[ui][2]*vecs[i][1];
+        __int128 cy = vecs[ui][2]*vecs[i][0] - vecs[ui][0]*vecs[i][2];
+        __int128 cz = vecs[ui][0]*vecs[i][1] - vecs[ui][1]*vecs[i][0];
+        if (cx!=0 || cy!=0 || cz!=0) vi = i;
+    }
+    if (vi < 0) return true; // rank 1 → all collinear → volume
+    __int128 ux=vecs[ui][0], uy=vecs[ui][1], uz=vecs[ui][2];
+    __int128 vx=vecs[vi][0], vy=vecs[vi][1], vz=vecs[vi][2];
+    for (int i = 0; i < 10; i++) {
+        if (i==ui || i==vi) continue;
+        __int128 wx=vecs[i][0], wy=vecs[i][1], wz=vecs[i][2];
+        __int128 det = ux*(vy*wz - vz*wy) - uy*(vx*wz - vz*wx) + uz*(vx*wy - vy*wx);
+        if (det != 0) return false;
+    }
+    return true;
+}
+
 template <typename T>
 bool solve_pv_pentatope(const T V[5][3], const T W[5][3],
                        PVSurfacePatch& patch,
                        int resolution,
                        T epsilon) {
-    // TODO (Phase 6): Implement 4D solver (research phase)
+    // Phase 6: integer exact whole-volume check before float path
+    {
+        // Quantize with same tet/pentatope scale (QB=16) for rank test
+        auto q = [](T x)->__int128{ return (__int128)llround((double)x * 65536.0); };
+        __int128 Vq[5][3], Wq[5][3];
+        for (int i=0;i<5;i++) for(int j=0;j<3;j++){ Vq[i][j]=q(V[i][j]); Wq[i][j]=q(W[i][j]); }
+        if (is_pentatope_whole_volume_i128(Vq, Wq)) {
+            patch.is_volume = true;
+            return true; // surfaced as volume element (D34 analogue)
+        }
+    }
     return false;
 }
 

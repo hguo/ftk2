@@ -262,7 +262,7 @@ Quantize via `quant`/`quant_tet`; do not rescale field to `>5·10⁶` without re
 
 * `2·f[2]` denominator `q` in double-root sign tests handled via `sign_poly_at_double_root_neg_p_i128` — avoids forming `2·q` in `__int128` (`val·q·2` in `int256_t`; safe even for `q=INT128_MIN`).
 * Product `f(x,y)` for double-tube magnifies field; larger `R` or `N` may need `QB=16` or field renormalization.
-* Whole-pentatope PV volume `Q≡0` (`A∝B` everywhere, `rank<2`) non-generic not yet surfaced as patch.
+* Whole-pentatope PV volume `Q≡0` (`rank<2`, all 10 `V_i,W_i` coplanar) now detected via `is_pentatope_whole_volume_i128` (`__int128` det, `D23` extension for `σ⁴`) and surfaced as `PVSurfacePatch::is_volume` (`D34` analogue); generic `k=2` sheet path remains dominant.
 * Formal Coq/Lean proof of even-T and `G_P` `1`-manifold under `int256_t` PRS is future work.
 
 ---
