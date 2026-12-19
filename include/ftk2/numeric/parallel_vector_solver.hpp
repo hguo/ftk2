@@ -1918,6 +1918,37 @@ FTK_HOST_DEVICE inline int sign_poly_at_rational_neg_p_i128(const __int128* f, i
     return val_sign * qdf_sign;
 }
 
+// --- 1.6c  Safe sign at double root -p/(2*q) without 2*q overflow -----------
+// Computes sign(g(-p/(2*q))) exactly without forming 2*q in __int128.
+// Uses int256 Horner: val_{i+1}= val_i*(2*q) + (-1)^i p^i g_i
+// implemented as val_i*q*2 to avoid 2*q overflow for q==INT128_MIN.
+// q==0 handled as leading-term case.
+FTK_HOST_DEVICE inline int sign_poly_at_double_root_neg_p_i128(
+        const __int128* g, int dg, __int128 p, __int128 q) {
+    if (dg <= 0) return (g[0] > 0) ? 1 : (g[0] < 0) ? -1 : 0;
+    if (q == 0) {
+        int lc_s = (g[dg] > 0) ? 1 : (g[dg] < 0) ? -1 : 0;
+        int p_s  = (p > 0) ? 1 : (p < 0) ? -1 : 0;
+        int neg_p_s = -p_s;
+        return lc_s * ((dg % 2 == 0) ? 1 : neg_p_s);
+    }
+    int256_t val(g[0]);
+    int256_t p_pow(p);
+    for (int i = 1; i <= dg; i++) {
+        int256_t term = mul256_128(p_pow, g[i]);
+        if (i & 1) term = -term;
+        // val = val*(2*q) + term  without 2*q overflow
+        int256_t vq = mul256_128(val, q);
+        val = vq + vq + term;
+        if (i < dg) p_pow = mul256_128(p_pow, p);
+    }
+    int val_sign = val.sign();
+    if (val_sign == 0) return 0;
+    int q_sign = (q > 0) ? 1 : -1;
+    int qdf_sign = (dg % 2 == 0) ? 1 : q_sign;
+    return val_sign * qdf_sign;
+}
+
 // --- 1.7a  Derivative of integer polynomial --------------------------------
 FTK_HOST_DEVICE inline int poly_derivative_i128(const __int128* f, int df, __int128* fp) {
     if (df <= 0) { fp[0] = 0; return 0; }
@@ -2172,9 +2203,9 @@ FTK_HOST_DEVICE inline int signs_at_roots_i128(const __int128* f_in, int df_max,
         int disc_s = quad_disc_sign_i128(f[2], f[1], f[0]);
         if (disc_s < 0) return 0;  // no real roots
         if (disc_s == 0) {
-            // Double root at t = -f[1]/(2*f[2])
+            // Double root at t = -f[1]/(2*f[2]) — use overflow-safe double-q helper
             if (max_signs < 1) return 0;
-            signs[0] = sign_poly_at_rational_neg_p_i128(g, dg, f[1], 2*f[2]);
+            signs[0] = sign_poly_at_double_root_neg_p_i128(g, dg, f[1], f[2]);
             return 1;
         }
         // Two distinct roots.  We need sign(g) at each.
@@ -2337,7 +2368,7 @@ FTK_HOST_DEVICE inline int signs_at_roots_i128(const __int128* f_in, int df_max,
             }
             if (disc_r1_s == 0) {
                 // Double root → r1 = r1[2]*(x-ρ)², sign = sign(r1[2]) unless α = ρ
-                int sft = sign_poly_at_rational_neg_p_i128(f, df, r1[1], 2*r1[2]);
+                int sft = sign_poly_at_double_root_neg_p_i128(f, df, r1[1], r1[2]);
                 signs[0] = (sft == 0) ? 0 : sign_r1_2 * scale1;
                 return 1;
             }
@@ -2471,16 +2502,16 @@ FTK_HOST_DEVICE inline int signs_at_roots_i128(const __int128* f_in, int df_max,
         }
 
         if (disc_r_s == 0) {
-            // r has double root ρ = -r[1]/(2*r[2])
+            // r has double root ρ = -r[1]/(2*r[2]) — overflow-safe helper
             // r(x) = r[2]*(x - ρ)², so sign(r(α_i)) = sign(r[2]) unless α_i = ρ
             // Check if any f-root equals ρ: evaluate f at ρ = -r[1]/(2*r[2])
-            int ft_sign = sign_poly_at_rational_neg_p_i128(f, df, r[1], 2*r[2]);
+            int ft_sign = sign_poly_at_double_root_neg_p_i128(f, df, r[1], r[2]);
             for (int i = 0; i < 3; i++) signs[i] = sign_r2 * scale_sign;
             if (ft_sign == 0) {
                 // ρ is a root of f too. Determine WHICH root via f'(ρ), f''(ρ).
                 __int128 fp_d[4] = {};
                 poly_derivative_i128(f, df, fp_d);
-                int sign_fpt = sign_poly_at_rational_neg_p_i128(fp_d, df-1, r[1], 2*r[2]);
+                int sign_fpt = sign_poly_at_double_root_neg_p_i128(fp_d, df-1, r[1], r[2]);
                 int sign_lc_f = (f[df] > 0) ? 1 : -1;
                 int eft = sign_fpt * sign_lc_f;
                 int which;
@@ -2489,7 +2520,7 @@ FTK_HOST_DEVICE inline int signs_at_roots_i128(const __int128* f_in, int df_max,
                 } else {
                     __int128 fpp_d[4] = {};
                     poly_derivative_i128(fp_d, df-1, fpp_d);
-                    int efppt = sign_poly_at_rational_neg_p_i128(fpp_d, df-2, r[1], 2*r[2]) * sign_lc_f;
+                    int efppt = sign_poly_at_double_root_neg_p_i128(fpp_d, df-2, r[1], r[2]) * sign_lc_f;
                     which = (efppt > 0) ? 2 : 0;  // α₂ or α₀
                 }
                 signs[which] = 0;

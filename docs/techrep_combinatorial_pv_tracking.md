@@ -260,7 +260,7 @@ Quantize via `quant`/`quant_tet`; do not rescale field to `>5·10⁶` without re
 
 ## 9. Limitations and Future Work
 
-* `2·f[2]` denominator `q` in double-root sign tests could overflow `2·INT128_MIN` — quantized inputs never hit, future `pvs_mul2_sat`.
+* `2·f[2]` denominator `q` in double-root sign tests handled via `sign_poly_at_double_root_neg_p_i128` — avoids forming `2·q` in `__int128` (`val·q·2` in `int256_t`; safe even for `q=INT128_MIN`).
 * Product `f(x,y)` for double-tube magnifies field; larger `R` or `N` may need `QB=16` or field renormalization.
 * Whole-pentatope PV volume `Q≡0` (`A∝B` everywhere, `rank<2`) non-generic not yet surfaced as patch.
 * Formal Coq/Lean proof of even-T and `G_P` `1`-manifold under `int256_t` PRS is future work.
