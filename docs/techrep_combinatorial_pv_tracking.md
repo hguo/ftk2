@@ -264,7 +264,7 @@ Quantize via `quant`/`quant_tet`; do not rescale field to `>5·10⁶` without re
 * Product `f(x,y)` for double-tube now bounded via `f=(r₁²-R²)(r₂²-R²)/((r₁²+R²)(r₂²+R²))·R²` (`|f|≤R²` for any `N`, zero set `{r₁=R}∪{r₂=R}` unchanged; `QB=16` tet path `|P|≤2⁷⁵` gives `>10³×` headroom to `5·10⁶` precondition).
 * Whole-pentatope PV volume `Q≡0` (`rank<2`, all 10 `V_i,W_i` coplanar) now detected via `is_pentatope_whole_volume_i128` (`__int128` det, `D23` extension for `σ⁴`) and surfaced as `PVSurfacePatch::is_volume` (`D34` analogue); generic `k=2` sheet path remains dominant.
 * Generic `k=2` sheet `G_P` cycles `∪fan(C)` now implemented as `examples/exact_pv_4d_combinatorial.cpp` (Freudenthal `24/cube`, `10` triangles `→5` tets `Qred` pairing, `G_P` degree-2 cycles, cone fan; `Np=24·∏(N_d-1)` generic).
-* Formal Coq/Lean proof of even-T and `G_P` `1`-manifold under `int256_t` PRS is future work.
+* Formal verification: `formal/EvenT.lean` + `GP.lean` provide Lean4 proof outline (definitions, `Even` double-counting and `G_P` 2-regular `→` disjoint cycles with `sorry`); full machine-checked `int256_t` PRS/CRT proofs remain future work.
 
 ---
 
