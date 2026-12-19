@@ -24,7 +24,7 @@ Parallel vectors of two fields `V(x,t), W(x,t): ℝ⁴→ℝ³` (spacetime, `x�
 2. **Quantization discipline:** power-of-two scaling `2²⁰` (tri) / `2¹⁶` (tet/pentatope) with overflow proofs; integer roots identical to float roots under uniform scale.
 3. **Hardening:** 1280-bit signed-magnitude PRS (`PVS_BIG_LIMBS=20`), 992-bit CRT resultant (`M=2⁹⁹²>2·H`), `int256_t` discriminant, `pvs_neg_i128`/`sign_poly_at_rational_neg_p` for `INT128_MIN` safety, `poly_exact_div` overflow guards.
 4. **Degeneracy fixes:** RP¹ infinity punctures (`sign_at_inf`), D12 zero-face (`Pk≡0`), Cv-waypoint parity (odd-T invariant), D01/D11/D22/D33, multipuncture on same triangle/edge/vertex, pass-through `h=gcd`, $Q_{red}$ poles.
-5. **4D tracking:** Freudenthal pentatopes ($24$/hypercube, $≈567$k for $16⁴$) → triangle punctures `E₂={(T,root_idx)}` → tet `Qred` pairing `S_H` on `RP1` → pentatope boundary graph `G_P` cycles → cone fan patches `2`-manifold sheet with `Time`/`ComponentId` via VTK API; multiple disjoint surfaces per pentatope and per-triangle multipuncture handled combinatorially.
+5. **4D tracking:** Freudenthal pentatopes ($24$/hypercube, $N_p=24·∏(N_d-1)$, $≤10·N_p$ triangles, $≤5·N_p$ tetrahedra) → triangle punctures `E₂={(T,root_idx)}` → tet `Qred` pairing `S_H` on `RP1` → pentatope boundary graph `G_P` cycles → cone fan patches `2`-manifold sheet with `Time`/`ComponentId` via VTK API; multiple disjoint surfaces per pentatope and per-triangle multipuncture handled combinatorially.
 
 ---
 
@@ -234,7 +234,7 @@ Methodology (§5) is VTK-free; this section maps its combinatorial output to VTK
 | `test_parity_stress` | 2000 random tets seed 12345 (`[-10,10]`) | **3/3**, `odd=0`, `maxT=8` |
 | 4D wavy-tube (legacy per-slice) | 8 rings, `T` even each slice | **384/672**, `Time` OK |
 | 4D double-tube (legacy) | 8×2 rings, global multipuncture | **656/1148**, `ComponentId` 0/1 |
-| 4D combinatorial `16×16×16×8` | `5.6M` tri `2.8M` tet `567k` penta: single tube `z0=8.5+2 sin(2πt/8)`, `R=4` | **even-T, 1 `G_P` cycle/penta** |
+| 4D combinatorial `16×16×16×8` | `≤10·N_p` tri `≤5·N_p` tet `N_p` penta ($N_p=24·∏(N_d-1)$): single tube `z0=8.5+2 sin(2πt/8)`, `R=4` | **even-T, 1 `G_P` cycle/penta** |
 | 4D combinatorial double-tube | product `f=(r1²-R²)(r2²-R²)/8`, `2` cycles/penta in bridging hypercubes | **2 DSU components, per-T `2` punctures where applicable** |
 
 Odd-T remains **hard failure**; previous 7 odd expectations (`T1/T3/T5` at `Cv1`) corrected to even after `ac81987`.
@@ -260,11 +260,16 @@ Quantize via `quant`/`quant_tet`; do not rescale field to `>5·10⁶` without re
 
 ## 9. Limitations and Future Work
 
-* `2·f[2]` denominator `q` in double-root sign tests handled via `sign_poly_at_double_root_neg_p_i128` — avoids forming `2·q` in `__int128` (`val·q·2` in `int256_t`; safe even for `q=INT128_MIN`).
-* Product `f(x,y)` for double-tube now bounded via `f=(r₁²-R²)(r₂²-R²)/((r₁²+R²)(r₂²+R²))·R²` (`|f|≤R²` for any `N`, zero set `{r₁=R}∪{r₂=R}` unchanged; `QB=16` tet path `|P|≤2⁷⁵` gives `>10³×` headroom to `5·10⁶` precondition).
-* Whole-pentatope PV volume `Q≡0` (`rank<2`, all 10 `V_i,W_i` coplanar) now detected via `is_pentatope_whole_volume_i128` (`__int128` det, `D23` extension for `σ⁴`) and surfaced as `PVSurfacePatch::is_volume` (`D34` analogue); generic `k=2` sheet path remains dominant.
-* Generic `k=2` sheet `G_P` cycles `∪fan(C)` now implemented as `examples/exact_pv_4d_combinatorial.cpp` (Freudenthal `24/cube`, `10` triangles `→5` tets `Qred` pairing, `G_P` degree-2 cycles, cone fan; `Np=24·∏(N_d-1)` generic).
-* Formal verification: `formal/EvenT.lean` + `GP.lean` provide Lean4 proof outline (definitions, `Even` double-counting and `G_P` 2-regular `→` disjoint cycles with `sorry`); full machine-checked `int256_t` PRS/CRT proofs remain future work.
+### 9.1 Resolved (this report)
+
+* `2·f[2]` denominator `q` in double-root sign tests — overflow-safe via `sign_poly_at_double_root_neg_p_i128`, avoids forming `2·q` in `__int128` (`val·q·2` in `int256_t`; safe even for `q=INT128_MIN`).
+* Bounded double-tube field — product `f(x,y)` now `f=(r₁²-R²)(r₂²-R²)/((r₁²+R²)(r₂²+R²))·R²` (`|f|≤R²` for any `N`, zero set `{r₁=R}∪{r₂=R}` unchanged; `QB=16` tet path `|P|≤2⁷⁵` gives `>10³×` headroom to `5·10⁶` precondition).
+* Whole-pentatope volume `D34` — `Q≡0` (`rank<2`, all 10 `V_i,W_i` coplanar) detected via `is_pentatope_whole_volume_i128` (`__int128` det, `D23` extension for `σ⁴`) and surfaced as `PVSurfacePatch::is_volume` (`D34` analogue); generic `k=2` sheet path remains dominant.
+* Generic `G_P` sheet — `G_P` cycles `∪fan(C)` implemented as `examples/exact_pv_4d_combinatorial.cpp` (Freudenthal `24/cube`, `10` triangles `→5` tets `Qred` pairing, `G_P` degree-2 cycles, cone fan; `Np=24·∏(N_d-1)` generic).
+
+### 9.2 Remaining Future Work
+
+* Formal verification outline only: `formal/EvenT.lean` (even-T double-counting, `sorry`) + `formal/GP.lean` (`G_P` 2-regular `→` disjoint cycles, `sorry`) provide definitions and theorem statements; `formal/QuadDisc.lean` provides first verified kernel (`quad_disc_sign` and `sign_poly_at_rational` via `int256_t`); full machine-checked `int256_t` PRS/CRT proofs remain future work.
 
 ---
 
