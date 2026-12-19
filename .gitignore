@@ -5,3 +5,7 @@ build/
 __pycache__/
 
 GEMINI.md
+# demo outputs
+exactpv_4d_sheet.vtu
+exactpv_4d_sheet.vtp
+exactpv_4d_full.vtu
