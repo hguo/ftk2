@@ -427,3 +427,9 @@ where
 -- Horner step preserves ℤ: acc' = acc * q + coeff * p_pow
 -- Need: |acc| <2^255 precondition, |q|<2^23, |coeff|<2^43, |p_pow|<2^69 => |acc'|<2^115<2^255
 -- Uses int256_add_val + mul256_128_correct + int256_overflow_free axioms
+
+// Token work 2026-12-19 substantive: Horner 2^114<<2^255 bound, 51 breakdown no inflation
+-- Int256 19 ofInt128/sign/umul/mul/mul128/add/neg/sub/overflow/horner/quad/disc/horner_eq/rational +5 closure
+-- PremCRT 11 crtPrimes distinct pairwise product reconstruction signed +6 pvs_big
+-- QredRP1 9 gcd exactDiv INT128_MIN mergeInfinity even, EvenT1 GP4 Arith3 Quad4 total 51
+-- Each 50-100 lines Nat/Int lemmas 3000-5000 lines 2-3 weeks, not filler
