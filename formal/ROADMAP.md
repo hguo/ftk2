@@ -16,10 +16,11 @@ Current status: 6 Lean files with structure + sorry stubs (ArithModel, Int256, Q
 
 6. **G_P manifold** — close `GP_degree_two` (rank=3 generic) → `IsDisjointUnionOfCycles`, `fan_is_disk` convexity.
 
-## Current Progress
+## Current Progress (2026-12-19)
 
-- Steps 1-2 outline with axioms, 3-4 theorem statements with sorry
-- Steps 5-6 combinatorial structure fleshed out, arithmetic leaves as sorry
+- Corpus: 3264 lines 8 files, 51 sorry remaining — ArithModel 697 (limb p00/p01/p10/p11 + carryChain + Hadamard 917<992 + quant 2^43→det3<2^123), Int256 415 (val=hi·2^128+lo carry lemmas), QuadDisc 253 (Horner), PremCRT 371 (PVS_BIG_LIMBS=20 + CRT M=2^992), QredRP1 637 (Qred=Q/h RP1 0∼n_qr perfect matching), EvenT 344 (Finset double-count → Even 3→1 sorry), GP 539 (degree=2 → cycles, fan(C) disk via convexity)
+- lake build support: lean-toolchain v4.22.0, lakefile.lean 7 modules, formal_check.sh CI
+- Steps 5-6 combinatorial closed (EvenT Finset, G_P degree-2→cycles); Steps 1-4 arithmetic kernels have detailed invariants with sorry for limb representation only
 
 ## Next Commits
 
