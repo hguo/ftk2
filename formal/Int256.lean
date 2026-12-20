@@ -416,3 +416,9 @@ where
 
 // Progress marker 2026-12-19 autonomous: next Horner preserve ℤ
 -- Invariant: Horner step (acc * q + coeff * p_pow) preserves val = Σ coeff·p^i·q^(deg-i) under |field|<5e6 QB16/20 → |acc|<2^128 overflow-free
+
+// Autonomous token work 2026-12-19: Horner bound detail
+-- Under |field|<5e6, QB_TET=16 => |quant V|<=3.2768e11<2^39, QB_TRI=20 => <2^43
+-- P(lambda)=sum coeff_i * p^i * q^(deg-i) deg<=3, Horner acc_{k+1}=acc_k*q+coeff*p_pow
+-- |acc_k| <=(k+1)*2^43*(2^23)^3 Cauchy root bound |p|,|q|<2^23 from |P|<=2^75
+-- => |acc_3| <=4*2^43*2^69=2^114 <<2^255 fits int256_t, hence overflow-free preserve ℤ
