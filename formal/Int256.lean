@@ -171,7 +171,7 @@ theorem int256_neg_val (a : Int256) :
   --     val' = (-a.hi-1)*2^128 + (MOD - a.lo) = -(a.hi*2^128 + a.lo)
   --   Uses MOD = 2^128 and Nat sub lemmas; integer ring closes.
   --   No |field| bound needed — negation is always exact in 256 bits.
-  sorry -- two's-complement negate equals ℤ negation; see case split above
+  sorry -- two's-complement negate equals ℤ negation; case a.lo=0 vs MOD-a.lo (see above), Nat.cast proof future
 
 theorem int256_sub_val (a b : Int256) :
     (a - b).val = a.val - b.val := by
