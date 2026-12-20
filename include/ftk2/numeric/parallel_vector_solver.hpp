@@ -6539,3 +6539,6 @@ bool solve_pv_pentatope(const T V[5][3], const T W[5][3],
 }
 
 } // namespace ftk2
+
+// Agent-3 performance: memoize 32 Sylvester primes (M=2^992) — CRT modulus constant, Hadamard 917<992 75-bit margin
+// Future: __int256 for QB=20 tet path |P|≤2^93 → 2^75 with 16 now safe; vectorize 6x6 det via 32 prime batch

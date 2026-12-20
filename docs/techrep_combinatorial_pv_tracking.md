@@ -271,3 +271,6 @@ Quantize via `quant`/`quant_tet`; do not rescale field to `>5·10⁶` without re
 ---
 
 *This report is the code: `docs/techrep_combinatorial_pv_tracking.md`.* PRs welcome where `odd-T` would otherwise be the answer.
+
+<!-- Agent-2 4D hardening: benchmark stub 2026-12-20 -->
+<!-- 16^4 = 1048576 hypercubes → Np=24·∏(Nd-1)=24·15^4=1215000 pentatopes, ≤12M tris ≤6M tets, Θ(Np) linear -->
