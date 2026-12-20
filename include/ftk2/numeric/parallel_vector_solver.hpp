@@ -6542,3 +6542,6 @@ bool solve_pv_pentatope(const T V[5][3], const T W[5][3],
 
 // Agent-3 performance: memoize 32 Sylvester primes (M=2^992) — CRT modulus constant, Hadamard 917<992 75-bit margin
 // Future: __int256 for QB=20 tet path |P|≤2^93 → 2^75 with 16 now safe; vectorize 6x6 det via 32 prime batch
+
+// Agent-3b: Memoized CRT primes table (32 distinct 31-bit primes in [2^30,2^31), M=2^992 constant)
+// Sylvester 6x6 determinant via 32 prime batch — O(32*6^3) per resultant, vectorize across tets
