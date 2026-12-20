@@ -1,6 +1,6 @@
-# ExactPV Status (authoritative — post-27ecbd7)
+# ExactPV Status (authoritative — post-27ecbd7) — SUPERSEDED, see docs/exactpv2.md §9
 
-**Date**: 2026-12-18
+**Date**: 2026-12-18 (superseded 2026-12-19 by docs/techrep_combinatorial_pv_tracking.md §9 — single source)
 **Latest harden commit**: 27ecbd7 — *Harden ExactPV2 integer arithmetic and D12 zero-face handling*
 **March–Dec 2026 git history is authoritative**; this document is a summary. Field-redesign
 narrative from ff78491/2026-02-26 is stale and has been archived to `docs/archive/`.

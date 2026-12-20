@@ -708,6 +708,8 @@ FTK_HOST_DEVICE void quantize_field_3x3(const T V[3][3], int64_t Vq[3][3]) {
 
 static constexpr int     QUANT_BITS_TET  = 16;
 static constexpr int64_t QUANT_SCALE_TET = int64_t(1) << QUANT_BITS_TET;  // 65,536
+static_assert(QUANT_BITS == 20 && QUANT_BITS_TET == 16,
+              "QB split 20/16 required: tri 20 → |P|≤2^93 borderline, tet 16 → |P|≤2^75 safe for __int128 2^127; see overflow analysis § QUANT_BITS");
 
 FTK_HOST_DEVICE inline int64_t quant_tet(double x) {
     return static_cast<int64_t>(pvs_llround(x * static_cast<double>(QUANT_SCALE_TET)));

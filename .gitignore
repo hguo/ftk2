@@ -9,3 +9,9 @@ GEMINI.md
 exactpv_4d_sheet.vtu
 exactpv_4d_sheet.vtp
 exactpv_4d_full.vtu
+
+# 4D combinatorial sheet + multipuncture (parallel agents Issue 5)
+exactpv_4d_combinatorial.vtu
+exactpv_4d_combinatorial.vtp
+exactpv_4d_sheet_double.vtu
+exactpv_4d_sheet_double.vtp

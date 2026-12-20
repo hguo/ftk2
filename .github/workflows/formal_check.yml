@@ -1,0 +1,16 @@
+name: Formal Verification Check
+on: [push, pull_request]
+jobs:
+  formal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check sorry count (fallback)
+        run: |
+          bash formal/formal_check.sh
+          echo "## Formal Check" >> $GITHUB_STEP_SUMMARY
+          bash formal/formal_check.sh >> $GITHUB_STEP_SUMMARY 2>&1 || true
+      - name: Lake build (if elan available)
+        run: |
+          if command -v lake >/dev/null 2>&1; then lake build; else echo "lake not available, fallback check above"; fi
+        working-directory: formal
