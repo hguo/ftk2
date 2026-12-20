@@ -73,7 +73,7 @@ private:
         // Get all variables from group
         for (const auto& name : var_names_) {
             if (group->has(name)) {
-                const auto& arr = group->get_ref<T>(name);
+                const auto& arr = group->template get_ref<T>(name);
                 data[name] = arr;  // Copy timestep data
             }
         }
@@ -162,7 +162,7 @@ std::map<std::string, ftk::ndarray<T>> load_stream_data(const DataConfig& config
         for (const auto& name : var_names) {
             if (group->has(name)) {
                 // Get zero-copy reference to array from group
-                const auto& arr = group->get_ref<T>(name);
+                const auto& arr = group->template get_ref<T>(name);
 
                 if (t == 0) {
                     // First timestep: determine dimensions and allocate

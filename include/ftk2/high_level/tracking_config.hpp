@@ -19,9 +19,10 @@ enum class FeatureType {
     Levelsets,
     Fibers,
     TDGLVortex,
-    ApproxParallelVectors,  // General U × V approach
-    SujadiHaimes,           // velocity × vorticity (vortex cores)
+    ApproxParallelVectors,  // General U × V approach (fiber approximation)
+    SujadiHaimes,           // velocity × vorticity (vortex cores, ApproxPV-derived)
     LevyDeganiSeginer,      // velocity × (∇×velocity - velocity·∇velocity)
+    ExactParallelVectors,   // ExactPV: v × w = 0 via integer-arithmetic solver
     // Future features (see FEATURE_GAP_ANALYSIS.md):
     // CriticalLines,
     // Particles
@@ -98,8 +99,14 @@ struct InputConfig {
     std::string vector_v;  // Second vector field (e.g., "vorticity")
 
     void validate() const {
-        if (variables.empty()) {
-            throw std::invalid_argument("Input variables cannot be empty");
+        if (type == InputType::PairedVectors) {
+            if (vector_u.empty() || vector_v.empty()) {
+                throw std::invalid_argument("PairedVectors input requires vector_u and vector_v");
+            }
+        } else {
+            if (variables.empty()) {
+                throw std::invalid_argument("Input variables cannot be empty");
+            }
         }
 
         if (field_type != "gradient" && field_type != "flow") {

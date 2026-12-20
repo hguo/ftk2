@@ -1,0 +1,50 @@
+# FTK2 High-Level Example: Exact Parallel Vectors (ExactPV)
+# Demonstrates the integer-arithmetic exact PV tracker via YAML configuration
+# Compares to ApproxPV (fiber approximation) — ExactPV is topologically exact
+#
+# Data: two vector fields U and V where PV locus is v × w = 0
+# For this demo we use synthetic fields that would come from a NetCDF/HDF5 stream
+# In production, replace the synthetic substream with your simulation output
+
+tracking:
+  feature: exact_parallel_vectors  # aliases: exact_pv, epv, parallel_vectors
+  dimension: 3
+
+  input:
+    type: paired_vectors
+    vector_u: velocity      # first vector field (3 components)
+    vector_v: vorticity     # second vector field (3 components, e.g. ω = ∇×v)
+
+  data:
+    source: stream
+    stream:
+      dimensions: [16, 16, 16]
+      substreams:
+        - name: pv_fields
+          format: synthetic
+          synthetic:
+            name: tornado   # produces velocity field; vorticity derived analytically
+            n_timesteps: 3
+          vars:
+            - name: velocity
+              components: [v0, v1, v2]
+            - name: vorticity
+              components: [w0, w1, w2]
+
+  mesh:
+    type: regular
+    # dimensions auto-derived from data: [16, 16, 16]
+
+  execution:
+    backend: cpu
+    precision: double
+
+  output:
+    type: traced
+    format: vtp
+    filename: exactpv_highlevel_results.vtp
+    statistics: exactpv_highlevel_stats.json
+
+  options:
+    # No thresholding needed — ExactPV is exact (no fiber approximation)
+    # Future: allow filtering by lambda range or curve length

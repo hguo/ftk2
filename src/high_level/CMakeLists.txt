@@ -27,7 +27,7 @@ target_include_directories(ftk2_high_level
 
 target_link_libraries(ftk2_high_level
     PUBLIC
-        yaml-cpp
+        yaml-cpp::yaml-cpp
         ndarray::ndarray
 )
 

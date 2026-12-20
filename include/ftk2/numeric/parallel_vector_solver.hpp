@@ -3189,8 +3189,9 @@ FTK_HOST_DEVICE static inline int poly_rem_d(const double* A, int dA, const doub
     }
 
     int dR = dB - 1;
-    while (dR > 0 && R[dR] == 0.0) --dR;  // Subtask 16: was < 1e-200
-    return (R[dR] == 0.0 && dR == 0) ? -1 : dR;  // Subtask 16: was < 1e-200
+    while (dR > 0 && std::abs(R[dR]) < 1e-12) { R[dR] = 0.0; --dR; }
+    if (dR == 0 && std::abs(R[dR]) < 1e-12) { R[dR] = 0.0; return -1; }
+    return dR;
 }
 
 /// Build Sturm sequence for polynomial P of degree degP ≤ 4 (ascending-degree).

@@ -25,6 +25,7 @@ FeatureType TrackingConfig::parse_feature_type(const std::string& str) {
     if (lower == "approx_parallel_vectors" || lower == "approx_pv" || lower == "apv") return FeatureType::ApproxParallelVectors;
     if (lower == "sujudi_haimes" || lower == "sujudi-haimes" || lower == "sh") return FeatureType::SujadiHaimes;
     if (lower == "levy_degani_seginer" || lower == "levy-degani-seginer" || lower == "lds") return FeatureType::LevyDeganiSeginer;
+    if (lower == "exact_parallel_vectors" || lower == "exact_pv" || lower == "epv" || lower == "parallel_vectors") return FeatureType::ExactParallelVectors;
     throw std::invalid_argument("Unknown feature type: " + str);
 }
 
@@ -37,6 +38,7 @@ std::string TrackingConfig::feature_type_to_string(FeatureType type) {
         case FeatureType::ApproxParallelVectors: return "approx_parallel_vectors";
         case FeatureType::SujadiHaimes: return "sujudi_haimes";
         case FeatureType::LevyDeganiSeginer: return "levy_degani_seginer";
+        case FeatureType::ExactParallelVectors: return "exact_parallel_vectors";
         default: return "unknown";
     }
 }
@@ -432,6 +434,12 @@ YAML::Node TrackingConfig::to_yaml_node() const {
     if (!input.field_map.empty()) {
         input_node["field_map"] = input.field_map;
     }
+    if (!input.vector_u.empty()) {
+        input_node["vector_u"] = input.vector_u;
+    }
+    if (!input.vector_v.empty()) {
+        input_node["vector_v"] = input.vector_v;
+    }
     node["input"] = input_node;
 
     // Data
@@ -478,11 +486,23 @@ YAML::Node TrackingConfig::to_yaml_node() const {
 
     // Output
     YAML::Node output_node;
-    output_node["trajectories"] = output.trajectories;
+    if (!output.filename.empty()) {
+        output_node["filename"] = output.filename;
+    }
+    if (!output.trajectories.empty()) {
+        output_node["trajectories"] = output.trajectories;
+    }
+    // Ensure at least one output is written to satisfy validation
+    if (output.filename.empty() && output.trajectories.empty()) {
+        output_node["filename"] = "output.vtp";
+    }
     if (!output.statistics.empty()) {
         output_node["statistics"] = output.statistics;
     }
     output_node["format"] = output.format;
+    if (output.type != OutputType::Traced) {
+        output_node["type"] = output_type_to_string(output.type);
+    }
     node["output"] = output_node;
 
     return node;

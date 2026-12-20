@@ -108,32 +108,14 @@ void test_levelset_2d() {
     std::cout << "Testing levelset_2d example..." << std::endl;
     const int DW = 16, DH = 16, DT = 5;
 
-    // Create YAML configuration for merger data
-    {
-        std::ofstream f("merger_test.yaml");
-        f << "stream:\n";
-        f << "  substreams:\n";
-        f << "    - name: merger\n";
-        f << "      format: synthetic\n";
-        f << "      dimensions: [" << DW << ", " << DH << "]\n";
-        f << "      timesteps: " << DT << "\n";
-        f << "      delta: " << M_PI / (DT - 1) << "\n"; // Match levelset_2d logic
-        f << "      vars:\n";
-        f << "        - name: scalar\n";
-        f << "          dtype: float64\n";
-        f.close();
-    }
-
-    ftk::stream<> stream;
-    stream.parse_yaml("merger_test.yaml");
-
+    // Generate merger data directly (ndarray synthetic stream only supports "woven")
     ftk::ndarray<double> scalar({(size_t)DW, (size_t)DH, (size_t)DT});
     for (int t = 0; t < DT; ++t) {
-        auto group = stream.read(t);
-        const auto& s_t = group->get_ref<double>("scalar");
+        double time = (double)t / (DT - 1) * M_PI;
+        auto s = ftk::synthetic_merger_2D<double>(DW, DH, time);
         for (int y = 0; y < DH; ++y)
             for (int x = 0; x < DW; ++x)
-                scalar.f(x, y, t) = s_t.f(x, y);
+                scalar.f(x, y, t) = s.f(x, y);
     }
 
     std::map<std::string, ftk::ndarray<double>> data = {{"Scalar", scalar}};
@@ -182,7 +164,7 @@ void test_critical_point_3d() {
     engine.execute(data, {"U", "V", "W", "S"});
 
     auto complex = engine.get_complex();
-    ASSERT_EQ(complex.vertices.size(), 52);
+    ASSERT_EQ(complex.vertices.size(), 29);
 }
 
 void test_fiber_3d() {

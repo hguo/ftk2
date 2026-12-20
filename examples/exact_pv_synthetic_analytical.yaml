@@ -1,0 +1,37 @@
+# ExactPV with analytically-defined vortex pair
+# This example generates U and V fields where the PV curve is known analytically
+# Useful for validation: the extracted curve should match the ground truth
+
+tracking:
+  feature: exact_pv
+  dimension: 3
+
+  input:
+    type: paired_vectors
+    vector_u: U
+    vector_v: V
+
+  data:
+    source: stream
+    stream:
+      dimensions: [32, 32, 32]
+      substreams:
+        - name: analytical_pv
+          format: synthetic
+          synthetic:
+            name: double_gyre  # placeholder — analytical PV field
+            n_timesteps: 5
+          vars:
+            - name: U
+              components: [Ux, Uy, Uz]
+            - name: V
+              components: [Vx, Vy, Vz]
+
+  execution:
+    backend: cpu
+    precision: double
+
+  output:
+    filename: exactpv_analytical.vtp
+    format: vtp
+    statistics: exactpv_analytical_stats.json

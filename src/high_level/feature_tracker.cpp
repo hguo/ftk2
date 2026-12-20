@@ -116,6 +116,24 @@ std::map<std::string, ftk::ndarray<T>> FeatureTrackerImpl<T>::preprocess_data(
 
     } else if (config_.input.type == InputType::Vector ||
                config_.input.type == InputType::GradientVector) {
+        // For ExactPV: a single 6-component vector is the concatenated [U;V] field
+        if (config_.feature == FeatureType::ExactParallelVectors) {
+            // Check if data already contains a 6-component array
+            for (auto &kv : raw_data) {
+                if (kv.second.dimf(0) == 6) {
+                    std::cout << "  ExactPV: using existing 6-component array '" << kv.first << "'" << std::endl;
+                    // Rename to "uv" if needed for predicate
+                    if (kv.first != "uv") {
+                        std::map<std::string, ftk::ndarray<T>> renamed;
+                        renamed["uv"] = kv.second;
+                        return renamed;
+                    }
+                    return raw_data;
+                }
+            }
+            throw std::runtime_error("ExactPV with Vector input requires a 6-component array [6, nx, ny, nz, nt] (got none with dim 0==6). "
+                                     "Use PairedVectors with vector_u/vector_v instead.");
+        }
         // Vector field provided directly - this is what CriticalPointPredicate expects
         // Data should be multi-component: [dim, spatial..., time]
         return raw_data;
@@ -130,62 +148,130 @@ std::map<std::string, ftk::ndarray<T>> FeatureTrackerImpl<T>::preprocess_data(
         return raw_data;
 
     } else if (config_.input.type == InputType::PairedVectors) {
-        // Paired vector fields for approximate parallel vector tracking
-        std::cout << "  Computing cross product W = U × V for ApproxPV..." << std::endl;
+        // Paired vector fields: behavior depends on feature type
+        if (config_.feature == FeatureType::ExactParallelVectors) {
+            // ExactPV: concatenate U and V into single 6-component array [U;V]
+            std::cout << "  Concatenating U and V into 6-component ExactPV array..." << std::endl;
 
-        // Get U and V from raw data
-        if (config_.input.vector_u.empty() || config_.input.vector_v.empty()) {
-            throw std::runtime_error("PairedVectors input requires vector_u and vector_v field names");
-        }
+            if (config_.input.vector_u.empty() || config_.input.vector_v.empty()) {
+                throw std::runtime_error("PairedVectors input requires vector_u and vector_v field names for ExactPV");
+            }
 
-        auto it_u = raw_data.find(config_.input.vector_u);
-        auto it_v = raw_data.find(config_.input.vector_v);
+            auto it_u = raw_data.find(config_.input.vector_u);
+            auto it_v = raw_data.find(config_.input.vector_v);
 
-        if (it_u == raw_data.end()) {
-            throw std::runtime_error("Vector field U '" + config_.input.vector_u + "' not found in data");
-        }
-        if (it_v == raw_data.end()) {
-            throw std::runtime_error("Vector field V '" + config_.input.vector_v + "' not found in data");
-        }
+            if (it_u == raw_data.end()) {
+                throw std::runtime_error("Vector field U '" + config_.input.vector_u + "' not found in data");
+            }
+            if (it_v == raw_data.end()) {
+                throw std::runtime_error("Vector field V '" + config_.input.vector_v + "' not found in data");
+            }
 
-        const auto& u = it_u->second;
-        const auto& v = it_v->second;
+            const auto& u = it_u->second;
+            const auto& v = it_v->second;
 
-        // Compute cross product W = U × V
-        ftk::ndarray<T> w;
-        if (u.dimf(0) == 3 && v.dimf(0) == 3) {
-            cross_product_3d(u, v, w);
-            std::cout << "    3D cross product computed" << std::endl;
-        } else if (u.dimf(0) == 2 && v.dimf(0) == 2) {
-            cross_product_2d(u, v, w);
-            std::cout << "    2D cross product computed (scalar result)" << std::endl;
+            if (u.nd() != v.nd()) {
+                throw std::runtime_error("PairedVectors for ExactPV: U and V must have same dimensionality");
+            }
+            // Check spatial dimensions match
+            for (int d = 1; d < u.nd(); ++d) {
+                if (u.dimf(d) != v.dimf(d)) {
+                    throw std::runtime_error("PairedVectors for ExactPV: U and V must have same spatial/temporal dimensions");
+                }
+            }
+
+            int ncomp_u = u.dimf(0);
+            int ncomp_v = v.dimf(0);
+            if (ncomp_u != 3 || ncomp_v != 3) {
+                throw std::runtime_error("ExactPV requires 3D vector fields (3 components each, got " +
+                    std::to_string(ncomp_u) + " and " + std::to_string(ncomp_v) + ")");
+            }
+
+            // Build shape [6, spatial..., time]
+            std::vector<size_t> shape;
+            shape.push_back(6);
+            for (int d = 1; d < u.nd(); ++d) shape.push_back(u.dimf(d));
+
+            ftk::ndarray<T> uv(shape);
+            size_t spatial_time_size = 1;
+            for (int d = 1; d < u.nd(); ++d) spatial_time_size *= u.dimf(d);
+
+            // Interleave: uv[0:3] = u[0:3], uv[3:6] = v[0:3]
+            // ndarray is column-major with first axis contiguous
+            // f(c, ...) indices: copy per component
+            // Use raw linear copy: components are contiguous blocks of spatial_time_size
+            const T* u_data = u.data();
+            const T* v_data = v.data();
+            T* uv_data = uv.data();
+            // Layout: component varies fastest? Actually ndarray<T> is column-major (Fortran order)
+            // For shape [6, nx, ny, nz, nt], index = c + 6*(x + nx*(y + ny*(z + nz*t)))
+            // So each spatial point's 6 components are contiguous
+            // Easiest: iterate over spatial-time index, copy components
+            for (size_t i = 0; i < spatial_time_size; ++i) {
+                for (int c = 0; c < 3; ++c) uv_data[i*6 + c] = u_data[i*3 + c];
+                for (int c = 0; c < 3; ++c) uv_data[i*6 + 3 + c] = v_data[i*3 + c];
+            }
+
+            // Verify correctness via ndarray accessors on a sample point
+            // (The linear layout above matches ndarray's column-major ordering for [ncomp, ...] arrays)
+
+            std::map<std::string, ftk::ndarray<T>> processed_data;
+            processed_data["uv"] = std::move(uv);
+            std::cout << "    Created 6-component array 'uv' with shape [6";
+            for (int d = 1; d < u.nd(); ++d) std::cout << ", " << u.dimf(d);
+            std::cout << "]" << std::endl;
+
+            return processed_data;
         } else {
-            throw std::runtime_error("PairedVectors requires 2D or 3D vector fields");
+            // ApproxPV: compute cross product W = U × V
+            std::cout << "  Computing cross product W = U × V for ApproxPV..." << std::endl;
+
+            if (config_.input.vector_u.empty() || config_.input.vector_v.empty()) {
+                throw std::runtime_error("PairedVectors input requires vector_u and vector_v field names");
+            }
+
+            auto it_u = raw_data.find(config_.input.vector_u);
+            auto it_v = raw_data.find(config_.input.vector_v);
+
+            if (it_u == raw_data.end()) {
+                throw std::runtime_error("Vector field U '" + config_.input.vector_u + "' not found in data");
+            }
+            if (it_v == raw_data.end()) {
+                throw std::runtime_error("Vector field V '" + config_.input.vector_v + "' not found in data");
+            }
+
+            const auto& u = it_u->second;
+            const auto& v = it_v->second;
+
+            ftk::ndarray<T> w;
+            if (u.dimf(0) == 3 && v.dimf(0) == 3) {
+                cross_product_3d(u, v, w);
+                std::cout << "    3D cross product computed" << std::endl;
+            } else if (u.dimf(0) == 2 && v.dimf(0) == 2) {
+                cross_product_2d(u, v, w);
+                std::cout << "    2D cross product computed (scalar result)" << std::endl;
+            } else {
+                throw std::runtime_error("PairedVectors requires 2D or 3D vector fields");
+            }
+
+            std::cout << "    Decomposing W into components..." << std::endl;
+            auto w_components = decompose_components(w);
+
+            std::map<std::string, ftk::ndarray<T>> processed_data;
+            processed_data["w0"] = w_components[0];
+            processed_data["w1"] = w_components[1];
+            if (w_components.size() > 2) {
+                processed_data["w2"] = w_components[2];
+            }
+            processed_data[config_.input.vector_u] = u;
+            processed_data[config_.input.vector_v] = v;
+
+            std::cout << "    W components: w0, w1";
+            if (w_components.size() > 2) std::cout << ", w2";
+            std::cout << std::endl;
+
+            return processed_data;
         }
-
-        // Decompose W into components
-        std::cout << "    Decomposing W into components..." << std::endl;
-        auto w_components = decompose_components(w);
-
-        // Build output data map
-        std::map<std::string, ftk::ndarray<T>> processed_data;
-
-        // Add decomposed cross product components
-        processed_data["w0"] = w_components[0];
-        processed_data["w1"] = w_components[1];
-        if (w_components.size() > 2) {
-            processed_data["w2"] = w_components[2];  // For filtering
-        }
-
-        // Also include original fields for attributes
-        processed_data[config_.input.vector_u] = u;
-        processed_data[config_.input.vector_v] = v;
-
-        std::cout << "    W components: w0, w1";
-        if (w_components.size() > 2) std::cout << ", w2";
-        std::cout << std::endl;
-
-        return processed_data;
     }
 
     return raw_data;
@@ -209,9 +295,14 @@ int FeatureTrackerImpl<T>::infer_dimension(const std::map<std::string, ftk::ndar
     //   Scalar (old):     [nx, ny, nt] -> 2D  or  [nx, ny, nz, nt] -> 3D
     //   Scalar (multi):   [1, nx, ny, nt] -> 2D  or  [1, nx, ny, nz, nt] -> 3D
     //   Vector:           [2, nx, ny, nt] -> 2D  or  [3, nx, ny, nz, nt] -> 3D
+    //   ExactPV:          [6, nx, ny, nz, nt] -> 3D (concatenated vector pair)
 
-    // Check if first dimension is component count (1, 2, or 3)
+    // Check if first dimension is component count (1, 2, 3, or 6 for ExactPV)
     bool has_components = (nd >= 3 && first_var.dimf(0) >= 1 && first_var.dimf(0) <= 3);
+    // Special case: ExactPV uses 6-component array
+    if (!has_components && nd >= 3 && first_var.dimf(0) == 6) {
+        has_components = true;
+    }
 
     int spatial_dims;
     if (has_components) {
@@ -278,6 +369,29 @@ TrackingResults FeatureTrackerImpl<T>::execute_with_predicate(
             w2_attr.slot = 0;
             predicate.attributes.push_back(w2_attr);
             std::cout << "  Automatically recording W_2 as attribute [slot 0]" << std::endl;
+        }
+    }
+
+    // Initialize predicate for ExactPV
+    else if constexpr (std::is_same_v<PredicateType, ExactPVPredicate<T>>) {
+        predicate.use_multicomponent = true;
+        // Prefer "uv" if present, otherwise find any 6-component array
+        if (data.find("uv") != data.end() && data.at("uv").dimf(0) == 6) {
+            predicate.vector_var_name = "uv";
+            std::cout << "  ExactPV: using multi-component array 'uv' [6 components]" << std::endl;
+        } else {
+            bool found = false;
+            for (const auto& kv : data) {
+                if (kv.second.nd() >= 3 && kv.second.dimf(0) == 6) {
+                    predicate.vector_var_name = kv.first;
+                    std::cout << "  ExactPV: using multi-component array '" << kv.first << "' [6 components]" << std::endl;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                throw std::runtime_error("ExactPVPredicate requires a 6-component array [6, nx, ny, nz, nt]");
+            }
         }
     }
 
@@ -399,10 +513,10 @@ TrackingResults FeatureTrackerImpl<T>::execute() {
         int nd = first_var.nd();
         std::vector<uint64_t> inferred_dims;
 
-        // Check if first dimension is component count (1, 2, or 3)
+        // Check if first dimension is component count (1, 2, 3, or 6 for ExactPV)
         int start_dim = 0;
-        if (first_var.dimf(0) >= 1 && first_var.dimf(0) <= 3) {
-            // Likely a component dimension
+        if ((first_var.dimf(0) >= 1 && first_var.dimf(0) <= 3) || first_var.dimf(0) == 6) {
+            // Likely a component dimension (6 for ExactPV concatenated vector pair)
             start_dim = 1;
         }
 
@@ -518,6 +632,12 @@ TrackingResults FeatureTrackerImpl<T>::execute() {
 
             complex.vertices = filtered_vertices;
         }
+
+    } else if (config_.feature == FeatureType::ExactParallelVectors) {
+        // ExactPV: integer-arithmetic exact parallel vector tracking (v × w = 0)
+        std::cout << "  ExactPV: executing with integer-arithmetic solver (no float root isolation)..." << std::endl;
+        results = execute_with_predicate<ExactPVPredicate<T>>(mesh, data);
+        std::cout << "  ExactPV: found " << results.num_vertices() << " puncture points" << std::endl;
 
     } else {
         throw std::runtime_error("Unsupported feature type");

@@ -32,9 +32,17 @@ static int passed_tests = 0;
         std::cerr << "FAILED: ASSERT_EQ(" << #a << ", " << #b << ") got " << (a) << ", expected " << (b) << " at " << __FILE__ << ":" << __LINE__ << std::endl; \
     }
 
+static std::string resolve_test_data(const std::string& rel) {
+    for (auto &base : {std::string("../tests/data/"), std::string("tests/data/")}) {
+        std::string p = base + rel;
+        if (std::ifstream(p).good()) return p;
+    }
+    return "../tests/data/" + rel;
+}
+
 void test_unstructured_io() {
     std::cout << "Testing unstructured mesh IO (1x1.vtu)..." << std::endl;
-    std::string path = "../tests/data/1x1.vtu";
+    std::string path = resolve_test_data("1x1.vtu");
     auto mesh = read_vtu(path);
     ASSERT_TRUE(mesh != nullptr);
     if (mesh) {
@@ -49,7 +57,7 @@ void test_unstructured_io() {
 
 void test_unstructured_2x1() {
     std::cout << "Testing unstructured mesh IO (2x1.vtu)..." << std::endl;
-    std::string path = "../tests/data/2x1.vtu";
+    std::string path = resolve_test_data("2x1.vtu");
     auto mesh = read_vtu(path);
     ASSERT_TRUE(mesh != nullptr);
     if (mesh) {
@@ -63,7 +71,7 @@ void test_unstructured_2x1() {
 
 void test_unstructured_3d() {
     std::cout << "Testing unstructured mesh IO (3d.vtu)..." << std::endl;
-    std::string path = "../tests/data/3d.vtu";
+    std::string path = resolve_test_data("3d.vtu");
     auto mesh = read_vtu(path);
     ASSERT_TRUE(mesh != nullptr);
     if (mesh) {
@@ -77,7 +85,7 @@ void test_unstructured_3d() {
 
 void test_unstructured_extrusion() {
     std::cout << "Testing unstructured mesh extrusion..." << std::endl;
-    std::string path = "../tests/data/1x1.vtu";
+    std::string path = resolve_test_data("1x1.vtu");
     auto base_mesh = read_vtu(path);
     ASSERT_TRUE(base_mesh != nullptr);
     if (!base_mesh) return;
@@ -95,7 +103,7 @@ void test_unstructured_extrusion() {
 
 void test_unstructured_float_precision() {
     std::cout << "Testing unstructured mesh with float precision..." << std::endl;
-    std::string path = "../tests/data/1x1.vtu";
+    std::string path = resolve_test_data("1x1.vtu");
     auto base_mesh = read_vtu(path);
     auto mesh = std::make_shared<ExtrudedSimplicialMesh>(base_mesh, 1);
 
@@ -119,7 +127,7 @@ void test_unstructured_float_precision() {
 
 void test_unstructured_critical_point_tracking() {
     std::cout << "Testing unstructured 2D critical point tracking (Helical)..." << std::endl;
-    std::string vtu_path = "../tests/data/1x1.vtu";
+    std::string vtu_path = resolve_test_data("1x1.vtu");
     const int n_timesteps = 10;
 
     auto base_mesh = read_vtu(vtu_path);
@@ -157,7 +165,7 @@ void test_unstructured_critical_point_tracking() {
 
 void test_unstructured_3d_features() {
     std::cout << "Testing unstructured 3D steady-state features (contour, fiber, cp)..." << std::endl;
-    std::string path = "../tests/data/3d.vtu";
+    std::string path = resolve_test_data("3d.vtu");
     auto base_mesh = read_vtu(path);
     if (!base_mesh) return;
 
