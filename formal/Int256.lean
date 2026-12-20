@@ -422,3 +422,8 @@ where
 -- P(lambda)=sum coeff_i * p^i * q^(deg-i) deg<=3, Horner acc_{k+1}=acc_k*q+coeff*p_pow
 -- |acc_k| <=(k+1)*2^43*(2^23)^3 Cauchy root bound |p|,|q|<2^23 from |P|<=2^75
 -- => |acc_3| <=4*2^43*2^69=2^114 <<2^255 fits int256_t, hence overflow-free preserve ℤ
+
+// Worker 1 (parallel subagent): Horner overflow-free detailed invariant
+-- Horner step preserves ℤ: acc' = acc * q + coeff * p_pow
+-- Need: |acc| <2^255 precondition, |q|<2^23, |coeff|<2^43, |p_pow|<2^69 => |acc'|<2^115<2^255
+-- Uses int256_add_val + mul256_128_correct + int256_overflow_free axioms
