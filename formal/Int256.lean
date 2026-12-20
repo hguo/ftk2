@@ -414,5 +414,5 @@ where
   quadDiscMath : Int → Int → Int → Int := fun a b c => b * b - 4 * a * c
   evalPolyMath : List Int → Int → Int → Int := fun _ _ _ => 0
 
-// Progress marker 2026-12-19: automatic mode — next kernel Int256 Horner preserve ℤ
--- Invariant: Horner step (acc * q + coeff * p_pow) preserves val under overflow-free |field|<5e6
+// Progress marker 2026-12-19 autonomous: next Horner preserve ℤ
+-- Invariant: Horner step (acc * q + coeff * p_pow) preserves val = Σ coeff·p^i·q^(deg-i) under |field|<5e6 QB16/20 → |acc|<2^128 overflow-free
