@@ -136,3 +136,6 @@ target_link_libraries(ftk2_exact_pv_4d_tracking_multipuncture PRIVATE ftk2 VTK::
 
 add_executable(ftk2_exact_pv_4d_combinatorial exact_pv_4d_combinatorial.cpp)
 target_link_libraries(ftk2_exact_pv_4d_combinatorial PRIVATE ftk2 VTK::IOXML VTK::CommonCore VTK::CommonDataModel)
+
+add_executable(ftk2_critical_line_3d critical_line_3d.cpp)
+target_link_libraries(ftk2_critical_line_3d PRIVATE ftk2 VTK::IOXML VTK::CommonCore VTK::CommonDataModel)

@@ -1,7 +1,9 @@
 #include <ftk2/high_level/feature_tracker.hpp>
 #include <ftk2/core/unstructured_mesh.hpp>
+#include <ftk2/core/critical_line_predicate.hpp>
 #include <ftk2/utils/vtk.hpp>
 #include <ftk2/numeric/cross_product.hpp>
+#include <ftk2/numeric/gradient.hpp>
 #include <iostream>
 #include <fstream>
 
@@ -103,12 +105,13 @@ std::map<std::string, ftk::ndarray<T>> FeatureTrackerImpl<T>::preprocess_data(
     const std::map<std::string, ftk::ndarray<T>>& raw_data)
 {
     if (config_.input.type == InputType::Scalar) {
-        // Compute gradient from scalar field
-        // The gradient field becomes the vector field for CriticalPointPredicate
-        // TODO: Implement gradient computation using finite differences
-        //       - For regular meshes: use central differences
-        //       - For unstructured meshes: use mesh connectivity
-        //       Output: multi-component array [dim, spatial..., time]
+        if (config_.feature == FeatureType::CriticalLines) {
+            std::string sname = config_.input.variables.empty() ? raw_data.begin()->first : config_.input.variables[0];
+            std::cout << "  CriticalLines: building ridge field g\u00d7Hg from scalar '" << sname << "'..." << std::endl;
+            auto ridge_map = build_ridge_field_map<T>(raw_data, sname);
+            std::cout << "    Ridge field: ridge_h0, ridge_h1, ridge_h2 (fiber W0=W1=0)" << std::endl;
+            return ridge_map;
+        }
         throw std::runtime_error(
             "Gradient computation from scalar field not yet implemented.\n"
             "Note: CriticalPointPredicate only handles vector fields.\n"
@@ -395,6 +398,14 @@ TrackingResults FeatureTrackerImpl<T>::execute_with_predicate(
         }
     }
 
+    else if constexpr (std::is_same_v<PredicateType, CriticalLinePredicate<T>>) {
+        predicate.var_names[0]="ridge_h0"; predicate.var_names[1]="ridge_h1";
+        predicate.thresholds[0]=T(0); predicate.thresholds[1]=T(0);
+        predicate.line_type = config_.options.line_type;
+        std::cout << "  CriticalLine predicate: ridge_h0=0, ridge_h1=0 (g\u00d7Hg, line_type="<<predicate.line_type<<")"<<std::endl;
+        if(data.find("ridge_h2")!=data.end()){ AttributeSpec a; a.name="ridge_h2"; a.source="ridge_h2"; a.type="scalar"; a.slot=0; predicate.attributes.push_back(a); }
+    }
+
     // Initialize predicate for CriticalPointPredicate specifically
     else if constexpr (std::is_same_v<PredicateType, CriticalPointPredicate<2, T>> ||
                        std::is_same_v<PredicateType, CriticalPointPredicate<3, T>>) {
@@ -634,10 +645,14 @@ TrackingResults FeatureTrackerImpl<T>::execute() {
         }
 
     } else if (config_.feature == FeatureType::ExactParallelVectors) {
-        // ExactPV: integer-arithmetic exact parallel vector tracking (v × w = 0)
         std::cout << "  ExactPV: executing with integer-arithmetic solver (no float root isolation)..." << std::endl;
         results = execute_with_predicate<ExactPVPredicate<T>>(mesh, data);
         std::cout << "  ExactPV: found " << results.num_vertices() << " puncture points" << std::endl;
+
+    } else if (config_.feature == FeatureType::CriticalLines) {
+        std::cout << "  CriticalLines: tracking ridge/valley via g×Hg fiber (codim 2)..." << std::endl;
+        results = execute_with_predicate<CriticalLinePredicate<T>>(mesh, data);
+        std::cout << "  CriticalLines: found " << results.num_vertices() << " critical-line points" << std::endl;
 
     } else {
         throw std::runtime_error("Unsupported feature type");

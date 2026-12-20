@@ -17,7 +17,17 @@ add_library(ftk2_high_level
     tracking_config.cpp
     feature_tracker.cpp
     data_source.cpp
+    gradient.cpp
+    output_writer.cpp
 )
+
+# Optional VTK for VTP/VTU writers
+find_package(VTK QUIET COMPONENTS IOXML CommonCore CommonDataModel)
+if(VTK_FOUND)
+    message(STATUS "VTK found - enabling VTP/VTU output in high-level API")
+    target_compile_definitions(ftk2_high_level PUBLIC FTK_HAVE_VTK=1)
+    target_link_libraries(ftk2_high_level PUBLIC VTK::IOXML VTK::CommonCore VTK::CommonDataModel)
+endif()
 
 target_include_directories(ftk2_high_level
     PUBLIC

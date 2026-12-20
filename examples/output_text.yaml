@@ -1,0 +1,28 @@
+# FTK2 Output Example: Text/CSV format
+tracking:
+  feature: critical_points
+  dimension: 2
+  input:
+    type: scalar
+    variables: [scalar]
+    field_type: gradient
+  data:
+    source: stream
+    stream:
+      substreams:
+        - name: woven
+          format: synthetic
+          dimensions: [16, 16]
+          timesteps: 5
+          delta: 0.25
+          vars:
+            - name: scalar
+              dtype: float64
+  mesh:
+    type: regular
+  execution:
+    backend: cpu
+    precision: double
+  output:
+    filename: /tmp/ftk2_output.txt
+    format: text

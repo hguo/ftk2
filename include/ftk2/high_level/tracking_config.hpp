@@ -23,8 +23,8 @@ enum class FeatureType {
     SujadiHaimes,           // velocity × vorticity (vortex cores, ApproxPV-derived)
     LevyDeganiSeginer,      // velocity × (∇×velocity - velocity·∇velocity)
     ExactParallelVectors,   // ExactPV: v × w = 0 via integer-arithmetic solver
+    CriticalLines,          // Ridge/valley lines (g × H g = 0, codim 2)
     // Future features (see FEATURE_GAP_ANALYSIS.md):
-    // CriticalLines,
     // Particles
 };
 
@@ -185,8 +185,22 @@ struct ExecutionConfig {
     Precision precision = Precision::Double;
     int num_threads = -1;  // -1 = auto
 
+    // Streaming execution: process timestep slabs incrementally (2 at a time)
+    // Streaming reduces memory from O(N_spatial * N_timesteps) to O(N_spatial * 2).
+    // When `streaming` is true, execute_streaming() is used instead of execute().
+    // When `streaming` is false (default), non-streaming path loads all data.
+    // Set `streaming_threshold` > 0 to auto-enable streaming when n_timesteps
+    // exceeds the threshold (0 = disabled, use explicit flag only).
+    bool streaming = false;
+    int streaming_threshold = 0; // 0 = no auto; e.g. 64 means auto-stream when Nt > 64
+
+    // Progress reporting: if enabled, per-slab timing and vertex counts are printed.
+    bool streaming_progress = true;
+
     void validate() const {
         // Backend validation happens at runtime (check CUDA availability)
+        if (streaming_threshold < 0)
+            throw std::invalid_argument("streaming_threshold must be >= 0");
     }
 };
 
@@ -261,8 +275,8 @@ struct OutputConfig {
  * @brief Feature-specific options
  */
 struct FeatureOptions {
-    // For Critical Lines
-    std::string line_type = "ridge";  // ridge or valley
+    // For Critical Lines (ridge/valley via g × H g = 0, codim 2)
+    std::string line_type = "all";  // ridge | valley | all
 
     // For Particles
     std::string integrator = "rk4";  // rk1, rk4

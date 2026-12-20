@@ -26,6 +26,7 @@ FeatureType TrackingConfig::parse_feature_type(const std::string& str) {
     if (lower == "sujudi_haimes" || lower == "sujudi-haimes" || lower == "sh") return FeatureType::SujadiHaimes;
     if (lower == "levy_degani_seginer" || lower == "levy-degani-seginer" || lower == "lds") return FeatureType::LevyDeganiSeginer;
     if (lower == "exact_parallel_vectors" || lower == "exact_pv" || lower == "epv" || lower == "parallel_vectors") return FeatureType::ExactParallelVectors;
+    if (lower == "critical_lines" || lower == "critical_line" || lower == "ridge" || lower == "valley" || lower == "ridge_valley") return FeatureType::CriticalLines;
     throw std::invalid_argument("Unknown feature type: " + str);
 }
 
@@ -39,6 +40,7 @@ std::string TrackingConfig::feature_type_to_string(FeatureType type) {
         case FeatureType::SujadiHaimes: return "sujudi_haimes";
         case FeatureType::LevyDeganiSeginer: return "levy_degani_seginer";
         case FeatureType::ExactParallelVectors: return "exact_parallel_vectors";
+        case FeatureType::CriticalLines: return "critical_lines";
         default: return "unknown";
     }
 }
@@ -287,6 +289,18 @@ TrackingConfig TrackingConfig::from_yaml_node(const YAML::Node& node) {
         if (exec_node["threads"]) {
             config.execution.num_threads = exec_node["threads"].as<int>();
         }
+
+        if (exec_node["streaming"]) {
+            config.execution.streaming = exec_node["streaming"].as<bool>();
+        }
+
+        if (exec_node["streaming_threshold"]) {
+            config.execution.streaming_threshold = exec_node["streaming_threshold"].as<int>();
+        }
+
+        if (exec_node["streaming_progress"]) {
+            config.execution.streaming_progress = exec_node["streaming_progress"].as<bool>();
+        }
     }
 
     // Output configuration
@@ -481,6 +495,15 @@ YAML::Node TrackingConfig::to_yaml_node() const {
     exec_node["precision"] = precision_to_string(execution.precision);
     if (execution.num_threads != -1) {
         exec_node["threads"] = execution.num_threads;
+    }
+    if (execution.streaming) {
+        exec_node["streaming"] = execution.streaming;
+    }
+    if (execution.streaming_threshold != 0) {
+        exec_node["streaming_threshold"] = execution.streaming_threshold;
+    }
+    if (!execution.streaming_progress) {
+        exec_node["streaming_progress"] = execution.streaming_progress;
     }
     node["execution"] = exec_node;
 

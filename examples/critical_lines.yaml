@@ -1,0 +1,42 @@
+# FTK2 High-Level Example: Critical Lines (Ridge/Valley)
+# Tracks ridge/valley lines as fiber of g × H g = 0 (codim 2)
+# Uses regular grid + central differences for g and H.
+
+tracking:
+  feature: critical_lines   # aliases: ridge, valley, ridge_valley
+  dimension: 3
+
+  input:
+    type: scalar
+    variables: [elevation]
+
+  data:
+    source: stream
+    stream:
+      dimensions: [16, 16, 16]
+      substreams:
+        - name: scalar
+          format: synthetic
+          synthetic:
+            name: gaussian_ridge
+            n_timesteps: 3
+          vars:
+            - name: elevation
+              components: [s]
+
+  mesh:
+    type: regular
+
+  execution:
+    backend: cpu
+    precision: double
+
+  output:
+    type: traced
+    format: vtp
+    filename: critical_lines_results.vtp
+    statistics: critical_lines_stats.json
+
+  options:
+    line_type: all   # ridge | valley | all (MVP: all; filtering TODO via eigensolve)
+

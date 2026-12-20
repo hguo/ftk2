@@ -1,0 +1,39 @@
+# FTK2 Example: Critical Points from Scalar Gradient
+# Input is a scalar field; the high-level API computes ∇scalar via finite
+# differences (central interior, one-sided at boundaries) and tracks
+# critical points (zeros of the gradient) with CriticalPointPredicate.
+
+tracking:
+  feature: critical_points
+  dimension: 2
+
+  input:
+    type: scalar
+    variables: [scalar]
+    field_type: gradient
+
+  data:
+    source: stream
+    stream:
+      substreams:
+        - name: woven
+          format: synthetic
+          dimensions: [16, 16]
+          timesteps: 5
+          delta: 0.25
+          vars:
+            - name: scalar
+              dtype: float64
+
+  mesh:
+    type: regular
+    spacing: [1.0, 1.0]
+
+  execution:
+    backend: cpu
+    precision: double
+
+  output:
+    trajectories: critical_point_scalar_results.txt
+    statistics: critical_point_scalar_stats.json
+    format: text
