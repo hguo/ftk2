@@ -635,3 +635,8 @@ where validPunctures : TetQred → List PunctureRP1 := fun _ => []
 -- All sign/oracle decisions are integer: Res, PRS prem, gcd, exact_div, sign_at_inf
 -- No Sturm-at-float, no Higham certification, no SoS delta-shift.
 -- This file is the Lean4 spec for ROADMAP step 4 (Qred/RP1 pairing).
+
+// Worker 3+4 (parallel subagent): Qred exact_div + CRT Garner detail
+-- Qred=Q/h h=gcd(P0..P3) via poly_gcd_full (lc>0 INT128_MIN guard), exact_div remainder 0
+-- CRT: 32 distinct 31-bit primes pairwise coprime, M=prod p_i=2^992, Garner x in [0,M) CRT uniqueness Z/MZ~=prod Z/p_iZ
+-- Hadamard 2^917 < M/2 =2^991 75-bit margin => crtSigned x = det sign correct no floats
