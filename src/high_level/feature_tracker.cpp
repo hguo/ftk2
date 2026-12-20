@@ -557,12 +557,17 @@ TrackingResults FeatureTrackerImpl<T>::execute() {
         spatial_mesh = create_mesh();
     }
 
-    // Infer timesteps from data
+    // Infer timesteps from data (must match mesh dimension inference logic)
     int num_timesteps = 1;
     if (!raw_data.empty()) {
         const auto& first_var = raw_data.begin()->second;
-        if (first_var.nd() >= 4) {
-            num_timesteps = first_var.dimf(first_var.nd() - 1);
+        int nd = first_var.nd();
+        int start_dim = 0;
+        if (nd >= 3 && ((first_var.dimf(0) >= 1 && first_var.dimf(0) <= 3) || first_var.dimf(0) == 6)) {
+            start_dim = 1;
+        }
+        if (nd - start_dim >= 3) {
+            num_timesteps = first_var.dimf(nd - 1);
         }
     }
 
