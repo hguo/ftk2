@@ -43,7 +43,7 @@ Key publications informing FTK2 architecture:
 
 See [REFERENCES.md](REFERENCES.md) for complete bibliography.
 
-## Current State (February 2025)
+## Current State (December 20, 2026)
 
 ### ✅ Completed (Milestone 1: Core Engine)
 - [x] Unified Mesh abstraction (Regular, Extruded, Unstructured)
@@ -213,13 +213,14 @@ See [REFERENCES.md](REFERENCES.md) for complete bibliography.
 
 ### 4.1 Core Feature Types
 
-#### Exact Analytical Parallel Vectors (ExactPV)
+#### Exact Analytical Parallel Vectors (ExactPV) ✅ DONE (Dec 2026)
 **Source:** [arXiv:2107.02708](https://arxiv.org/abs/2107.02708)
-- [ ] Analytical cubic rational solver for PV curves
-- [ ] "Manifold Generator" returning multiple `FeatureElement` segments per simplex
-- [ ] Stitching logic to match segments across faces
-- [ ] Topologically exact trajectories in piecewise-linear fields
-- [ ] Application: Vortex detection in CFD (Sujudi-Haimes, Levy-Degani-Seginer)
+- [x] Float-free integer pipeline: quantization → det3_i128 → 1280-bit PRS → 992-bit CRT → int256 discriminant (6.5k LOC)
+- [x] "Manifold Generator" returning multiple `FeatureElement` segments per simplex
+- [x] Stitching logic + 4D tracking (sheets, surfaces, combinatorial docs)
+- [x] Topologically exact trajectories in piecewise-linear fields
+- [x] High-level API: `feature: exact_parallel_vectors` via PairedVectors → 6-comp concat (aliases exact_pv/epv/parallel_vectors)
+- [x] 930+54+97+3 tests (1084 total), 12/12 ctests green; hardened solver
 
 #### Magnetic Flux Vortices
 **Source:** [Guo et al. 2017, IEEE TVCG](https://ieeexplore.ieee.org/document/8031581)

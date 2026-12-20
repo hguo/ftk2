@@ -53,6 +53,15 @@ This document tracks the implementation progress of FTK2's high-level API (Layer
   - Phase 2: Sliced engine execution (IN PROGRESS)
   - Phase 3: Incremental manifold stitching (TODO)
 
+### ✅ ExactPV High-Level Integration (Dec 20, 2026)
+- **FeatureType::ExactParallelVectors**: `exact_parallel_vectors` / `exact_pv` / `epv` / `parallel_vectors`
+- **PairedVectors → 6-comp concat**: [3,nx,ny,nz,nt] × 2 → [6,nx,ny,nz,nt] (`uv`)
+- **Predicate dispatch**: `execute()` → `ExactPVPredicate<T>` with integer solver
+- **Auto-derive**: mesh dims + spatial dims handle 6-component arrays
+- **YAML roundtrip**: vector_u/vector_v + output filename serialization
+- **Examples**: `exact_pv_highlevel.yaml`, `exact_pv_synthetic_analytical.yaml`, `exact_pv_highlevel_example.cpp`
+- **Validation**: low-level 1068 punctures on 16³×3 match; config roundtrip PASS; 12/12 ctests
+
 ### 🚧 Phase 2: Output Format Support (IN PROGRESS)
 - **Output types enum**: Discrete, Traced, Sliced, Intercepted
 - **Output formats**: Auto, Text, VTP, PVTP, JSON, Binary, HDF5
@@ -126,29 +135,27 @@ tracking:
 
 ## Next Steps (Priority Order)
 
-### Priority 1: Complete Streaming Execution
-1. Implement `execute_streaming()` method
-2. Modify engine to work on temporal slices
-3. Incremental manifold stitching
-4. Real-time trajectory labeling
+### Priority 1: Scalar → Gradient (finite differences)
+- Central differences on regular grids; mesh-based on unstructured
+- Enables `feature: critical_points` with `input: {type: scalar}` (currently throws)
+- Add `src/high_level/gradient.cpp` with 2D/3D kernels
 
-### Priority 2: Multi-Component Arrays in Core
-- Update `CriticalPointPredicate` to handle multi-component natively
-- Update `SimplicialEngine::execute()` data access
-- Update CUDA kernels for multi-component data
-- Remove decomposition workaround
+### Priority 2: Complete Streaming Execution
+1. Implement `execute_streaming()` method (slab-wise engine)
+2. Incremental manifold stitching across slabs (union-find merge)
+3. Real-time trajectory labeling + checkpointing
 
-### Priority 3: Output Format Implementation
-- Implement output type enum conversions
-- Update YAML parsing
-- Implement sliced output writers
-- Implement binary format (FTK2 native)
-- Implement HDF5 output
+### Priority 3: Output Writers
+- VTP/PVTP via VTK, sliced output, binary (FTK2 native), HDF5
+- Wire through `TrackingConfig::output.{type,format}`
 
-### Priority 4: GPU Backend
-- Modify high-level API to dispatch to CUDA engine
-- Test with streaming execution
-- Performance benchmarking
+### Priority 4: GPU High-Level Dispatch
+- Route `backend: cuda` through `execute_cuda_streaming()` with 2-timestep buffers
+- Benchmark vs CPU on 32³×10 tornado
+
+### Deferred
+- Multi-component arrays in core: already handled via decomposition + 6-comp ExactPV concat
+- Critical Lines / Ridge-Valley: needs new predicate (codim 2 in 3D scalar)
 
 ## Documentation
 - ✅ STREAMING_EXECUTION.md - Streaming architecture design

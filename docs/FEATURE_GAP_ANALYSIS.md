@@ -4,7 +4,7 @@
 
 This document compares FTK (legacy) and FTK2 to identify missing features that need to be implemented in FTK2.
 
-**Last updated**: February 2026
+**Last updated**: December 20, 2026
 
 ---
 
@@ -16,11 +16,12 @@ This document compares FTK (legacy) and FTK2 to identify missing features that n
 | **Levelsets/Contours** | ✅ 2D/3D Regular | ✅ 2D/3D via ContourPredicate | ✅ **DONE** | Isosurface tracking |
 | **Fibers (Isosurface Intersections)** | ✅ Implicit | ✅ FiberPredicate (m=2) | ✅ **DONE** | Two scalar field intersection |
 | **Critical Lines** | ✅ 3D Regular/Unstructured | ❌ **MISSING** | 🎯 **HIGH** | Ridge/valley lines in 3D scalar fields |
-| **Parallel Vectors (ExactPV)** | ✅ 2D/3D with cubic solver | ❌ **MISSING** | 🎯 **HIGH** | v × w = 0, vortex cores |
+| **Parallel Vectors (ExactPV)** | ✅ 2D/3D with cubic solver | ✅ **DONE** (Dec 2026) | ✅ **DONE** | v × w = 0, integer-arithmetic solver (6.5k LOC, 930 tests) |
 | **Magnetic Flux Vortices (TDGL)** | ✅ 3D Regular | ✅ **DONE** (2D/3D) | ✅ **DONE** | Superconductor vortices, phase-based winding |
 | **Sujudi-Haimes Vortices** | ✅ 3D Regular | ✅ **DONE** (ApproxPV) | ✅ **DONE** | Vortex cores via fiber approximation |
 | **Levy-Degani-Seginer Vortices** | ✅ 3D Regular | ✅ **DONE** (ApproxPV) | ✅ **DONE** | Alternative vortex via fiber approximation |
 | **ApproxPV (Approximate Parallel Vectors)** | ❌ Not in FTK | ✅ **DONE** | ✅ **DONE** | Fiber-based PV approximation (W=U×V, track W₀=W₁=0) |
+| **ExactPV High-Level API** | — | ✅ **DONE** (Dec 2026) | ✅ **DONE** | YAML `exact_parallel_vectors` via PairedVectors → 6-comp concat |
 | **Ridge/Valley Lines** | ✅ 3D Regular | ❌ **MISSING** | 🎯 **MEDIUM** | Extremal curves in scalar fields |
 | **Lagrangian Particle Tracing** | ✅ Regular/MPAS | ❌ **MISSING** | 🎯 **MEDIUM-HIGH** | Pathline integration |
 | **Connected Components** | ✅ Generic tracker | ✅ Implicit (union-find) | ✅ **DONE** | Via union-find in engine |
@@ -555,6 +556,22 @@ For each new feature:
 - Simplicial Spacetime: [arXiv:2011.08697](https://arxiv.org/abs/2011.08697)
 
 ### ✅ **Recently Implemented**
+
+#### ExactPV High-Level API (December 2026)
+- **Status**: ✅ Implemented
+- **Location**:
+  - Core solver: `include/ftk2/numeric/parallel_vector_solver.hpp` (6.5k LOC, float-free PRS/CRT)
+  - Predicate: `include/ftk2/core/predicate.hpp` → `ExactPVPredicate`
+  - High-level: `include/ftk2/high_level/tracking_config.hpp` + `src/high_level/feature_tracker.cpp`
+- **Features**:
+  - Integer-arithmetic pipeline: quantization → det3_i128 → 1280-bit PRS → 992-bit CRT → int256 discriminant
+  - 2D triangles (punctures) and 3D tetrahedra (parametric curves), 4D spacetime surfaces
+  - Degeneracy handling: D12/D01/D00, RP1 infinity, pass-through, multi-puncture
+  - High-level YAML: `feature: exact_parallel_vectors` (aliases exact_pv/epv/parallel_vectors)
+  - Paired-vectors concatenation: [3, nx, ny, nz, nt] × 2 → [6, nx, ny, nz, nt]
+- **Examples**: `examples/exact_pv_simple.cpp`, `examples/exact_pv_highlevel_example.cpp`, `examples/exact_pv_highlevel.yaml`
+- **Tests**: 930 PV primitives + 54 2D + 97 hardening + 3 stress = 1084 tests, 12/12 ctests pass
+- **Docs**: `docs/exactpv2.md`, `docs/techrep_combinatorial_pv_tracking.md`
 
 #### TDGL Magnetic Vortices (February 2026)
 - **Status**: ✅ Implemented
