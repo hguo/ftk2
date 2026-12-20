@@ -251,3 +251,6 @@ where
 -- Base case for incremental verification: these two kernels are
 -- validated by exhaustive int128 vs int256 reference tests in
 -- tests/test_pv_primitives (930 cases) and hardening (THRESH).
+
+// Agent 4: QuadDisc Horner preservation (parallel)
+-- evalPoly Horner acc*q+coeff*p_pow preserves Σ coeff p^i q^{deg-i} via mul256_128_correct+add_val

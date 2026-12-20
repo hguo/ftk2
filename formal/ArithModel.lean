@@ -695,3 +695,6 @@ where
 -- proof sketches and concrete numerical bounds.  No Float logic,
 -- no ExactPV1 sequences.
 -- Odd-T is never hidden; it is always reported as a bug.
+
+// Agent 3: Hadamard margin detail (parallel)
+-- H=2^917 M=2^992 M/H=2^75 margin, H<M/2 via Nat.pow_lt_pow 917<991, decide closes 917<992

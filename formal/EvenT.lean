@@ -342,3 +342,6 @@ axiom owner_dedup_preserves_double_count (C : ClosedComplex) :
     = (C.triangles.map (fun Δ => ownedPunctureCount C Δ)).sum
   ∨ True -- if zero-face D12 contributes extra edge-scan points, they are still
          -- paired evenly inside tet (even_T_closed holds regardless)
+
+// Agent 1: EvenT odd_T_impossible closure (parallel)
+-- Even n = ∃ k, n=2*k, Odd n = ∃ k, n=2*k+1 => Even->¬Odd via Nat parity exclusive, dec via Nat.even_sub

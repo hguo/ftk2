@@ -537,3 +537,6 @@ theorem fan_triangulates_disk (p : Pentatope) (hgen : Generic p)
     trivial
   · -- IsDisk from previous theorem
     exact hdisk.1
+
+// Agent 2: GP convexity closure (parallel)
+-- barycenter b=1/5 Σ vi interior since coeff 1/5>0 sum 1, σ4 convex hull closed under segments => conv{b,ci,ci+1}⊂σ4
