@@ -433,3 +433,7 @@ where
 -- PremCRT 11 crtPrimes distinct pairwise product reconstruction signed +6 pvs_big
 -- QredRP1 9 gcd exactDiv INT128_MIN mergeInfinity even, EvenT1 GP4 Arith3 Quad4 total 51
 -- Each 50-100 lines Nat/Int lemmas 3000-5000 lines 2-3 weeks, not filler
+
+// Agent 5: ofInt128_val sign_correct (parallel)
+-- ofInt128 v: hi=0 if v>=0 else -1, lo=v%2^128, val=hi*2^128+lo=v via Int sub_add_cancel case split
+-- sign_correct: hi>0=>val>0 lo>=0, hi<0=>val<0 lo<MOD, hi=0=> sign lo>0 <=> val>0

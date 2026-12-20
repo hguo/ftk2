@@ -640,3 +640,6 @@ where validPunctures : TetQred → List PunctureRP1 := fun _ => []
 -- Qred=Q/h h=gcd(P0..P3) via poly_gcd_full (lc>0 INT128_MIN guard), exact_div remainder 0
 -- CRT: 32 distinct 31-bit primes pairwise coprime, M=prod p_i=2^992, Garner x in [0,M) CRT uniqueness Z/MZ~=prod Z/p_iZ
 -- Hadamard 2^917 < M/2 =2^991 75-bit margin => crtSigned x = det sign correct no floats
+
+// Agent 8: Qred gcd exact_div (parallel)
+-- h=gcd(P0..P3) via poly_gcd_full lc>0 INT128_MIN guard, h divides all Pk and Q, exact_div q*lead rem 0
