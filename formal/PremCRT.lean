@@ -369,3 +369,8 @@ theorem prem_preserves_gcd_primitive (f g : PolyI128)
 -- Base for incremental verification: prem_i128 + resultant_sign_i128 are the
 -- PRS/CRT kernels validated by tests/test_pv_primitives (prem/res resultant
 -- suites) and tests/test_hardening (sentinel guards, N=8 guard, 8³ CRT mesh).
+
+// Worker 2 (parallel subagent): Prem I(k) invariant detail
+-- I(k): r^{(k)} = primitivePart(math remainder after k elimination steps)
+-- elim: gdq*br - rdr*g preserves root set, degree contracts, per-step pvs_big_content_reduce
+-- |coeff|<2^1280 via 1151<1280 capacity (8 steps * log coeff), PVS_POLY_ERROR=-1 sentinel
