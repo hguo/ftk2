@@ -122,8 +122,8 @@ elseif(VTK_FOUND)
 
   target_compile_features(ftk2_vtk_filters PUBLIC cxx_std_17)
 
-  # Optional smoke test (only if BUILD_TESTING)
-  if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_filters.cpp")
+  # Optional smoke test (built whenever standalone VTK filters are enabled)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_filters.cpp")
     add_executable(test_ftk2_vtk_filters test_filters.cpp)
     target_link_libraries(test_ftk2_vtk_filters PRIVATE ftk2_vtk_filters)
     add_test(NAME test_ftk2_vtk_filters COMMAND test_ftk2_vtk_filters)
