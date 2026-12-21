@@ -11,7 +11,10 @@ if(APPLE)
 endif()
 
 # Developer convenience: augment prefix path with known local installs
+# NOTE: ndarray-ftk2-dev (built from ftk2-integration branch with VTK zero-copy
+# + stream hardening) takes precedence over the released 0.0.3 when present.
 foreach(_p
+    "/Users/guo.2154/local/ndarray-ftk2-dev"
     "/Users/guo.2154/local/llvm-17.0.1"
     "/Users/guo.2154/local/mpich-5.0.0"
     "/Users/guo.2154/local/yaml-cpp-0.8.0"

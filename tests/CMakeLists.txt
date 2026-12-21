@@ -64,3 +64,7 @@ add_test(NAME test_streaming_parity COMMAND ftk2_test_streaming_parity WORKING_D
 add_executable(ftk2_test_critical_line test_critical_line.cpp)
 target_link_libraries(ftk2_test_critical_line PRIVATE ftk2)
 add_test(NAME test_critical_line COMMAND ftk2_test_critical_line WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_executable(ftk2_test_distributed test_distributed.cpp)
+target_link_libraries(ftk2_test_distributed PRIVATE ftk2)
+add_test(NAME test_distributed COMMAND ftk2_test_distributed)

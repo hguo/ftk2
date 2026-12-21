@@ -1,4 +1,5 @@
 build/
+build*/
 lean/.lake/
 lean/lake-manifest.json
 formal/.lake/
