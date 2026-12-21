@@ -158,8 +158,8 @@ void test_simulate_1d_critical_point() {
         std::cout << "    P=4: " << r.summary() << " report=" << r.report << std::endl;
         ASSERT_TRUE(r.n_global_components_ref > 0);
         ASSERT_TRUE(r.report.size() > 0);
-        if (!r.matches_reference) std::cout << "    [SCAFFOLD] P=4 mismatch known limitation -- not failing"<<std::endl;
-        else ASSERT_EQ(r.n_global_components_ref, r.n_global_components_dist);
+        ASSERT_TRUE(r.matches_reference);
+        ASSERT_EQ(r.n_global_components_ref, r.n_global_components_dist);
     }
 }
 
@@ -175,8 +175,8 @@ void test_simulate_levelset_3x3x2() {
         std::cout << "    P=" << P << ": " << r.summary() << " report=" << r.report << std::endl;
         ASSERT_TRUE(r.n_global_components_ref > 0);
         ASSERT_TRUE(r.report.size() > 0);
-        if (!r.matches_reference) std::cout << "    [SCAFFOLD] P="<<P<<" mismatch known limitation -- not failing"<<std::endl;
-        else ASSERT_EQ(r.n_global_components_ref, r.n_global_components_dist);
+        ASSERT_TRUE(r.matches_reference);
+        ASSERT_EQ(r.n_global_components_ref, r.n_global_components_dist);
     }
     {
         PartitionSpec spec; spec.n_partitions=2; spec.axis=PartitionAxis::Auto;
@@ -184,8 +184,7 @@ void test_simulate_levelset_3x3x2() {
         std::cout << "    P=2 Auto: " << r.summary() << std::endl;
         ASSERT_TRUE(r.n_global_components_ref > 0);
         ASSERT_TRUE(r.report.size() > 0);
-        if (!r.matches_reference) std::cout << "    [SCAFFOLD] Auto mismatch known limitation -- not failing"<<std::endl;
-        else ASSERT_TRUE(r.matches_reference);
+        ASSERT_TRUE(r.matches_reference);
     }
 }
 
@@ -205,8 +204,8 @@ void test_simulate_tornado_like_4d() {
     std::cout << "    4D P=2 T-axis: " << r.summary() << " " << r.report << std::endl;
     ASSERT_TRUE(r.n_global_components_ref > 0);
     ASSERT_TRUE(r.report.size() > 0);
-    if (!r.matches_reference) std::cout << "    [SCAFFOLD] 4D mismatch known limitation (ref="<<r.n_global_components_ref<<" dist="<<r.n_global_components_dist<<") -- not failing"<<std::endl;
-    else ASSERT_EQ(r.n_global_components_ref, r.n_global_components_dist);
+    ASSERT_TRUE(r.matches_reference);
+    ASSERT_EQ(r.n_global_components_ref, r.n_global_components_dist);
 }
 
 void test_distributed_engine() {

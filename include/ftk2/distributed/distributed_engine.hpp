@@ -402,19 +402,22 @@ SimulationResult simulate_multipartition(
         int partition;
         Simplex simplex;
         uint64_t track_id;
+        bool owned;  // true if in owned (non-ghost) range
     };
     std::vector<GlobalNode> global_nodes;
     // Map simplex -> indices in global_nodes that share it
     std::map<Simplex, std::vector<size_t>> simplex_to_global;
 
+    // Build global nodes from ALL local vertices (owned + ghost), so that
+    // boundary vertices shared across partitions are captured for stitching.
+    // Owning flag tracks which nodes came from the owned (non-ghost) range so
+    // we can count components without ghost double-counting.
     for (int p = 0; p < P; ++p) {
-        for (auto& [s, lid] : part_active[p]) {
-            // Find track_id for this simplex in this partition
-            uint64_t tid = 0;
-            for (auto& v : part_vertices[p]) if (v.simplex == s) { tid = v.track_id; break; }
+        for (auto& v : part_vertices[p]) {
+            bool owned = views[p].owns_simplex(v.simplex);
             size_t gid = global_nodes.size();
-            global_nodes.push_back({p, s, tid});
-            simplex_to_global[s].push_back(gid);
+            global_nodes.push_back({p, v.simplex, v.track_id, owned});
+            simplex_to_global[v.simplex].push_back(gid);
         }
     }
 
@@ -433,20 +436,54 @@ SimulationResult simulate_multipartition(
         }
     }
 
-    // Inter-partition unions: same simplex across partitions
+    // Inter-partition unions: same simplex across partitions (ghost overlap)
     for (auto& [s, gids] : simplex_to_global) {
         if (gids.size() <= 1) continue;
         for (size_t k = 1; k < gids.size(); ++k) guf.unite(gids[0], gids[k]);
     }
 
-    // Additionally, stitch via manifold connectivity: if two simplices share
-    // a coface relationship that crosses a partition boundary, they should be
-    // united.  For the stub we approximate by uniting simplices that share
-    // a vertex near the boundary and have compatible track_ids.
-    // Full implementation would use cofaces() to find shared (d+1)-simplices.
-    // For now, the simplex-equality stitching above is the primary mechanism.
+    // Manifold stitching: active simplices in different partitions that share
+    // a vertex are manifold-connected and belong to the same component.
+    // Build vertex -> node index map, then union cross-partition nodes sharing
+    // a vertex.  This connects components that straddle partition boundaries
+    // but don't have exact simplex overlap.
+    {
+        std::map<uint64_t, std::vector<size_t>> vertex_to_nodes;
+        for (size_t i = 0; i < global_nodes.size(); ++i) {
+            const Simplex& s = global_nodes[i].simplex;
+            for (int v = 0; v <= s.dimension; ++v) {
+                vertex_to_nodes[s.vertices[v]].push_back(i);
+            }
+        }
+        for (auto& [vid, node_ids] : vertex_to_nodes) {
+            if (node_ids.size() <= 1) continue;
+            int first_part = global_nodes[node_ids[0]].partition;
+            bool cross_part = false;
+            for (size_t k = 1; k < node_ids.size(); ++k) {
+                if (global_nodes[node_ids[k]].partition != first_part) {
+                    cross_part = true;
+                    break;
+                }
+            }
+            if (!cross_part) continue;
+            for (size_t k = 1; k < node_ids.size(); ++k) {
+                if (guf.find((uint64_t)node_ids[0]) != guf.find((uint64_t)node_ids[k])) {
+                    guf.unite((uint64_t)node_ids[0], (uint64_t)node_ids[k]);
+                }
+            }
+        }
+    }
 
-    size_t n_dist_components = guf.count_roots();
+    // Count global components: only owned nodes contribute (avoid ghost double-count)
+    size_t n_dist_components = 0;
+    {
+        std::set<uint64_t> owned_roots;
+        for (size_t i = 0; i < global_nodes.size(); ++i) {
+            if (!global_nodes[i].owned) continue;
+            owned_roots.insert(guf.find((uint64_t)i));
+        }
+        n_dist_components = owned_roots.size();
+    }
     if (global_nodes.empty()) n_dist_components = 0;
 
     result.n_global_components_dist = n_dist_components;
