@@ -15,7 +15,8 @@ enum class OutputFormat {
     PVTP,
     JSON,
     Binary,
-    HDF5
+    HDF5,
+    NetCDF
 };
 
 class OutputWriter {
@@ -61,6 +62,11 @@ public:
                            const Mesh& mesh,
                            const std::string& filename,
                            const TrackingConfig& config);
+
+    static void write_netcdf(const FeatureComplex& complex,
+                             const Mesh& mesh,
+                             const std::string& filename,
+                             const TrackingConfig& config);
 
     // Sliced output: one file per timestep
     static void write_sliced(const FeatureComplex& complex,

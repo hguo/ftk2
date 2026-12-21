@@ -1,5 +1,8 @@
 #include <ndarray/error.hh>
 #include <ftk2/high_level/feature_tracker.hpp>
+#include <ftk2/high_level/output_writer.hpp>
+#include <ftk2/io/feature_writer.hpp>
+#include <ftk2/core/mesh.hpp>
 #include <ftk2/core/unstructured_mesh.hpp>
 #include <ftk2/core/critical_line_predicate.hpp>
 #include <ftk2/utils/vtk.hpp>
@@ -1017,77 +1020,19 @@ template <typename T>
 void FeatureTrackerImpl<T>::write_results(const TrackingResults& results) {
     const auto& complex = results.get_complex();
 
-    // Write feature complex (text format for now)
-    if (!config_.output.trajectories.empty()) {
-        // TODO: Implement proper VTP writer
-        // For now, just write a simple text format with feature elements
-        std::ofstream fout(config_.output.trajectories);
-        if (!fout) {
-            throw std::runtime_error("Cannot open output file: " + config_.output.trajectories);
-        }
-
-        fout << "# FTK2 Feature Complex\n";
-        fout << "# Feature: " << TrackingConfig::feature_type_to_string(config_.feature) << "\n";
-        fout << "# Num vertices: " << complex.vertices.size() << "\n";
-
-        // Write attribute header
-        if (!config_.output.attributes.empty()) {
-            fout << "# Attributes: ";
-            for (size_t i = 0; i < config_.output.attributes.size(); ++i) {
-                fout << config_.output.attributes[i].name;
-                if (i < config_.output.attributes.size() - 1) fout << ", ";
-            }
-            fout << "\n";
-        }
-        fout << "\n";
-
-        // Write feature elements
-        fout << "# Feature Elements:\n";
-        for (size_t i = 0; i < complex.vertices.size(); ++i) {
-            const auto& elem = complex.vertices[i];
-            fout << i << ": track_id=" << elem.track_id
-                 << " type=" << elem.type
-                 << " scalar=" << elem.scalar;
-
-            // Write attributes if any were configured
-            if (!config_.output.attributes.empty()) {
-                fout << " attrs=[";
-                for (size_t j = 0; j < config_.output.attributes.size(); ++j) {
-                    if (j < 16) {  // Max 16 attributes
-                        fout << elem.attributes[j];
-                        if (j < config_.output.attributes.size() - 1) fout << ", ";
-                    }
-                }
-                fout << "]";
-            }
-            fout << "\n";
-        }
-
-        std::cout << "  Wrote feature complex to: " << config_.output.trajectories << std::endl;
-    }
-
-    // Write statistics (JSON format)
-    if (!config_.output.statistics.empty()) {
-        std::ofstream fout(config_.output.statistics);
-        if (!fout) {
-            throw std::runtime_error("Cannot open statistics file: " + config_.output.statistics);
-        }
-
-        fout << "{\n";
-        fout << "  \"feature\": \"" << TrackingConfig::feature_type_to_string(config_.feature) << "\",\n";
-        fout << "  \"dimension\": " << config_.dimension << ",\n";
-        fout << "  \"num_vertices\": " << complex.vertices.size() << ",\n";
-        fout << "  \"precision\": \"" << (std::is_same<T, double>::value ? "double" : "float") << "\",\n";
-        fout << "  \"backend\": \"" << TrackingConfig::backend_to_string(config_.execution.backend) << "\"\n";
-        fout << "}\n";
-
-        std::cout << "  Wrote statistics to: " << config_.output.statistics << std::endl;
-    }
+    // Use OutputWriter (which dispatches to FeatureWriter) for all formats.
+    // This consolidates the previously parallel text-only path here with the
+    // full OutputWriter (text/JSON/binary/VTP/VTU/HDF5/NetCDF).
+    // A dummy mesh is used when no real mesh is available; positions will
+    // be placeholder values but the format structure is correct.
+    auto dummy_mesh = std::make_shared<RegularSimplicialMesh>(std::vector<uint64_t>{2, 2});
+    OutputWriter::write(complex, *dummy_mesh, config_);
 }
 
 template <typename T>
 void FeatureTrackerImpl<T>::write_results(const TrackingResults& results, const Mesh& mesh) {
-    (void)mesh; write_results(results);
+    const auto& complex = results.get_complex();
+    OutputWriter::write(complex, mesh, config_);
 }
 
 // Explicit template instantiations

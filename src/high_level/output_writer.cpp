@@ -1,4 +1,5 @@
 #include <ftk2/high_level/output_writer.hpp>
+#include <ftk2/io/feature_writer.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -41,6 +42,7 @@ OutputFormat OutputWriter::parse_format(const std::string& str) {
     if (lower == "json") return OutputFormat::JSON;
     if (lower == "binary" || lower == "bin" || lower == "dat") return OutputFormat::Binary;
     if (lower == "hdf5" || lower == "h5" || lower == "hdf") return OutputFormat::HDF5;
+    if (lower == "netcdf" || lower == "nc") return OutputFormat::NetCDF;
     throw std::invalid_argument("Unknown output format: " + str);
 }
 
@@ -54,6 +56,7 @@ std::string OutputWriter::format_to_string(OutputFormat fmt) {
         case OutputFormat::JSON:   return "json";
         case OutputFormat::Binary: return "binary";
         case OutputFormat::HDF5:   return "hdf5";
+        case OutputFormat::NetCDF: return "netcdf";
         default: return "unknown";
     }
 }
@@ -76,6 +79,7 @@ OutputFormat OutputWriter::resolve_format(const OutputConfig& output) {
     if (ext == "txt" || ext == "csv") return OutputFormat::Text;
     if (ext == "bin" || ext == "dat") return OutputFormat::Binary;
     if (ext == "h5" || ext == "hdf5") return OutputFormat::HDF5;
+    if (ext == "nc") return OutputFormat::NetCDF;
     // Default to text when extension is unknown
     return OutputFormat::Text;
 }
@@ -272,16 +276,20 @@ void OutputWriter::write_binary(const FeatureComplex& complex,
     std::cout << "  Wrote binary: " << filename << " (" << nverts << " vertices)" << std::endl;
 }
 
-void OutputWriter::write_hdf5(const FeatureComplex& /*complex*/,
-                              const Mesh& /*mesh*/,
+void OutputWriter::write_hdf5(const FeatureComplex& complex,
+                              const Mesh& mesh,
                               const std::string& filename,
-                              const TrackingConfig& /*config*/) {
-#ifdef FTK_HAVE_HDF5
-    throw std::runtime_error("HDF5 writer not yet implemented (stub). Requested: " + filename);
-#else
-    throw std::runtime_error("HDF5 output requested but FTK not built with HDF5 support. File: " + filename
-        + ". Install HDF5 and reconfigure with -DFTKK_HAVE_HDF5=ON or use format: vtp/json/text/binary.");
-#endif
+                              const TrackingConfig& config) {
+    FeatureWriter writer(complex, mesh, config);
+    writer.write(filename, FeatureWriteFormat::HDF5);
+}
+
+void OutputWriter::write_netcdf(const FeatureComplex& complex,
+                                const Mesh& mesh,
+                                const std::string& filename,
+                                const TrackingConfig& config) {
+    FeatureWriter writer(complex, mesh, config);
+    writer.write(filename, FeatureWriteFormat::NetCDF);
 }
 
 // ---------------------------------------------------------------------------
@@ -426,6 +434,7 @@ void OutputWriter::write(const FeatureComplex& complex,
         case OutputFormat::JSON: write_json(complex, mesh, fn, config); break;
         case OutputFormat::Binary: write_binary(complex, mesh, fn, config); break;
         case OutputFormat::HDF5: write_hdf5(complex, mesh, fn, config); break;
+        case OutputFormat::NetCDF: write_netcdf(complex, mesh, fn, config); break;
         case OutputFormat::Text:
         default: write_text(complex, mesh, fn, config); break;
     }

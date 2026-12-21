@@ -427,10 +427,11 @@ void test_write_hdf5() {
         msg = e.what();
     }
 #ifdef FTK_HAVE_HDF5
-    // If HDF5 writer is implemented, file should exist; otherwise exception is expected
-    // Current implementation throws stub message
-    ASSERT_TRUE(threw);
-    std::cout << "  HDF5 stub threw as expected: " << msg << std::endl;
+    // If HDF5 writer is implemented, file should exist; no exception expected
+    // Current implementation writes HDF5 successfully
+    ASSERT_TRUE(!threw);
+    ASSERT_TRUE(file_exists(cfg.output.filename));
+    std::cout << "  HDF5 write succeeded (no exception)" << std::endl;
 #else
     ASSERT_TRUE(threw);
     ASSERT_TRUE(msg.find("HDF5") != std::string::npos);
@@ -442,11 +443,19 @@ void test_write_hdf5() {
         cfg2.output.filename = "/tmp/ftk2_test_dispatch_h5.h5";
         cfg2.output.format = "hdf5";
         bool threw2 = false;
+#ifdef FTK_HAVE_HDF5
+        try {
+            OutputWriter::write(complex, *mesh, cfg2);
+        } catch (...) { threw2 = true; }
+        ASSERT_TRUE(!threw2);
+        std::cout << "  HDF5 dispatch succeeded (no exception)" << std::endl;
+#else
         try {
             OutputWriter::write(complex, *mesh, cfg2);
         } catch (...) { threw2 = true; }
         ASSERT_TRUE(threw2);
-        std::cout << "  HDF5 dispatch exception OK" << std::endl;
+        std::cout << "  HDF5 dispatch exception OK (no HDF5 support)" << std::endl;
+#endif
         if (file_exists(cfg2.output.filename)) std::remove(cfg2.output.filename.c_str());
     }
     if (file_exists(cfg.output.filename)) std::remove(cfg.output.filename.c_str());
