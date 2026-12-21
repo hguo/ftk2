@@ -572,13 +572,24 @@ TrackingResults FeatureTrackerImpl<T>::execute_streaming_with_predicate(
 
         auto t_end = std::chrono::high_resolution_clock::now();
         long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_end - t_start).count();
-        std::cout<<"  Slab ["<<t0<<","<<t1<<"] done in "<<ms<<"ms\n";
-        if(progress_cb) progress_cb(slab,t0,t1,0,ms);
-        if(checkpoint_cb){ auto snap=engine->get_complex(); checkpoint_cb(snap); }
+        // Compute vertex count for callbacks (stitching up to current slab)
+        bool need_snap = (progress_cb || checkpoint_cb);
+        size_t n_vert_now = 0;
+        FeatureComplex snap;
+        if (need_snap) {
+            snap = engine->get_complex();
+            n_vert_now = snap.vertices.size();
+        }
+        std::cout<<"  Slab ["<<t0<<","<<t1<<"] done in "<<ms<<"ms"
+                 << (need_snap ? " ("+std::to_string(n_vert_now)+" vertices so far)" : "") << "\n";
+        if(progress_cb) progress_cb(slab,t0,t1,n_vert_now,ms);
+        if(checkpoint_cb) checkpoint_cb(snap);
     }
 
-    std::cout<<"[Streaming] Stitching "<<n_slabs<<" slabs...\n";
+    std::cout<<"[Streaming] Stitching "<<n_slabs<<" slabs (final flush)...\n";
     auto complex = engine->get_complex();
+    // Final slab flush: ensure checkpoint captures fully stitched result
+    if(checkpoint_cb) checkpoint_cb(complex);
     std::cout<<"[Streaming] Found "<<complex.vertices.size()<<" feature vertices\n";
 
     if((config_.feature==FeatureType::ApproxParallelVectors || config_.feature==FeatureType::SujadiHaimes || config_.feature==FeatureType::LevyDeganiSeginer) && config_.options.w2_threshold>0){
