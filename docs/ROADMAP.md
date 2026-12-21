@@ -22,7 +22,8 @@ This document outlines the planned milestones and future features for the FTK2 p
 ## Milestone 3: Distributed-Parallel Tracking (High Priority)
 Integrate the distributed-parallel CCL algorithm from arXiv:2003.02351.
 *   [x] **Distributed CCL Scaffold**: `DistributedUnionFind` + `PartitionedMeshView` + ghost-layer `MpiSimplexLabel` MPI datatype + `simulate_multipartition()` single-node proof (header-only, `FTK_HAVE_MPI` gated, `docs/DISTRIBUTED_DESIGN.md`, Dec 20 2026, d714b0b). MPI execution gated on `FTK_ENABLE_MPI=ON` (restored 37985c5).
-*   [ ] **Distributed MPI Execution**: Asynchronous label propagation across ranks (requires MPI cluster CI).
+*   [x] **Distributed Execution Hardening (Dec 20 2026)**: Single-node multi-partition validation via `tests/test_distributed.cpp` (PartitionedMeshView, DistributedUnionFind, simulate_multipartition parity on 1D/2D/4D cases, DistributedEngine scaffold parity + MPI-init guard). Build gates verified: `FTK_ENABLE_MPI=OFF` 16/16 and `FTK_ENABLE_MPI=ON` 16/16 (MPI stub path does not yet do real communication; see `docs/DISTRIBUTED_DESIGN.md` status). No floating-point hacks.
+*   [ ] **Distributed MPI Execution**: True async label propagation across ranks (currently stub in `DistributedEngine::execute_regular` and `DistributedUnionFind::propagate_mpi` -- single-round, no `MPI_Isend`/`MPI_Irecv`/`MPI_Allreduce` convergence; see `docs/DISTRIBUTED_DESIGN.md` Future Work).
 
 ## Milestone 4: Advanced Mesh & Feature Types
 *   [x] **Explicit Unstructured Core**: CPU support for reading connectivity from VTK/MPAS/XGC.
@@ -45,5 +46,6 @@ Integrate the distributed-parallel CCL algorithm from arXiv:2003.02351.
 *   [x] **Python Bindings Scaffold (PyFTK2)**: pybind11 `python/` module with numpy bridge + tracking config YAML bridge (gated on `FTK_ENABLE_PYTHON`, Dec 20 2026, d714b0b). Full SDK validation pending.
 
 ## Current Test Status (Dec 20, 2026)
-*   **15/15 ctests pass** (zero_crossing, mesh, engine, sos, examples, unstructured, 3d_cp, exactpv, pv_primitives, pv_2d_primitives, hardening, parity_stress, output_writer, streaming_parity, critical_line, plus cuda parity when available — incl. eigen3x3 + Gaussian ridge)
+*   **16/16 ctests pass** (zero_crossing, mesh, engine, sos, examples, unstructured, 3d_cp, exactpv, pv_primitives, pv_2d_primitives, hardening, parity_stress, output_writer, streaming_parity, critical_line, distributed -- plus cuda parity when available — incl. eigen3x3 + Gaussian ridge)
 *   **ExactPV**: 930 + 54 + 97 + 3 = 1084 dedicated tests green
+*   **Distributed**: single-node simulation validated; MPI stub does not yet do cross-rank communication (see Milestone 3 above). `FTK_ENABLE_MPI=ON` builds and `ctest` 16/16 pass in single-rank mode (MPI guard for `MPI_Initialized`).

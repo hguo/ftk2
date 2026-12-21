@@ -98,8 +98,7 @@ Complexity: O(N_spatial × 2) vs O(N_spatial × N_timesteps).
 ## Execution
 
 ```bash
-/Users/guo.2154/local/cmake-4.2.3/bin/cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_C_COMPILER=/usr/bin/cc -DCMAKE_CXX_COMPILER=/usr/bin/c++ -DOpenMP_ROOT=/Users/guo.2154/local/llvm-17.0.1
-/Users/guo.2154/local/cmake-4.2.3/bin/cmake --build build -j8
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j8
 ctest --test-dir build -E "test_examples|test_mesh|test_unstructured" # 12/12 green
 ```

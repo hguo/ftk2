@@ -510,9 +510,15 @@ public:
 #endif
     {
 #ifdef FTK_HAVE_MPI
-        MPI_Comm_rank(comm_, &rank_);
-        MPI_Comm_size(comm_, &n_ranks_);
-        if (spec_.n_partitions == 1) spec_.n_partitions = n_ranks_;
+        int mpi_inited = 0;
+        MPI_Initialized(&mpi_inited);
+        if (!mpi_inited) {
+            rank_ = 0; n_ranks_ = 1;
+        } else {
+            MPI_Comm_rank(comm_, &rank_);
+            MPI_Comm_size(comm_, &n_ranks_);
+            if (spec_.n_partitions == 1) spec_.n_partitions = n_ranks_;
+        }
 #else
         rank_ = 0; n_ranks_ = 1;
 #endif

@@ -10,32 +10,24 @@ if(APPLE)
   add_compile_definitions(_LIBCPP_DISABLE_AVAILABILITY=1)
 endif()
 
-# Developer convenience: augment prefix path with known local installs
-# NOTE: ndarray-ftk2-dev (built from ftk2-integration branch with VTK zero-copy
-# + stream hardening) takes precedence over the released 0.0.3 when present.
-foreach(_p
-    "/Users/guo.2154/local/ndarray-ftk2-dev"
-    "/Users/guo.2154/local/llvm-17.0.1"
-    "/Users/guo.2154/local/mpich-5.0.0"
-    "/Users/guo.2154/local/yaml-cpp-0.8.0"
-    "/Users/guo.2154/local/hdf5-1.14.6-mpich-5.0.0"
-    "/Users/guo.2154/local/hdf5-1.14.6"
-    "/Users/guo.2154/local/netcdf-c-4.9.3-pnetcdf-1.14.1-hdf5-1.14.6-mpich-5.0.0"
-    "/Users/guo.2154/local/vtk-9.4.2"
-    "/Users/guo.2154/local/ndarray-0.0.3-netcdf-c-4.9.3-pnetcdf-1.14.1-hdf5-1.14.6-mpich-5.0.0"
-    "/Users/guo.2154/local/pnetcdf-1.14.1"
-)
-  if(EXISTS "${_p}" AND NOT "${_p}" IN_LIST CMAKE_PREFIX_PATH)
-    list(APPEND CMAKE_PREFIX_PATH "${_p}")
-  endif()
-endforeach()
+# Developer convenience: augment prefix path from FTK2_PREFIX_PATH env var
+# (separate entries by ':' or ';'). Example:
+#   export FTK2_PREFIX_PATH="/opt/local;/usr/local;/opt/homebrew"
+if(DEFINED ENV{FTK2_PREFIX_PATH})
+  string(REGEX REPLACE ";" ":" _sep ":" "${ENV{FTK2_PREFIX_PATH}}")
+  string(REPLACE ":" ";" _prefix_list "${_sep}")
+  foreach(_p ${_prefix_list})
+    if(EXISTS "${_p}" AND NOT "${_p}" IN_LIST CMAKE_PREFIX_PATH)
+      list(APPEND CMAKE_PREFIX_PATH "${_p}")
+    endif()
+  endforeach()
+endif()
+
 # Ensure MPICH is found for ndarray's MPI dep: augment PATH and set hints
-if(EXISTS "/Users/guo.2154/local/mpich-5.0.0/bin/mpiexec")
-  if(NOT "$ENV{PATH}" MATCHES "mpich-5.0.0")
-    set(ENV{PATH} "/Users/guo.2154/local/mpich-5.0.0/bin:$ENV{PATH}")
-  endif()
-  set(MPI_HOME "/Users/guo.2154/local/mpich-5.0.0" CACHE PATH "MPI home")
-  set(MPI_ROOT "/Users/guo.2154/local/mpich-5.0.0" CACHE PATH "MPI root")
+if(DEFINED ENV{MPI_ROOT} AND NOT "$ENV{PATH}" MATCHES "mpich")
+  set(ENV{PATH} "$ENV{MPI_ROOT}/bin:$ENV{PATH}")
+  set(MPI_HOME "$ENV{MPI_ROOT}" CACHE PATH "MPI home")
+  set(MPI_ROOT "$ENV{MPI_ROOT}" CACHE PATH "MPI root")
 endif()
 
 include(CheckLanguage)
@@ -49,21 +41,14 @@ if(CMAKE_CUDA_COMPILER)
 endif()
 
 # Find ndarray (use -Dndarray_DIR=... or -DCMAKE_PREFIX_PATH=... to specify the path)
+# Consumers needing PNetCDF headers: set PNETCDF_INCLUDE_DIRS / PKG_CONFIG_EXECUTABLE
+# before configuring, e.g. via -DPNETCDF_INCLUDE_DIRS=/path/to/pnetcdf/include.
 find_package(ndarray REQUIRED)
 # OpenMP on AppleClang needs llvm libomp
 if(APPLE)
   find_package(OpenMP QUIET)
   if(NOT OpenMP_FOUND)
-    if(EXISTS "/Users/guo.2154/local/llvm-17.0.1/lib/libomp.dylib")
-      set(OpenMP_C_FLAGS "-Xclang -fopenmp -I/Users/guo.2154/local/llvm-17.0.1/include" CACHE STRING "OpenMP C flags")
-      set(OpenMP_CXX_FLAGS "-Xclang -fopenmp -I/Users/guo.2154/local/llvm-17.0.1/include" CACHE STRING "OpenMP CXX flags")
-      set(OpenMP_C_LIB_NAMES "omp" CACHE STRING "OpenMP C lib names")
-      set(OpenMP_CXX_LIB_NAMES "omp" CACHE STRING "OpenMP CXX lib names")
-      set(OpenMP_omp_LIBRARY "/Users/guo.2154/local/llvm-17.0.1/lib/libomp.dylib" CACHE FILEPATH "OpenMP omp library")
-      find_package(OpenMP REQUIRED)
-    else()
-      find_package(OpenMP REQUIRED)
-    endif()
+    find_package(OpenMP REQUIRED)
   endif()
 else()
   find_package(OpenMP REQUIRED)

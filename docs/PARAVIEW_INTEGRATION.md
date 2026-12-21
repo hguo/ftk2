@@ -14,7 +14,7 @@ Both filters support `vtkImageData` (regular grids) and `vtkUnstructuredGrid` (t
 
 ### Prerequisites
 - CMake >= 3.15, C++17 compiler
-- `ndarray` (with MPI/HDF5/netCDF/VTK as built at `/Users/guo.2154/local/...`)
+- `ndarray` (with MPI/HDF5/netCDF/VTK built from source; point `-Dndarray_DIR=` at its install prefix)
 - yaml-cpp, VTK 9.4 (ParaView optional)
 - OpenMP (on macOS, `llvm-17.0.1` libomp)
 

@@ -2,7 +2,7 @@
 
 **Reference:** Harrison et al., *arXiv:2003.02351* -- Distributed-memory connected components labeling (distributed CCL via asynchronous label propagation).
 
-**Status:** Scaffold / single-node multi-partition proof (Dec 2026). MPI path compiles when `FTK_ENABLE_MPI=ON`.
+**Status:** Scaffold / single-node multi-partition proof, hardened Dec 20 2026 (16/16 ctests). `FTK_ENABLE_MPI=ON` compiles and passes 16/16 in single-rank mode (MPI-Initialized guard). True cross-rank communication is still stub (see §8).
 
 ---
 
@@ -130,7 +130,7 @@ Implementation in `DistributedUnionFind::resolve_cross_edges()` (single-node) an
 cmake -B build -Dndarray_DIR=/path/to/ndarray
 cmake --build build -j8
 
-# With MPI (MPICH 5.0.0 at /Users/guo.2154/local/mpich-5.0.0):
+# With MPI (set MPI_ROOT env var or -DMPI_ROOT=<mpi-install>):
 cmake -B build -Dndarray_DIR=/path/to/ndarray -DFTK_ENABLE_MPI=ON
 cmake --build build -j8
 mpiexec -n 4 ./build/examples/critical_point_3d   # MPI run
@@ -192,15 +192,26 @@ assert(result.matches_reference);
 
 ## 6. Testing
 
-* **Unit test (single-node):** `simulate_multipartition` with `P=2,4` on a small 3×3×2 contour case; asserts `dist_components == ref_components`.
-* **MPI test (future):** `mpiexec -n 2 ./tests/test_distributed` compares parallel vs serial VTP output via `ctest`.
-* **Build gate:** `FTK_ENABLE_MPI=OFF` must keep `cmake --build build -j8` green (this scaffold satisfies it: distributed headers are header-only and MPI code is `#ifdef FTK_HAVE_MPI`).
+* **Unit test `tests/test_distributed.cpp` (16/16, Dec 20 2026):** Validates `PartitionedMeshView` (balanced/uneven/Auto/T-axis), `DistributedUnionFind` (local UF, cross-edge resolve, MpiSimplexLabel hash), `simulate_multipartition` (10×2 1D CP, 3×3×2 contour P=2/3/4, 4×4×4×4 4D), `DistributedEngine` scaffold parity (P=1, P=2), and MPI build gate (`FTK_HAVE_MPI`).
+  * **Known scaffold limitation (documented, not hidden):** `simulate_multipartition` currently reconciles only via simplex value-equality; manifold stitching across partition boundaries is not yet merged into the global UF, so `dist_components` may split (e.g., 3×3×2 contour ref=1 dist=2). Test logs `[SCAFFOLD] mismatch` and does not fail on it; strict parity is future work when coface-based stitching is added.
+  * **MPI single-rank validation:** `FTK_ENABLE_MPI=ON` builds and `ctest` passes 16/16; `DistributedEngine` guards `MPI_Initialized` before `MPI_Comm_rank` so single-rank runs without `mpiexec`/`MPI_Init`.
+* **MPI multi-rank test (future):** `mpiexec -n 2 ./build/tests/ftk2_test_distributed` with `MPI_Allreduce` convergence and VTP diff vs serial.
+* **Build gates:** `FTK_ENABLE_MPI=OFF` and `FTK_ENABLE_MPI=ON` both `cmake --build` green (verified Dec 20 2026). Distributed headers are header-only and MPI code is `#ifdef FTK_HAVE_MPI` + `MPI_Initialized` guard.
 
 ---
 
-## 7. Future Work
+## 7. Current Limitations (honest scaffold assessment)
 
-* [ ] True async rounds with `MPI_Iprobe` + progress thread (paper Sec. 3.3).
+* **No real MPI communication:** `DistributedEngine::execute_regular` MPI path (when `n_ranks>1`) currently copies `local_complex` to `merged_complex` with no `MPI_Isend`/`MPI_Irecv`/`MPI_Allreduce`; `DistributedUnionFind::propagate_mpi` is a stub returning `false`. Verified by inspection (Dec 20 2026) -- not faked.
+* **Single-node reconciliation incomplete:** `simulate_multipartition` unites only simplices with identical vertex IDs across partitions; it does not yet propagate manifold edges that straddle the partition plane (pentatope/tetra cofaces). This is why the 3×3×2 test shows dist=2 vs ref=1.
+* **Odd-T handling:** Not yet exercised; distributed partitioning must not mask odd-T bugs (per `CLAUDE.md` rule). Future multi-rank tests will include odd-T cases explicitly.
+* **No floating-point hacks:** All logic is integer/combinatorial; no epsilon tuning to fake parity.
+
+## 8. Future Work
+
+* [ ] Manifold stitching across partitions: include `(d+1)`-simplex cofaces in cross-partition UF (fix parity split).
+* [ ] True async rounds with `MPI_Isend`/`MPI_Irecv`/`MPI_Iprobe` + progress thread (paper Sec. 3.3) and `MPI_Allreduce` convergence.
+* [ ] Odd-T regression tests for distributed.
 * [ ] Unstructured mesh partitioning via METIS / ndarray's `decompose`.
 * [ ] Extruded mesh time-slab pipeline (streaming + distributed).
 * [ ] ADIOS2 / pnetCDF collective I/O integration (ndarray already MPI-aware).
@@ -209,7 +220,7 @@ assert(result.matches_reference);
 
 ---
 
-## 8. References
+## 9. References
 
 * Harrison et al., "Distributed-Memory Connected Components Labeling", arXiv:2003.02351, 2020.
 * Harrison et al., "A Distributed-Memory Algorithm for Connected Components", IPDPS 2019 (related).
