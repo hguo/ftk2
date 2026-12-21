@@ -27,6 +27,7 @@ FeatureType TrackingConfig::parse_feature_type(const std::string& str) {
     if (lower == "levy_degani_seginer" || lower == "levy-degani-seginer" || lower == "lds") return FeatureType::LevyDeganiSeginer;
     if (lower == "exact_parallel_vectors" || lower == "exact_pv" || lower == "epv" || lower == "parallel_vectors") return FeatureType::ExactParallelVectors;
     if (lower == "critical_lines" || lower == "critical_line" || lower == "ridge" || lower == "valley" || lower == "ridge_valley") return FeatureType::CriticalLines;
+    if (lower == "particles" || lower == "particle" || lower == "lagrangian" || lower == "flow") return FeatureType::Particles;
     throw std::invalid_argument("Unknown feature type: " + str);
 }
 
@@ -41,6 +42,7 @@ std::string TrackingConfig::feature_type_to_string(FeatureType type) {
         case FeatureType::LevyDeganiSeginer: return "levy_degani_seginer";
         case FeatureType::ExactParallelVectors: return "exact_parallel_vectors";
         case FeatureType::CriticalLines: return "critical_lines";
+        case FeatureType::Particles: return "particles";
         default: return "unknown";
     }
 }

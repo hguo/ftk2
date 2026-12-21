@@ -81,6 +81,9 @@ endif()
 # IO library (Layer 1.5) - feature complex output writers
 add_subdirectory(src/io)
 
+# Particle tracer library (M4: Stable FFF / particles)
+add_subdirectory(src/particle)
+
 # High-level API (Layer 2)
 add_subdirectory(src/high_level)
 

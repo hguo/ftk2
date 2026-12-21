@@ -68,3 +68,7 @@ add_test(NAME test_critical_line COMMAND ftk2_test_critical_line WORKING_DIRECTO
 add_executable(ftk2_test_distributed test_distributed.cpp)
 target_link_libraries(ftk2_test_distributed PRIVATE ftk2)
 add_test(NAME test_distributed COMMAND ftk2_test_distributed)
+
+add_executable(ftk2_test_particle_tracer test_particle_tracer.cpp)
+target_link_libraries(ftk2_test_particle_tracer PRIVATE ftk2_particle ftk2_high_level ftk2)
+add_test(NAME test_particle_tracer COMMAND ftk2_test_particle_tracer WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

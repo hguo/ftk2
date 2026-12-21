@@ -24,8 +24,8 @@ enum class FeatureType {
     LevyDeganiSeginer,      // velocity × (∇×velocity - velocity·∇velocity)
     ExactParallelVectors,   // ExactPV: v × w = 0 via integer-arithmetic solver
     CriticalLines,          // Ridge/valley lines (g × H g = 0, codim 2)
+    Particles,              // Lagrangian particle trajectories (M4)
     // Future features (see FEATURE_GAP_ANALYSIS.md):
-    // Particles
 };
 
 /**
