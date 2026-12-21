@@ -41,17 +41,21 @@ This document tracks the implementation progress of FTK2's high-level API (Layer
   - Even static data gets singleton time dimension
   - Core only handles time-varying fields
 
-### ✅ Streaming Execution Foundation
+### ✅ Streaming Execution (Dec 20, 2026 — d714b0b + d7d8b37)
 - **StreamingDataLoader class**: Memory-efficient processing
   - Yields consecutive timestep pairs (t, t+1)
-  - Only holds 2 timesteps in memory at once
-  - Foundation for incremental manifold stitching
-  - Memory: O(N_spatial × 2) instead of O(N_spatial × N_timesteps)
+  - Only holds 2 timesteps in memory at once (O(N×2) vs O(N×T): 32³×10 1.5 MB vs 7.5 MB, 80% saving)
+  - Validated via benchmark_zero_copy_timeseries (ndarray dafd676)
 
-- **Architecture design**: Documented in STREAMING_EXECUTION.md
+- **execute_streaming(progress_cb, checkpoint_cb)**: Sliding-window slab engine
+  - Per-slab RegularSimplicialMesh(local=[nx,ny,nz,2], offset=[0,0,0,t0], global=[nx,ny,nz,nt]) with global vertex IDs
+  - Single SimplicialEngine reused via feed() for incremental union-find stitching
+  - Callbacks now report n_vertices + checkpoint final flush (d7d8b37)
+
+- **Architecture**: Documented in STREAMING_EXECUTION.md + docs/DISTRIBUTED_DESIGN.md
   - Phase 1: Streaming iterator (DONE)
-  - Phase 2: Sliced engine execution (IN PROGRESS)
-  - Phase 3: Incremental manifold stitching (TODO)
+  - Phase 2: Sliced engine execution (DONE — d714b0b)
+  - Phase 3: Incremental manifold stitching (DONE — foundation; full parity harness in progress via agent)
 
 ### ✅ ExactPV High-Level Integration (Dec 20, 2026)
 - **FeatureType::ExactParallelVectors**: `exact_parallel_vectors` / `exact_pv` / `epv` / `parallel_vectors`
@@ -145,10 +149,11 @@ tracking:
 
 ## Next Steps (Priority Order — updated Dec 20, 2026)
 
-### Priority 1: Streaming Execution — Incremental Stitching (Phase 2-3)
-1. `execute_streaming()` slab-wise engine (2 timesteps in memory)
-2. Incremental union-find merge across slab boundaries
-3. Checkpointing + progress callbacks (partial in `feature_tracker.hpp`: `execute_streaming(progress_cb, checkpoint_cb)`)
+### Priority 1: Streaming Execution — Parity Harness (Phase 2-3 hardening)
+1. ✅ `execute_streaming()` slab-wise engine (2 timesteps in memory) — d714b0b
+2. ✅ Incremental union-find merge across slab boundaries (global IDs + shared engine)
+3. ✅ Checkpointing + progress callbacks (`feature_tracker.hpp`: `execute_streaming(progress_cb, checkpoint_cb)` + final flush d7d8b37)
+4. ⏳ Parity harness: bulk vs streaming on 16³×4 tornado + 16²×5 woven (agent in progress)
 
 ### Priority 2: GPU High-Level Dispatch
 - Route `backend: cuda` through `execute_cuda_streaming()` with 2-timestep buffers
@@ -182,6 +187,11 @@ tracking:
 6. `62d77f4` - Docs: mark ExactPV DONE across all roadmaps
 7. `39d1198` - Parallel batch: gradient + critical lines + output writers + streaming scaffold (12/12 ctests)
 8. `af5bea3` - Timestep inference fix for scalar fields
+9. `3392e90` - FixedPoint scaffold (FixedPoint<T,Scale>, predicate proof, FIXED_POINT_DESIGN.md)
+10. `5426462` - Lean4 ExactPV verification scaffold (Det3/PRS/CRT + VERIFICATION.md)
+11. `d714b0b` - Streaming incremental + distributed CCL + ParaView/VTK filters + Python bindings scaffold
+12. `dafd676` (ndarray) - Zero-copy inventory + 16³×10/32³×10 microbenchmark (50% traffic cut)
+13. `d7d8b37` - Streaming final flush + progress vertex counts
 
 ## Performance Notes
 - **32³ × 10 timesteps** (tornado): ~60s on CPU (338k vertices)
