@@ -16,13 +16,13 @@ This document outlines the planned milestones and future features for the FTK2 p
 *   [x] **Parallel Extraction**: Discovery of feature nodes on GPU.
 *   [x] **GPU Manifold Construction**: Port Marching Simplices logic.
 *   [x] **Streamed GPU Execution**: 2-timestep persistent buffers via `execute_cuda_streaming()` (500× memory reduction)
-*   [ ] **Streamed CPU Incremental Stitching**: Sliding-window stitching across slabs (foundation done)
+*   [x] **Streamed CPU Incremental Stitching**: Sliding-window slab engine with `RegularSimplicialMesh` offset + global IDs, `SimplicialEngine::feed()` reuse, progress/checkpoint callbacks — bulk vs streaming parity 15/15 (tornado 16³×4 0/0 + woven 16²×5 1915/32 exact, 18/18 assertions, O(N×2) memory, `tests/test_streaming_parity.cpp`, Dec 20 2026, c506ef8).
 *   [ ] **Unstructured GPU Acceleration**: "Explicit+Implicit" extrusion kernels for unstructured meshes on NVIDIA GPUs.
 
 ## Milestone 3: Distributed-Parallel Tracking (High Priority)
 Integrate the distributed-parallel CCL algorithm from arXiv:2003.02351.
-*   [ ] Implement the asynchronous label propagation and merging logic.
-*   [ ] Integrate with MPI for cross-node tracking.
+*   [x] **Distributed CCL Scaffold**: `DistributedUnionFind` + `PartitionedMeshView` + ghost-layer `MpiSimplexLabel` MPI datatype + `simulate_multipartition()` single-node proof (header-only, `FTK_HAVE_MPI` gated, `docs/DISTRIBUTED_DESIGN.md`, Dec 20 2026, d714b0b). MPI execution gated on `FTK_ENABLE_MPI=ON` (restored 37985c5).
+*   [ ] **Distributed MPI Execution**: Asynchronous label propagation across ranks (requires MPI cluster CI).
 
 ## Milestone 4: Advanced Mesh & Feature Types
 *   [x] **Explicit Unstructured Core**: CPU support for reading connectivity from VTK/MPAS/XGC.
@@ -41,8 +41,8 @@ Integrate the distributed-parallel CCL algorithm from arXiv:2003.02351.
 *   [ ] **Deforming Spacetime Mesh**: Non-linear extrusion (arXiv:2309.02677).
 
 ## Milestone 5: ParaView & Ecosystem
-*   [ ] **ParaView Plugins (High Priority)**: Integration with ParaView/VTK for interactive analysis.
-*   [ ] **Python Bindings (PyFTK2)**: High-level Python interface for data science workflows.
+*   [x] **ParaView/VTK Filters (Scaffold)**: `vtkFTK2CriticalPointFilter` + `vtkFTK2LevelSetFilter` for `vtkImageData`/`vtkUnstructuredGrid` → `vtkPolyData` (TrackID/Type/Scalar/Time), standalone VTK build + ParaView plugin fallback (`paraview/`), smoke test `test_ftk2_vtk_filters`, integration guide + pipeline diagram `docs/images/paraview_pipeline.png` (`docs/PARAVIEW_INTEGRATION.md`, Dec 20 2026, 9e94986). ParaView SDK validation requires ParaView install.
+*   [x] **Python Bindings Scaffold (PyFTK2)**: pybind11 `python/` module with numpy bridge + tracking config YAML bridge (gated on `FTK_ENABLE_PYTHON`, Dec 20 2026, d714b0b). Full SDK validation pending.
 
 ## Current Test Status (Dec 20, 2026)
 *   **15/15 ctests pass** (zero_crossing, mesh, engine, sos, examples, unstructured, 3d_cp, exactpv, pv_primitives, pv_2d_primitives, hardening, parity_stress, output_writer, streaming_parity, critical_line, plus cuda parity when available — incl. eigen3x3 + Gaussian ridge)
