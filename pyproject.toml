@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=61", "pybind11>=2.11", "numpy>=1.20"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyftk2"
+version = "0.1.0"
+description = "Python bindings for FTK2 feature tracking"
+readme = "README.md"
+requires-python = ">=3.8"
+license = {text = "MIT"}
+authors = [{name = "Hanqi Guo", email = "hguo@anl.gov"}]
+keywords = ["feature-tracking", "topology", "scientific-visualization"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: C++",
+    "Topic :: Scientific/Engineering :: Visualization",
+]
+dependencies = ["numpy>=1.20"]
+
+[project.optional-dependencies]
+dev = ["pytest", "jupyter", "matplotlib"]
+all = ["scipy>=1.7", "xarray", "h5py", "netCDF4"]
+
+[project.urls]
+Homepage = "https://github.com/hguo/ftk2"
+Repository = "https://github.com/hguo/ftk2"
+
+[tool.setuptools.packages.find]
+where = ["python"]
+
+[tool.setuptools.package-dir]
+"" = "python"
+
+# Note: the compiled extension _ftk2 is built via CMake.
+# For a full pip build, use scikit-build-core or manual cmake step:
+#   mkdir build && cmake -Dpybind11_DIR=$(python -c "import pybind11; print(pybind11.get_cmake_dir())") -Dndarray_DIR=$NDARRAY_DIR .. && make -j
+# Alternatively, install pybind11 via pip and run cmake as above.

@@ -1,4 +1,5 @@
 #include <ftk2/high_level/tracking_config.hpp>
+#include <ndarray/error.hh>
 #include <ndarray/ndarray.hh>
 
 #if NDARRAY_HAVE_YAML

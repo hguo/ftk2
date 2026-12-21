@@ -4,6 +4,11 @@ project(FTK2 VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Workaround for newer Apple SDK libc++ availability issues
+if(APPLE)
+  add_compile_definitions(_LIBCPP_DISABLE_AVAILABILITY=1)
+endif()
+
 include(CheckLanguage)
 check_language(CUDA)
 if(CMAKE_CUDA_COMPILER)

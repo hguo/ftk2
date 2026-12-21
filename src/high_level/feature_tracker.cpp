@@ -1,3 +1,4 @@
+#include <ndarray/error.hh>
 #include <ftk2/high_level/feature_tracker.hpp>
 #include <ftk2/core/unstructured_mesh.hpp>
 #include <ftk2/core/critical_line_predicate.hpp>
@@ -6,6 +7,8 @@
 #include <ftk2/numeric/gradient.hpp>
 #include <iostream>
 #include <fstream>
+#include <chrono>
+#include <unistd.h>
 
 namespace ftk2 {
 
@@ -328,16 +331,268 @@ int FeatureTrackerImpl<T>::infer_dimension(const std::map<std::string, ftk::ndar
 // FeatureTrackerImpl: Streaming Execution
 // ============================================================================
 
+namespace {
+
+template <typename T>
+static ftk::stream<ftk::native_storage> open_ndarray_stream(const DataConfig& cfg) {
+    ftk::stream<ftk::native_storage> s;
+#if NDARRAY_HAVE_YAML
+    if (cfg.inline_stream) {
+        YAML::Emitter em;
+        em << YAML::BeginMap;
+        em << YAML::Key << "stream" << YAML::Value << cfg.inline_stream;
+        em << YAML::EndMap;
+        std::string tmp = "/tmp/ftk2_stream_" + std::to_string(getpid()) + ".yaml";
+        { std::ofstream f(tmp); f << em.c_str(); }
+        s.parse_yaml(tmp);
+        std::remove(tmp.c_str());
+    } else if (!cfg.stream_yaml.empty()) {
+        s.parse_yaml(cfg.stream_yaml);
+    } else {
+        throw std::runtime_error("Stream source requires inline_stream or stream_yaml");
+    }
+#else
+    (void)cfg;
+    throw std::runtime_error("NDARRAY_HAVE_YAML required for streaming");
+#endif
+    return s;
+}
+
+template <typename T>
+static ftk::ndarray<T> make_slab_array(const ftk::ndarray<T>& a0, const ftk::ndarray<T>& a1) {
+    std::vector<size_t> sh = a0.shapef();
+    sh.push_back(2);
+    ftk::ndarray<T> slab(sh);
+    size_t n = a0.nelem();
+    const T* d0 = static_cast<const T*>(a0.pdata());
+    const T* d1 = static_cast<const T*>(a1.pdata());
+    T* dst = static_cast<T*>(slab.pdata());
+    std::copy(d0, d0 + n, dst);
+    std::copy(d1, d1 + n, dst + n);
+    return slab;
+}
+
+template <typename T>
+static std::map<std::string, ftk::ndarray<T>> make_slab_data(
+    const std::map<std::string, ftk::ndarray<T>>& d0,
+    const std::map<std::string, ftk::ndarray<T>>& d1) {
+    std::map<std::string, ftk::ndarray<T>> out;
+    for (auto &kv : d0) {
+        auto it = d1.find(kv.first);
+        if (it == d1.end()) continue;
+        out[kv.first] = make_slab_array<T>(kv.second, it->second);
+    }
+    return out;
+}
+
+template <typename T, typename PredicateType>
+static void init_streaming_predicate(PredicateType& pred,
+                                     const TrackingConfig& cfg,
+                                     const std::map<std::string, ftk::ndarray<T>>& data) {
+    if constexpr (std::is_same_v<PredicateType, FiberPredicate<T>>) {
+        pred.var_names[0] = "w0"; pred.var_names[1] = "w1";
+        pred.thresholds[0] = 0; pred.thresholds[1] = 0;
+        if (data.find("w2") != data.end()) {
+            AttributeSpec a; a.name="w2"; a.source="w2"; a.type="scalar"; a.slot=0;
+            pred.attributes.push_back(a);
+        }
+    } else if constexpr (std::is_same_v<PredicateType, ExactPVPredicate<T>>) {
+        pred.use_multicomponent = true;
+        if (data.find("uv") != data.end() && data.at("uv").dimf(0)==6) pred.vector_var_name="uv";
+        else for (auto &kv: data) if (kv.second.nd()>=3 && kv.second.dimf(0)==6) { pred.vector_var_name=kv.first; break; }
+    } else if constexpr (std::is_same_v<PredicateType, CriticalLinePredicate<T>>) {
+        pred.var_names[0]="ridge_h0"; pred.var_names[1]="ridge_h1";
+        pred.thresholds[0]=T(0); pred.thresholds[1]=T(0);
+        pred.line_type = cfg.options.line_type;
+        if(data.find("ridge_h2")!=data.end()){ AttributeSpec a; a.name="ridge_h2"; a.source="ridge_h2"; a.type="scalar"; a.slot=0; pred.attributes.push_back(a); }
+    } else if constexpr (std::is_same_v<PredicateType, CriticalPointPredicate<2,T>> ||
+                         std::is_same_v<PredicateType, CriticalPointPredicate<3,T>>) {
+        pred.use_multicomponent = true;
+        bool found=false;
+        for (auto &kv: data) if (kv.second.nd()>=3 && kv.second.dimf(0)==(size_t)PredicateType::codimension) { pred.vector_var_name=kv.first; found=true; break; }
+        if (!found) {
+            pred.use_multicomponent=false;
+            if (cfg.input.variables.size()>=(size_t)PredicateType::codimension)
+                for(int i=0;i<PredicateType::codimension;++i) pred.var_names[i]=cfg.input.variables[i];
+        }
+    }
+    if (!cfg.output.attributes.empty()) {
+        for (auto &ac: cfg.output.attributes) {
+            if (data.find(ac.source)==data.end()) continue;
+            AttributeSpec sp; sp.name=ac.name; sp.source=ac.source; sp.type=ac.type; sp.component=ac.component;
+            sp.slot=(int)pred.attributes.size(); if(sp.slot>=16) break;
+            pred.attributes.push_back(sp);
+        }
+    }
+}
+
+} // anonymous namespace
+
+template <typename T>
+bool FeatureTrackerImpl<T>::should_use_streaming(int n_timesteps) const {
+    if (config_.execution.streaming) return true;
+    if (config_.execution.streaming_threshold > 0 && n_timesteps > config_.execution.streaming_threshold) return true;
+    return false;
+}
+
+template <typename T>
+std::shared_ptr<Mesh> FeatureTrackerImpl<T>::infer_spatial_mesh(
+    const std::map<std::string, ftk::ndarray<T>>& sample_data,
+    int /*n_timesteps*/,
+    const std::vector<uint64_t>& hint_spatial_dims,
+    std::vector<uint64_t>& out_spatial_dims)
+{
+    if (!hint_spatial_dims.empty()) {
+        out_spatial_dims = hint_spatial_dims;
+    } else if (!sample_data.empty()) {
+        const auto& arr = sample_data.begin()->second;
+        int nd = arr.nd();
+        int start = 0;
+        if (nd >= 2 && ((arr.dimf(0)>=1 && arr.dimf(0)<=3) || arr.dimf(0)==6)) start=1;
+        for (int d=start; d<nd; ++d) out_spatial_dims.push_back(arr.dimf(d));
+    }
+    if (out_spatial_dims.empty()) throw std::runtime_error("Cannot infer spatial dims for streaming");
+    if (config_.mesh.type == MeshType::Unstructured) {
+        if (config_.mesh.mesh_file.empty()) throw std::runtime_error("mesh_file required for unstructured streaming");
+        auto m = read_vtu(config_.mesh.mesh_file);
+        if (!m) throw std::runtime_error("Failed to load mesh "+config_.mesh.mesh_file);
+        return m;
+    }
+    return std::make_shared<RegularSimplicialMesh>(out_spatial_dims);
+}
+
+template <typename T>
+ftk::ndarray<T> FeatureTrackerImpl<T>::build_slab_array(
+    const ftk::ndarray<T>& a0, const ftk::ndarray<T>& a1) {
+    return make_slab_array<T>(a0,a1);
+}
+
+template <typename T>
+TrackingResults FeatureTrackerImpl<T>::execute_streaming(
+    StreamingProgressCallback progress_cb,
+    std::function<void(const FeatureComplex&)> checkpoint_cb)
+{
+    std::cout << "=== FTK2 Feature Tracker (Streaming) ===" << std::endl;
+
+    if (config_.data.source != DataSourceType::Stream) {
+        std::cout << "  Non-stream source: falling back to execute()" << std::endl;
+        return execute();
+    }
+
+    auto stream = open_ndarray_stream<T>(config_.data);
+    int n_timesteps = stream.total_timesteps();
+    if (n_timesteps==0) throw std::runtime_error("Stream has no timesteps");
+    if (n_timesteps==1) { std::cout<<"  Single timestep: delegating to execute()\n"; return execute(); }
+
+    // Peek first timestep for spatial inference
+    std::map<std::string, ftk::ndarray<T>> sample;
+    { auto g0=stream.read(0); for(auto &kv:*g0){ sample[kv.first]=g0->template get_ref<T>(kv.first); } }
+
+    std::vector<uint64_t> hint = config_.mesh.dimensions;
+    std::vector<uint64_t> spatial_dims;
+    auto spatial_mesh = infer_spatial_mesh(sample, n_timesteps, hint, spatial_dims);
+
+    if (config_.dimension==0) {
+        config_.dimension=(int)spatial_dims.size();
+        std::cout<<"  Auto-derived dimension: "<<config_.dimension<<"D\n";
+    }
+    std::cout<<"  Stream: "<<n_timesteps<<" timesteps, spatial [";
+    for(size_t i=0;i<spatial_dims.size();++i) std::cout<<spatial_dims[i]<<(i+1<spatial_dims.size()?", ":"");
+    std::cout<<"]\n";
+    std::cout<<"  Spatial mesh: RegularSimplicialMesh [";
+    for(size_t i=0;i<spatial_dims.size();++i) std::cout<<spatial_dims[i]<<(i+1<spatial_dims.size()?", ":"");
+    std::cout<<"]\n";
+    std::cout<<"\nConfiguration:\n  Feature: "<<TrackingConfig::feature_type_to_string(config_.feature)
+             <<"\n  Dimension: "<<config_.dimension<<"D\n  Precision: "<<(std::is_same<T,double>::value?"double":"float")
+             <<"\n  Streaming slabs: "<<(n_timesteps-1)<<"\n\n";
+
+    if (config_.feature==FeatureType::CriticalPoints) {
+        if(config_.dimension==2) return execute_streaming_with_predicate<CriticalPointPredicate<2,T>>(spatial_mesh, config_.data, progress_cb, checkpoint_cb);
+        if(config_.dimension==3) return execute_streaming_with_predicate<CriticalPointPredicate<3,T>>(spatial_mesh, config_.data, progress_cb, checkpoint_cb);
+        throw std::runtime_error("Invalid dimension for critical points");
+    } else if (config_.feature==FeatureType::Levelsets) return execute_streaming_with_predicate<ContourPredicate<T>>(spatial_mesh, config_.data, progress_cb, checkpoint_cb);
+    else if (config_.feature==FeatureType::Fibers) return execute_streaming_with_predicate<FiberPredicate<T>>(spatial_mesh, config_.data, progress_cb, checkpoint_cb);
+    else if (config_.feature==FeatureType::TDGLVortex) return execute_streaming_with_predicate<TDGLVortexPredicate<T>>(spatial_mesh, config_.data, progress_cb, checkpoint_cb);
+    else if (config_.feature==FeatureType::ApproxParallelVectors || config_.feature==FeatureType::SujadiHaimes || config_.feature==FeatureType::LevyDeganiSeginer)
+        return execute_streaming_with_predicate<FiberPredicate<T>>(spatial_mesh, config_.data, progress_cb, checkpoint_cb);
+    else if (config_.feature==FeatureType::ExactParallelVectors) return execute_streaming_with_predicate<ExactPVPredicate<T>>(spatial_mesh, config_.data, progress_cb, checkpoint_cb);
+    else if (config_.feature==FeatureType::CriticalLines) return execute_streaming_with_predicate<CriticalLinePredicate<T>>(spatial_mesh, config_.data, progress_cb, checkpoint_cb);
+    else throw std::runtime_error("Unsupported feature type for streaming");
+}
+
 template <typename T>
 template <typename PredicateType>
-TrackingResults FeatureTrackerImpl<T>::execute_streaming(
+TrackingResults FeatureTrackerImpl<T>::execute_streaming_with_predicate(
     std::shared_ptr<Mesh> spatial_mesh,
-    const DataConfig& data_config)
+    const DataConfig& data_config,
+    StreamingProgressCallback progress_cb,
+    std::function<void(const FeatureComplex&)> checkpoint_cb)
 {
-    // This will be implemented in Phase 2
-    // For now, throw not implemented
-    throw std::runtime_error("Streaming execution not yet fully implemented. "
-                            "Use non-streaming mode for now (loads all data into memory).");
+    auto stream = open_ndarray_stream<T>(data_config);
+    int n_timesteps = stream.total_timesteps();
+    int n_slabs = n_timesteps - 1;
+
+    std::vector<uint64_t> spatial_dims;
+    if (auto reg = std::dynamic_pointer_cast<RegularSimplicialMesh>(spatial_mesh)) spatial_dims = reg->get_local_dims();
+    else throw std::runtime_error("Streaming with unstructured mesh not yet implemented");
+
+    std::vector<uint64_t> global_dims = spatial_dims; global_dims.push_back((uint64_t)n_timesteps);
+
+    std::cout << "[Streaming] Processing " << n_slabs << " slabs (2 timesteps in memory)\n";
+
+    std::map<std::string, ftk::ndarray<T>> cached_t1; bool has_cached=false;
+    std::unique_ptr<SimplicialEngine<T,PredicateType>> engine;
+    bool pred_inited=false;
+
+    for(int slab=0; slab<n_slabs; ++slab){
+        int t0=slab, t1=slab+1;
+        auto t_start = std::chrono::high_resolution_clock::now();
+
+        std::map<std::string, ftk::ndarray<T>> d0, d1;
+        if(has_cached && slab>0) d0 = std::move(cached_t1);
+        else { auto g0=stream.read(t0); for(auto &kv:*g0) d0[kv.first]=g0->template get_ref<T>(kv.first); }
+        { auto g1=stream.read(t1); for(auto &kv:*g1) d1[kv.first]=g1->template get_ref<T>(kv.first); }
+        cached_t1 = d1; has_cached=true;
+
+        auto slab_raw = make_slab_data<T>(d0,d1);
+        auto slab_data = preprocess_data(slab_raw);
+
+        std::vector<uint64_t> slab_local = spatial_dims; slab_local.push_back(2);
+        std::vector<uint64_t> slab_off(spatial_dims.size(),0); slab_off.push_back((uint64_t)t0);
+        auto slab_mesh = std::make_shared<RegularSimplicialMesh>(slab_local, slab_off, global_dims);
+
+        if(!pred_inited){
+            PredicateType pred; init_streaming_predicate<T,PredicateType>(pred, config_, slab_data);
+            auto full_mesh = std::make_shared<RegularSimplicialMesh>(global_dims);
+            engine = std::make_unique<SimplicialEngine<T,PredicateType>>(full_mesh, pred);
+            pred_inited=true;
+        }
+
+        engine->feed(slab_mesh, slab_data);
+
+        auto t_end = std::chrono::high_resolution_clock::now();
+        long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_end - t_start).count();
+        std::cout<<"  Slab ["<<t0<<","<<t1<<"] done in "<<ms<<"ms\n";
+        if(progress_cb) progress_cb(slab,t0,t1,0,ms);
+        if(checkpoint_cb){ auto snap=engine->get_complex(); checkpoint_cb(snap); }
+    }
+
+    std::cout<<"[Streaming] Stitching "<<n_slabs<<" slabs...\n";
+    auto complex = engine->get_complex();
+    std::cout<<"[Streaming] Found "<<complex.vertices.size()<<" feature vertices\n";
+
+    if((config_.feature==FeatureType::ApproxParallelVectors || config_.feature==FeatureType::SujadiHaimes || config_.feature==FeatureType::LevyDeganiSeginer) && config_.options.w2_threshold>0){
+        std::cout<<"  Filtering by |W_2| < "<<config_.options.w2_threshold<<"...\n";
+        std::vector<FeatureElement> filt; filt.reserve(complex.vertices.size());
+        for(auto &v:complex.vertices) if(std::abs(v.attributes[0]) < config_.options.w2_threshold) filt.push_back(v);
+        std::cout<<"    Passed filter: "<<filt.size()<<" / "<<complex.vertices.size()<<"\n";
+        complex.vertices = std::move(filt);
+    }
+
+    TrackingResults results(complex);
+    write_results(results);
+    std::cout<<"\n=== Streaming Tracking Complete ===\nResults written to: "<<config_.output.trajectories<<"\n";
+    return results;
 }
 
 // ============================================================================
@@ -489,6 +744,23 @@ TrackingResults FeatureTrackerImpl<T>::execute_with_predicate(
 
 template <typename T>
 TrackingResults FeatureTrackerImpl<T>::execute() {
+    // Auto-select streaming if configured and data is stream-sourced
+    if (config_.data.source == DataSourceType::Stream &&
+        (config_.execution.streaming || config_.execution.streaming_threshold > 0)) {
+        try {
+            auto peek = open_ndarray_stream<T>(config_.data);
+            int nt = peek.total_timesteps();
+            if (nt >= 2 && should_use_streaming(nt)) {
+                std::cout << "Auto-selecting streaming execution (" << nt << " timesteps)\n";
+                StreamingProgressCallback pcb = config_.execution.streaming_progress
+                    ? StreamingProgressCallback([](int si,int t0,int t1,size_t,long long ms){
+                        std::cout << "  [progress] slab " << si << " ["<<t0<<","<<t1<<"] " << ms << "ms\n";
+                      }) : nullptr;
+                return execute_streaming(pcb, nullptr);
+            }
+        } catch (...) { /* fall through to non-streaming */ }
+    }
+
     std::cout << "=== FTK2 Feature Tracker ===" << std::endl;
 
     // 1. Load data first (needed for auto-deriving mesh dimensions and feature dimension)
@@ -748,6 +1020,11 @@ void FeatureTrackerImpl<T>::write_results(const TrackingResults& results) {
 
         std::cout << "  Wrote statistics to: " << config_.output.statistics << std::endl;
     }
+}
+
+template <typename T>
+void FeatureTrackerImpl<T>::write_results(const TrackingResults& results, const Mesh& mesh) {
+    (void)mesh; write_results(results);
 }
 
 // Explicit template instantiations

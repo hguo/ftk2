@@ -1,0 +1,39 @@
+# FTK2 Streaming Incremental Example — 16^3 x 4 tornado
+# Demonstrates incremental streaming stitching: 2 timesteps in memory,
+# slab-by-slab engine execution, union-find stitching across boundaries.
+
+tracking:
+  feature: critical_points
+  dimension: 3
+
+  input:
+    type: vector
+    variables: [u, v, w]
+    field_type: flow
+
+  data:
+    source: stream
+    stream:
+      dimensions: [16, 16, 16]
+      substreams:
+        - name: tornado
+          format: synthetic
+          synthetic:
+            name: tornado
+            n_timesteps: 4
+          vars:
+            - name: velocity
+              components: [u, v, w]
+
+  mesh:
+    type: regular
+
+  execution:
+    backend: cpu
+    precision: double
+    streaming: true
+    streaming_progress: true
+
+  output:
+    trajectories: streaming_incremental_results.txt
+    statistics: streaming_incremental_stats.json

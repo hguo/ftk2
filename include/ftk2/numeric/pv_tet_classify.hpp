@@ -314,7 +314,7 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
     cc.Q_disc_sign = discriminant_sign_i128(Q_i128);
 
     // n_Q_roots from integer discriminant
-    int degQ = ftk2::effective_degree_i128(Q_i128, 3);
+    int degQ = effective_degree_i128(Q_i128, 3);
     if (degQ == 3) {
         if (cc.Q_disc_sign > 0) cc.n_Q_roots = 3;
         else if (cc.Q_disc_sign < 0) cc.n_Q_roots = 1;
@@ -418,11 +418,11 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
 
     // ─── Step 4: Interval assignment (pure integer from v2 solver) ─────
     if (degQ > 0) {
-        int degQ_i = ftk2::effective_degree_i128(Q_i128, 3);
+        int degQ_i = effective_degree_i128(Q_i128, 3);
         for (int k = 0; k < 4; k++) {
-            int degPk = ftk2::effective_degree_i128(P_i128[k], 3);
+            int degPk = effective_degree_i128(P_i128[k], 3);
             if (degPk <= 0) continue;
-            if (ftk2::resultant_sign_i128(Q_i128, degQ_i, P_i128[k], degPk) == 0) {
+            if (resultant_sign_i128(Q_i128, degQ_i, P_i128[k], degPk) == 0) {
                 cc.has_shared_root = true;
                 break;
             }
@@ -440,7 +440,7 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
                 h_below = v2.h_n_roots;
             } else {
                 for (int hi = 0; hi < v2.h_n_roots; hi++) {
-                    int cmp = ftk2::compare_roots_i128(
+                    int cmp = compare_roots_i128(
                         v2.P_red[vp.face], v2.degP_red[vp.face],
                         v2.n_distinct_red[vp.face], vp.root_idx,
                         v2.h, v2.h_deg, v2.h_n_roots, hi);
@@ -495,11 +495,11 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
         std::set<int> sr_qr_set;
         if (v2.h_n_roots > 0) {
             __int128 Q_red_i128[4] = {};
-            int degQ_red = ftk2::effective_degree_i128(Q_i128, 3);
+            int degQ_red = effective_degree_i128(Q_i128, 3);
             if (v2.h_deg >= 1) {
                 __int128 qd[4] = {};
-                degQ_red = ftk2::poly_exact_div_i128(
-                    Q_i128, ftk2::effective_degree_i128(Q_i128, 3),
+                degQ_red = poly_exact_div_i128(
+                    Q_i128, effective_degree_i128(Q_i128, 3),
                     v2.h, v2.h_deg, qd);
                 for (int i = 0; i < 4; i++) Q_red_i128[i] = (i <= degQ_red) ? qd[i] : 0;
             } else {
@@ -508,7 +508,7 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
             for (int hi = 0; hi < v2.h_n_roots; hi++) {
                 int qr_below = 0;
                 for (int qi = 0; qi < v2.n_qr_roots; qi++) {
-                    int cmp = ftk2::compare_roots_i128(
+                    int cmp = compare_roots_i128(
                         v2.h, v2.h_deg, v2.h_n_roots, hi,
                         Q_red_i128, degQ_red, v2.n_qr_roots, qi);
                     if (cmp > 0) qr_below++;
@@ -562,11 +562,11 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
         __int128 Qr_d12[4] = {};
         int dQr_d12;
         if (v2.h_deg >= 1) {
-            dQr_d12 = ftk2::poly_exact_div_i128(Q_i128,
-                ftk2::effective_degree_i128(Q_i128, 3), v2.h, v2.h_deg, Qr_d12);
+            dQr_d12 = poly_exact_div_i128(Q_i128,
+                effective_degree_i128(Q_i128, 3), v2.h, v2.h_deg, Qr_d12);
         } else {
             for (int i = 0; i < 4; i++) Qr_d12[i] = Q_i128[i];
-            dQr_d12 = ftk2::effective_degree_i128(Q_i128, 3);
+            dQr_d12 = effective_degree_i128(Q_i128, 3);
         }
 
         struct D12EP { int src_vert, root_idx, edge[2], pi_idx; };
@@ -581,11 +581,11 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
             int s_o1[4] = {}, s_o2[4] = {}, s_qr[4] = {};
             bool o1z = (cc.degP_red[o1] <= 0 && cc.P_red[o1][0] == 0);
             bool o2z = (cc.degP_red[o2] <= 0 && cc.P_red[o2][0] == 0);
-            if (!o1z) ftk2::signs_at_roots_i128(cc.P_red[m], dPm,
+            if (!o1z) signs_at_roots_i128(cc.P_red[m], dPm,
                           cc.P_red[o1], cc.degP_red[o1], s_o1, 4);
-            if (!o2z) ftk2::signs_at_roots_i128(cc.P_red[m], dPm,
+            if (!o2z) signs_at_roots_i128(cc.P_red[m], dPm,
                           cc.P_red[o2], cc.degP_red[o2], s_o2, 4);
-            ftk2::signs_at_roots_i128(cc.P_red[m], dPm, Qr_d12, dQr_d12, s_qr, 4);
+            signs_at_roots_i128(cc.P_red[m], dPm, Qr_d12, dQr_d12, s_qr, 4);
 
             for (int ri = 0; ri < n_rm; ri++) {
                 if (s_qr[ri] == 0) continue;
@@ -614,7 +614,7 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
 
         // Sort by λ
         std::sort(d12_eps.begin(), d12_eps.end(), [&](const D12EP& a, const D12EP& b) {
-            return ftk2::compare_roots_i128(
+            return compare_roots_i128(
                 cc.P_red[a.src_vert], cc.degP_red[a.src_vert],
                 cc.n_distinct_red[a.src_vert], a.root_idx,
                 cc.P_red[b.src_vert], cc.degP_red[b.src_vert],
@@ -635,7 +635,7 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
             np.edge_faces[1] = std::max(ep.src_vert, d12k);
             int h_below = 0;
             for (int hi = 0; hi < v2.h_n_roots; hi++) {
-                int cmp = ftk2::compare_roots_i128(
+                int cmp = compare_roots_i128(
                     cc.P_red[ep.src_vert], cc.degP_red[ep.src_vert],
                     cc.n_distinct_red[ep.src_vert], ep.root_idx,
                     v2.h, v2.h_deg, v2.h_n_roots, hi);
@@ -644,7 +644,7 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
             int qr_below = 0;
             if (v2.n_qr_roots > 0) {
                 for (int qi = 0; qi < v2.n_qr_roots; qi++) {
-                    int cmp = ftk2::compare_roots_i128(
+                    int cmp = compare_roots_i128(
                         cc.P_red[ep.src_vert], cc.degP_red[ep.src_vert],
                         cc.n_distinct_red[ep.src_vert], ep.root_idx,
                         Qr_d12, dQr_d12, v2.n_qr_roots, qi);
@@ -760,26 +760,26 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
                     if (f < 0) f = k; else g = k;
                 }
 
-                int degPf = ftk2::effective_degree_i128(P_i128[f], 3);
-                int degPg = ftk2::effective_degree_i128(P_i128[g], 3);
+                int degPf = effective_degree_i128(P_i128[f], 3);
+                int degPg = effective_degree_i128(P_i128[g], 3);
                 __int128 g_fg[4] = {};
-                int deg_gfg = ftk2::poly_gcd_full_i128(P_i128[f], degPf,
+                int deg_gfg = poly_gcd_full_i128(P_i128[f], degPf,
                                                         P_i128[g], degPg, g_fg);
 
                 bool is_isolated = true;
                 if (deg_gfg >= 2) {
                     __int128 Pf_prime[3] = {P_i128[f][1], 2*P_i128[f][2], 3*P_i128[f][3]};
                     __int128 Pg_prime[3] = {P_i128[g][1], 2*P_i128[g][2], 3*P_i128[g][3]};
-                    int degPfp = ftk2::effective_degree_i128(Pf_prime, 2);
-                    int degPgp = ftk2::effective_degree_i128(Pg_prime, 2);
-                    int degQ_i = ftk2::effective_degree_i128(Q_i128, 3);
+                    int degPfp = effective_degree_i128(Pf_prime, 2);
+                    int degPgp = effective_degree_i128(Pg_prime, 2);
+                    int degQ_i = effective_degree_i128(Q_i128, 3);
 
                     int s_fprime[3] = {}, s_gprime[3] = {}, s_q[3] = {};
-                    int n_roots = ftk2::signs_at_roots_i128(g_fg, deg_gfg,
+                    int n_roots = signs_at_roots_i128(g_fg, deg_gfg,
                                     Pf_prime, degPfp, s_fprime, 3);
-                    ftk2::signs_at_roots_i128(g_fg, deg_gfg,
+                    signs_at_roots_i128(g_fg, deg_gfg,
                                     Pg_prime, degPgp, s_gprime, 3);
-                    ftk2::signs_at_roots_i128(g_fg, deg_gfg,
+                    signs_at_roots_i128(g_fg, deg_gfg,
                                     Q_i128, degQ_i, s_q, 3);
 
                     for (int r = 0; r + 1 < n_roots; r++) {
@@ -908,12 +908,12 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
         __int128 g[4];
         int dg;
         for (int i = 0; i < 4; i++) g[i] = Q_i128[i];
-        dg = ftk2::effective_degree_i128(Q_i128, 3);
+        dg = effective_degree_i128(Q_i128, 3);
         for (int k = 0; k < 4 && dg >= 1; k++) {
-            int dk = ftk2::effective_degree_i128(P_i128[k], 3);
+            int dk = effective_degree_i128(P_i128[k], 3);
             if (dk == 0 && P_i128[k][0] == 0) continue;
             __int128 g2[4] = {};
-            dg = ftk2::poly_gcd_full_i128(g, dg, P_i128[k], dk, g2);
+            dg = poly_gcd_full_i128(g, dg, P_i128[k], dk, g2);
             for (int i = 0; i < 4; i++) g[i] = g2[i];
         }
 
@@ -924,17 +924,17 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
         int n_inside_sr = 0;
 
         if (dg >= 1) {
-            int dQi = ftk2::effective_degree_i128(Q_i128, 3);
+            int dQi = effective_degree_i128(Q_i128, 3);
             __int128 Qr[4] = {};
-            int dQr = ftk2::poly_exact_div_i128(Q_i128, dQi, g, dg, Qr);
+            int dQr = poly_exact_div_i128(Q_i128, dQi, g, dg, Qr);
             __int128 Pr[4][4] = {};
             int dPr[4] = {};
             for (int k = 0; k < 4; k++) {
-                int dk = ftk2::effective_degree_i128(P_i128[k], 3);
+                int dk = effective_degree_i128(P_i128[k], 3);
                 if (dk == 0 && P_i128[k][0] == 0) {
                     dPr[k] = 0; Pr[k][0] = 0;
                 } else {
-                    dPr[k] = ftk2::poly_exact_div_i128(P_i128[k], dk, g, dg, Pr[k]);
+                    dPr[k] = poly_exact_div_i128(P_i128[k], dk, g, dg, Pr[k]);
                 }
             }
 
@@ -964,7 +964,7 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
                     if (in_tet) {
                         any_sr = true;
                         for (int hi = 0; hi < v2.h_n_roots && n_inside_sr < 4; hi++) {
-                            int cmp = ftk2::compare_roots_i128(
+                            int cmp = compare_roots_i128(
                                 g, dg, 1, 0,
                                 v2.h, v2.h_deg, v2.h_n_roots, hi);
                             if (cmp == 0 && h_merged_pos[hi] >= 0) {
@@ -980,10 +980,10 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
                 int spk_all[4][4] = {};
                 for (int k = 0; k < 4; k++) {
                     if (dPr[k] == 0 && Pr[k][0] == 0) continue;
-                    ftk2::signs_at_roots_i128(g, dg, Pr[k], dPr[k], spk_all[k], 4);
+                    signs_at_roots_i128(g, dg, Pr[k], dPr[k], spk_all[k], 4);
                 }
                 int sq[4] = {};
-                int nrg = ftk2::signs_at_roots_i128(g, dg, Qr, dQr, sq, 4);
+                int nrg = signs_at_roots_i128(g, dg, Qr, dQr, sq, 4);
                 if (nrg > 0) {
                     for (int ri = 0; ri < nrg; ri++) {
                         if (sq[ri] == 0) continue;
@@ -995,7 +995,7 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
                         if (in_tet) {
                             any_sr = true;
                             for (int hi = 0; hi < v2.h_n_roots && n_inside_sr < 4; hi++) {
-                                int cmp = ftk2::compare_roots_i128(
+                                int cmp = compare_roots_i128(
                                     g, dg, nrg, ri,
                                     v2.h, v2.h_deg, v2.h_n_roots, hi);
                                 if (cmp == 0 && h_merged_pos[hi] >= 0) {
@@ -1215,7 +1215,7 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
                     if (cc.n_Q_roots > 0 && degQ >= 1) {
                         __int128 f_x[2] = {0, 1};
                         int signs[3] = {};
-                        int nr = ftk2::signs_at_roots_i128(Q_i128, degQ, f_x, 1, signs, 3);
+                        int nr = signs_at_roots_i128(Q_i128, degQ, f_x, 1, signs, 3);
                         int n_neg = 0;
                         for (int i = 0; i < nr; i++)
                             if (signs[i] < 0) n_neg++;
@@ -1280,7 +1280,7 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
     {
         int disc_sign_cpu[4];
         for (int k = 0; k < 4; k++)
-            disc_sign_cpu[k] = ftk2::discriminant_sign_i128(P_i128[k]);
+            disc_sign_cpu[k] = discriminant_sign_i128(P_i128[k]);
 
         bool has_TN = false;
         for (int k = 0; k < 4; k++) {
@@ -1293,7 +1293,7 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
             while (dk_prime > 0 && Pk_prime[dk_prime] == 0) dk_prime--;
 
             __int128 h_tn[4] = {};
-            int dh = ftk2::poly_gcd_full_i128(P_i128[k], degk, Pk_prime, dk_prime, h_tn);
+            int dh = poly_gcd_full_i128(P_i128[k], degk, Pk_prime, dk_prime, h_tn);
             if (dh < 1) continue;
 
             if (dh == 1) {
@@ -1313,7 +1313,7 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
                 };
 
                 __int128 Q_tn_copy[4] = {Q_i128[0], Q_i128[1], Q_i128[2], Q_i128[3]};
-                int edQ = ftk2::effective_degree_i128(Q_i128, 3);
+                int edQ = effective_degree_i128(Q_i128, 3);
                 int sq = eval_at_root_h(Q_tn_copy, edQ);
                 if (sq == 0) continue;
 
@@ -1321,7 +1321,7 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
                 for (int j = 0; j < 4; j++) {
                     if (j == k) continue;
                     __int128 Pj_copy[4] = {P_i128[j][0], P_i128[j][1], P_i128[j][2], P_i128[j][3]};
-                    int edj = ftk2::effective_degree_i128(P_i128[j], 3);
+                    int edj = effective_degree_i128(P_i128[j], 3);
                     if (edj == 0 && P_i128[j][0] == 0) continue;
                     int sp = eval_at_root_h(Pj_copy, edj);
                     if (sp * sq < 0) { in_tet = false; break; }
@@ -1329,7 +1329,7 @@ inline ClassifiedCase classify_case_v2(const TetCaseV2GPU& gpu_v2) {
                 if (!in_tet) continue;
 
                 __int128 Pk_pp[2] = {2 * P_i128[k][2], 6 * P_i128[k][3]};
-                int deg_pp = ftk2::effective_degree_i128(Pk_pp, 1);
+                int deg_pp = effective_degree_i128(Pk_pp, 1);
                 int spp = 0;
                 if (deg_pp > 0 || Pk_pp[0] != 0) {
                     spp = eval_at_root_h(Pk_pp, deg_pp);

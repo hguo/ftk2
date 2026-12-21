@@ -8,14 +8,12 @@
 #include <ndarray/ndarray.hh>
 #include <memory>
 #include <string>
+#include <functional>
 
 namespace ftk2 {
 
 /**
  * @brief Results from feature tracking
- *
- * For now, this is just a wrapper around FeatureComplex.
- * In the future, we may add trajectory extraction and analysis methods.
  */
 class TrackingResults {
 public:
@@ -24,18 +22,17 @@ public:
     explicit TrackingResults(const FeatureComplex& complex)
         : complex_(complex) {}
 
-    /**
-     * @brief Get underlying feature complex
-     */
     const FeatureComplex& get_complex() const {
         return complex_;
     }
 
-    /**
-     * @brief Number of feature elements (vertices) found
-     */
     size_t num_vertices() const {
         return complex_.vertices.size();
+    }
+
+    std::shared_ptr<Mesh> get_complex_mesh_ptr_or_dummy(std::shared_ptr<Mesh> hint) const {
+        if (hint) return hint;
+        return std::make_shared<RegularSimplicialMesh>(std::vector<uint64_t>{2, 2});
     }
 
 private:
@@ -43,42 +40,33 @@ private:
 };
 
 /**
+ * @brief Callback invoked after each slab completes in streaming execution.
+ * @param slab_index  0-based index of completed slab (slab k = [t_k, t_{k+1}])
+ * @param t0, t1      global timestep indices of the slab
+ * @param n_vertices  feature count so far (best-effort, 0 if unavailable)
+ * @param elapsed_ms  wall-clock time for this slab in milliseconds
+ */
+using StreamingProgressCallback = std::function<void(
+    int slab_index, int t0, int t1, size_t n_vertices, long long elapsed_ms)>;
+
+/**
  * @brief High-level feature tracker interface
- *
- * This is the main user-facing API for FTK2. It handles:
- * - Configuration parsing
- * - Type dispatch (precision, backend)
- * - Data preprocessing (gradient computation, etc.)
- * - Engine execution
- * - Output writing
  */
 class FeatureTracker {
 public:
-    /**
-     * @brief Create tracker from YAML configuration file
-     */
     static std::unique_ptr<FeatureTracker> from_yaml(const std::string& yaml_path);
-
-    /**
-     * @brief Create tracker from configuration object
-     */
     static std::unique_ptr<FeatureTracker> create(const TrackingConfig& config);
-
     virtual ~FeatureTracker() = default;
 
-    /**
-     * @brief Execute tracking
-     */
+    /** Execute tracking (auto-selects streaming if config requests it) */
     virtual TrackingResults execute() = 0;
 
-    /**
-     * @brief Get configuration
-     */
-    virtual const TrackingConfig& get_config() const = 0;
+    /** Streaming execution: 2 timesteps in memory, incremental stitching */
+    virtual TrackingResults execute_streaming(
+        StreamingProgressCallback progress_cb = nullptr,
+        std::function<void(const FeatureComplex&)> checkpoint_cb = nullptr) = 0;
 
-    /**
-     * @brief Get output path
-     */
+    virtual const TrackingConfig& get_config() const = 0;
     virtual std::string get_output_path() const = 0;
 
 protected:
@@ -87,8 +75,6 @@ protected:
 
 /**
  * @brief Typed feature tracker implementation
- *
- * This is the concrete implementation that dispatches based on precision.
  */
 template <typename T>
 class FeatureTrackerImpl : public FeatureTracker {
@@ -97,6 +83,10 @@ public:
         : config_(config) {}
 
     TrackingResults execute() override;
+
+    TrackingResults execute_streaming(
+        StreamingProgressCallback progress_cb = nullptr,
+        std::function<void(const FeatureComplex&)> checkpoint_cb = nullptr) override;
 
     const TrackingConfig& get_config() const override {
         return config_;
@@ -109,34 +99,37 @@ public:
 private:
     TrackingConfig config_;
 
-    // Create mesh from config
     std::shared_ptr<Mesh> create_mesh();
-
-    // Create data map (load/generate data)
     std::map<std::string, ftk::ndarray<T>> create_data();
-
-    // Preprocessing: compute gradient if needed
     std::map<std::string, ftk::ndarray<T>> preprocess_data(
         const std::map<std::string, ftk::ndarray<T>>& raw_data);
 
-    // Execute for specific feature type
     template <typename PredicateType>
     TrackingResults execute_with_predicate(
         std::shared_ptr<Mesh> mesh,
         const std::map<std::string, ftk::ndarray<T>>& data);
 
-    // Streaming execution - process timestep pairs incrementally
-    // Only holds 2 timesteps in memory at once
+    // Streaming internals
     template <typename PredicateType>
-    TrackingResults execute_streaming(
+    TrackingResults execute_streaming_with_predicate(
         std::shared_ptr<Mesh> spatial_mesh,
-        const DataConfig& data_config);
+        const DataConfig& data_config,
+        StreamingProgressCallback progress_cb,
+        std::function<void(const FeatureComplex&)> checkpoint_cb);
 
-    // Auto-derive dimension from data shape
+    bool should_use_streaming(int n_timesteps) const;
+    std::shared_ptr<Mesh> infer_spatial_mesh(
+        const std::map<std::string, ftk::ndarray<T>>& sample_data,
+        int n_timesteps,
+        const std::vector<uint64_t>& hint_spatial_dims,
+        std::vector<uint64_t>& out_spatial_dims);
+    ftk::ndarray<T> build_slab_array(
+        const ftk::ndarray<T>& arr_t0,
+        const ftk::ndarray<T>& arr_t1);
+
     int infer_dimension(const std::map<std::string, ftk::ndarray<T>>& data);
-
-    // Write output files
     void write_results(const TrackingResults& results);
+    void write_results(const TrackingResults& results, const Mesh& mesh);
 };
 
 } // namespace ftk2

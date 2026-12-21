@@ -1,0 +1,64 @@
+<?xml version="1.0" ?>
+<ParaView>
+  <!--
+    FTK2 ParaView state placeholder (ftk2_demo.pvsm)
+
+    This is a minimal ParaView state file template.  To generate a real
+    .pvsm, open ParaView, load FTK2ParaViewPlugin, apply filters, then
+    File → Save State.
+
+    Workflow once the plugin is installed:
+      1. Open ParaView with:  paraview --additional-plugins=</path/to/libFTK2ParaViewPlugin.so>
+      2. Open a dataset (e.g. Wavelet, or a .vti/.vtu file).
+      3. Filters → FTK2 → FTK2 Critical Points  (or FTK2 Level Set).
+      4. Choose the vector/scalar array and adjust Isovalue / SoS.
+      5. Apply.
+
+    Replace the Proxy entries below with those exported by ParaView for a
+    concrete dataset.
+  -->
+  <ServerManagerState version="5.11">
+    <ProxyCollection name="sources">
+      <!-- Example: Wavelet source — replace with your dataset -->
+      <!--
+      <Proxy group="sources" type="Wavelet" id="1" servers="1">
+        <Property name="WholeExtent" number_of_elements="6">
+          <Element index="0" value="0"/><Element index="1" value="10"/>
+          <Element index="2" value="0"/><Element index="3" value="10"/>
+          <Element index="4" value="0"/><Element index="5" value="10"/>
+        </Property>
+      </Proxy>
+      -->
+    </ProxyCollection>
+
+    <ProxyCollection name="filters">
+      <!--
+      <Proxy group="filters" type="FTK2CriticalPointFilter" id="10" servers="1">
+        <Property name="VectorArrayName" number_of_elements="1">
+          <Element index="0" value="vectors"/>
+        </Property>
+        <Property name="SOSQuantization" number_of_elements="1">
+          <Element index="0" value="1000000"/>
+        </Property>
+        <InputProperty name="Input" id="10">
+          <Proxy value="1" output_port="0"/>
+        </InputProperty>
+      </Proxy>
+
+      <Proxy group="filters" type="FTK2LevelSetFilter" id="11" servers="1">
+        <Property name="ScalarArrayName" number_of_elements="1">
+          <Element index="0" value="scalars"/>
+        </Property>
+        <Property name="Isovalue" number_of_elements="1">
+          <Element index="0" value="0"/>
+        </Property>
+        <InputProperty name="Input" id="11">
+          <Proxy value="1" output_port="0"/>
+        </InputProperty>
+      </Proxy>
+      -->
+    </ProxyCollection>
+
+    <CustomProxyDefinitions />
+  </ServerManagerState>
+</ParaView>

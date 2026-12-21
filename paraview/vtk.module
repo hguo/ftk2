@@ -1,0 +1,9 @@
+NAME
+  FTK2VTKFilters
+LIBRARY_NAME
+  ftk2vtkfilters
+DEPENDS
+  VTK::CommonCore
+  VTK::CommonDataModel
+  VTK::CommonExecutionModel
+  VTK::FiltersCore

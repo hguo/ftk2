@@ -7,6 +7,7 @@
 #include <ftk2/core/complex.hpp>
 #include <ftk2/core/sos.hpp>
 #include <ftk2/core/parallel.hpp>
+#include <ndarray/error.hh>
 #include <ndarray/ndarray.hh>
 #include <ndarray/ndarray_stream.hh>
 #include <ndarray/device.hh>

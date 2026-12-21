@@ -1,0 +1,147 @@
+<ServerManagerConfiguration>
+  <ProxyGroup name="filters">
+    <!-- FTK2 Critical Point Filter -->
+    <SourceProxy name="FTK2CriticalPointFilter"
+                 class="vtkFTK2CriticalPointFilter"
+                 label="FTK2 Critical Points">
+      <Documentation long_help="Detect critical points (zeros of a vector field) using FTK2. Supports regular (vtkImageData) and unstructured (vtkUnstructuredGrid) meshes. Outputs trajectories as vtkPolyData with TrackID, Type, Scalar, and Time arrays."
+                     short_help="FTK2 critical-point tracking filter.">
+        FTK2 Critical Point Filter — wraps SimplicialEngine + CriticalPointPredicate.
+        Select the vector array, optionally a scalar for classification, and
+        adjust the Simulation-of-Simplicity quantization. Works on both
+        image data and unstructured grids.
+      </Documentation>
+
+      <InputProperty name="Input"
+                     command="SetInputConnection">
+        <ProxyGroupDomain name="groups">
+          <Group name="sources"/>
+          <Group name="filters"/>
+        </ProxyGroupDomain>
+        <DataTypeDomain name="input_type">
+          <DataType value="vtkDataSet"/>
+        </DataTypeDomain>
+        <Documentation>Input dataset (vtkImageData or vtkUnstructuredGrid).</Documentation>
+      </InputProperty>
+
+      <StringVectorProperty name="VectorArrayName"
+                            command="SetVectorArrayName"
+                            number_of_elements="1"
+                            default_values="vectors">
+        <ArrayListDomain name="array_list"
+                         attribute_type="Vectors"
+                         input_domain_name="input_type">
+          <RequiredProperties>
+            <Property name="Input" function="Input"/>
+          </RequiredProperties>
+        </ArrayListDomain>
+        <Documentation>Vector array to track (2- or 3-component).</Documentation>
+      </StringVectorProperty>
+
+      <StringVectorProperty name="ScalarArrayName"
+                            command="SetScalarArrayName"
+                            number_of_elements="1"
+                            default_values="">
+        <ArrayListDomain name="array_list"
+                         attribute_type="Scalars"
+                         input_domain_name="input_type">
+          <RequiredProperties>
+            <Property name="Input" function="Input"/>
+          </RequiredProperties>
+        </ArrayListDomain>
+        <Documentation>Optional scalar array for classification at critical-point locations.</Documentation>
+      </StringVectorProperty>
+
+      <DoubleVectorProperty name="SOSQuantization"
+                            command="SetSOSQuantization"
+                            number_of_elements="1"
+                            default_values="1000000">
+        <DoubleRangeDomain name="range"/>
+        <Documentation>Simulation-of-Simplicity quantization factor.</Documentation>
+      </DoubleVectorProperty>
+
+      <IntVectorProperty name="EnableTracking"
+                         command="SetEnableTracking"
+                         number_of_elements="1"
+                         default_values="1"
+                         panel_visibility="advanced">
+        <BooleanDomain name="bool"/>
+        <Documentation>Enable temporal tracking (requires time-varying input).</Documentation>
+      </IntVectorProperty>
+
+      <Hints>
+        <ShowInMenu category="FTK2"/>
+        <View type="RenderView" port="0"/>
+      </Hints>
+    </SourceProxy>
+
+    <!-- FTK2 Level Set / Isocontour Filter -->
+    <SourceProxy name="FTK2LevelSetFilter"
+                 class="vtkFTK2LevelSetFilter"
+                 label="FTK2 Level Set">
+      <Documentation long_help="Extract isocontours / isosurfaces using FTK2's ContourPredicate. Supports tracking across time as a spacetime manifold."
+                     short_help="FTK2 isosurface / level-set filter.">
+        FTK2 Level Set Filter — wraps SimplicialEngine + ContourPredicate.
+        Choose a scalar array and isovalue; outputs a polydata contour with
+        optional trajectory stitching.
+      </Documentation>
+
+      <InputProperty name="Input"
+                     command="SetInputConnection">
+        <ProxyGroupDomain name="groups">
+          <Group name="sources"/>
+          <Group name="filters"/>
+        </ProxyGroupDomain>
+        <DataTypeDomain name="input_type">
+          <DataType value="vtkDataSet"/>
+        </DataTypeDomain>
+        <Documentation>Input dataset.</Documentation>
+      </InputProperty>
+
+      <StringVectorProperty name="ScalarArrayName"
+                            command="SetScalarArrayName"
+                            number_of_elements="1"
+                            default_values="scalars">
+        <ArrayListDomain name="array_list"
+                         attribute_type="Scalars"
+                         input_domain_name="input_type">
+          <RequiredProperties>
+            <Property name="Input" function="Input"/>
+          </RequiredProperties>
+        </ArrayListDomain>
+        <Documentation>Scalar array to contour.</Documentation>
+      </StringVectorProperty>
+
+      <DoubleVectorProperty name="Isovalue"
+                            command="SetIsovalue"
+                            number_of_elements="1"
+                            default_values="0.0">
+        <DoubleRangeDomain name="range"/>
+        <Documentation>Isovalue to extract.</Documentation>
+      </DoubleVectorProperty>
+
+      <DoubleVectorProperty name="SOSQuantization"
+                            command="SetSOSQuantization"
+                            number_of_elements="1"
+                            default_values="1000000"
+                            panel_visibility="advanced">
+        <DoubleRangeDomain name="range"/>
+        <Documentation>SoS quantization factor.</Documentation>
+      </DoubleVectorProperty>
+
+      <IntVectorProperty name="EnableTracking"
+                         command="SetEnableTracking"
+                         number_of_elements="1"
+                         default_values="1"
+                         panel_visibility="advanced">
+        <BooleanDomain name="bool"/>
+        <Documentation>Enable temporal tracking.</Documentation>
+      </IntVectorProperty>
+
+      <Hints>
+        <ShowInMenu category="FTK2"/>
+        <View type="RenderView" port="0"/>
+      </Hints>
+    </SourceProxy>
+  </ProxyGroup>
+</ServerManagerConfiguration>
