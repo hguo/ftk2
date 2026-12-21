@@ -1,4 +1,8 @@
 build/
+lean/.lake/
+lean/lake-manifest.json
+formal/.lake/
+formal/lake-manifest.json
 .DS_Store
 *.swp
 *.pyc
