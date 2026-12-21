@@ -64,7 +64,7 @@ This document tracks the implementation progress of FTK2's high-level API (Layer
 - **Auto-derive**: mesh dims + spatial dims handle 6-component arrays
 - **YAML roundtrip**: vector_u/vector_v + output filename serialization
 - **Examples**: `exact_pv_highlevel.yaml`, `exact_pv_synthetic_analytical.yaml`, `exact_pv_highlevel_example.cpp`
-- **Validation**: low-level 1068 punctures on 16³×3 match; config roundtrip PASS; 12/12 ctests
+- **Validation**: low-level 1068 punctures on 16³×3 match; config roundtrip PASS; 15/15 ctests
 
 ### ✅ Output Writers (Dec 20, 2026 — 39d1198) + Validation (Dec 20, 2026)
 - **OutputWriter**: `VTP`/`VTU`/`JSON`/`Text`/`Binary`/`HDF5` + sliced (per-timestep `%04d`)
@@ -127,7 +127,7 @@ This document tracks the implementation progress of FTK2's high-level API (Layer
 - **Classification**: `classify_hessian_eigen()` — Eberly 1996: ridge ⇔ ≥2 λ<0, valley ⇔ ≥2 λ>0 (≥2 not exactly 2, peaks count as ridge; strict sign, no epsilon band)
   - Wired into `gradient.hpp: classify_hessian_ridge_valley()` (replaces trace heuristic) and `CriticalLinePredicate::classify_from_hessian()` / `classify_critical_line_points()` (Hessian-interpolated `FeatureElement::type`)
 - **Ridge map**: `build_ridge_field_map()` now retains `"hessian"` Voigt [6,nx,ny,nz,nt] for post-classification
-- **Test**: `tests/test_critical_line.cpp` — 7 eigen unit tests (diagonal, tridiag, identity, zero, repeated, invariants, classify) + 32³ Gaussian ridge synthetic (ridge at x=cx,z=cz, span & distance checks, Hessian eigen at center, ridge/valley counts, 13/13 ctests)
+- **Test**: `tests/test_critical_line.cpp` — 7 eigen unit tests (diagonal, tridiag, identity, zero, repeated, invariants, classify) + 32³ Gaussian ridge synthetic (ridge at x=cx,z=cz, span & distance checks, Hessian eigen at center, ridge/valley counts, 15/15 ctests)
 - **Docs**: ROADMAP Milestone 4 updated; scaffold note retained with hardening completed
 
 ## Examples Working
@@ -209,7 +209,7 @@ tracking:
 - ✅ Scalar → Gradient: done (39d1198)
 - ✅ Output Writers: done (39d1198)
 - ✅ Critical Lines MVP: scaffold done (39d1198)
-- ✅ Critical Lines — Eigensolve Hardening: done Dec 20 2026 (Jacobi, Eberly classification, Gaussian ridge synthetic, 13/13 ctests)
+- ✅ Critical Lines — Eigensolve Hardening: done Dec 20 2026 (Jacobi, Eberly classification, Gaussian ridge synthetic, 15/15 ctests)
 - ✅ ExactPV high-level: done (453e45d)
 
 ## Documentation
@@ -228,7 +228,7 @@ tracking:
 4. `1a1eaae` - Implement streaming execution foundation and auto-derive dimension
 5. `453e45d` - Integrate ExactPV into high-level API and stabilize test suite
 6. `62d77f4` - Docs: mark ExactPV DONE across all roadmaps
-7. `39d1198` - Parallel batch: gradient + critical lines + output writers + streaming scaffold (12/12 ctests)
+7. `39d1198` - Parallel batch: gradient + critical lines + output writers + streaming scaffold (15/15 ctests)
 8. `af5bea3` - Timestep inference fix for scalar fields
 9. `3392e90` - FixedPoint scaffold (FixedPoint<T,Scale>, predicate proof, FIXED_POINT_DESIGN.md)
 10. `5426462` - Lean4 ExactPV verification scaffold (Det3/PRS/CRT + VERIFICATION.md)

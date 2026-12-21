@@ -45,5 +45,5 @@ Integrate the distributed-parallel CCL algorithm from arXiv:2003.02351.
 *   [ ] **Python Bindings (PyFTK2)**: High-level Python interface for data science workflows.
 
 ## Current Test Status (Dec 20, 2026)
-*   **13/13 ctests pass** (zero_crossing, mesh, engine, sos, examples, unstructured, 3d_cp, exactpv, pv_primitives, pv_2d_primitives, hardening, parity_stress, critical_line — incl. eigen3x3 + Gaussian ridge)
+*   **15/15 ctests pass** (zero_crossing, mesh, engine, sos, examples, unstructured, 3d_cp, exactpv, pv_primitives, pv_2d_primitives, hardening, parity_stress, output_writer, streaming_parity, critical_line — incl. eigen3x3 + Gaussian ridge)
 *   **ExactPV**: 930 + 54 + 97 + 3 = 1084 dedicated tests green
