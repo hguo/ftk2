@@ -103,34 +103,45 @@ This document tracks the implementation status of the High-Level API (Layer 2) f
 
 ---
 
-## What Works Right Now
+## What Works Right Now (December 20, 2026 — 12/12 ctests, 7 commits since Feb)
 
 ### ✅ You Can Do This
 
 ```cpp
-// 1. Create configuration
+// 1. Create configuration — all feature types now supported
 ftk2::TrackingConfig config;
-config.feature = ftk2::FeatureType::CriticalPoints;
+config.feature = ftk2::FeatureType::CriticalPoints; // also ExactParallelVectors, CriticalLines, TDGL, ApproxPV, etc.
 config.dimension = 3;
-config.input.type = ftk2::InputType::Vector;
+config.input.type = ftk2::InputType::Vector; // also Scalar (auto-gradient), PairedVectors, Complex
 config.input.variables = {"U", "V", "W"};
 config.mesh.type = ftk2::MeshType::Regular;
 config.mesh.dimensions = {64, 64, 64};
 config.execution.backend = ftk2::Backend::CPU;
 config.execution.precision = ftk2::Precision::Double;
-config.output.trajectories = "results.txt";
+config.output.filename = "results.vtp"; // OutputWriter auto-detects VTP/JSON/Text/Binary/HDF5/sliced
+config.output.format = "vtp";
 
-// 2. Validate configuration
-config.validate();  // Throws if invalid
+// 2. Or Scalar → Gradient (finite-difference, central/one-sided, spacing-aware)
+config.feature = ftk2::FeatureType::CriticalPoints;
+config.input.type = ftk2::InputType::Scalar;
+config.input.variables = {"scalar"};
 
-// 3. Save to YAML
+// 3. Or Critical Lines (ridge/valley, g×Hg fiber, codim 2)
+config.feature = ftk2::FeatureType::CriticalLines;
+config.input.type = ftk2::InputType::Scalar;
+
+// 4. Or ExactPV (PairedVectors → 6-comp concat)
+config.feature = ftk2::FeatureType::ExactParallelVectors;
+config.input.type = ftk2::InputType::PairedVectors;
+config.input.vector_u = "velocity"; config.input.vector_v = "vorticity";
+
+// 5. Validate/save/load/create/execute
+config.validate();
 config.to_yaml("my_config.yaml");
-
-// 4. Load from YAML
 auto loaded = ftk2::TrackingConfig::from_yaml("my_config.yaml");
-
-// 5. Create tracker
 auto tracker = ftk2::FeatureTracker::create(config);
+auto results = tracker->execute(); // also execute_streaming(progress_cb, checkpoint_cb) scaffold
+// also: tracker->execute_streaming() for incremental slab stitching (in progress)
 ```
 
 ### ✅ Example YAML That Parses
@@ -171,97 +182,33 @@ tracking:
 
 ---
 
-## What's NOT Yet Implemented
+## What's NOT Yet Implemented (as of Dec 20, 2026)
 
-### Phase 2: Data Sources & Preprocessing (Next 2-3 weeks)
+### ✅ Graduated — Now Implemented (Dec 20, 2026, 39d1198 + af5bea3)
 
-#### ❌ Stream Data Source
-**Status**: Interface defined, implementation pending
-**Files**: `feature_tracker.cpp::create_data()`
-**Tasks**:
-- [ ] Load ndarray stream from YAML (external or inline)
-- [ ] Iterate through timesteps
-- [ ] Zero-copy data access
-- [ ] Integration test with real NetCDF/HDF5
+#### ✅ Stream Data Source — DONE
+- `data_source.cpp` + `StreamingDataLoader`, ndarray streams, VTU time series, synthetic (woven/tornado), woven format handled; 6/6 test_examples pass
+#### ✅ Gradient Computation — DONE
+- `numeric/gradient.hpp` + `high_level/gradient.hpp` (2D/3D central/one-sided, spacing-aware), hessian, ridge field g×Hg; scalar→gradient wired in `preprocess_data`
+#### ✅ VTU / Synthetic Data Sources — DONE
+- `StreamingDataLoader` handles all sources; examples cover each
+#### ✅ VTP / HDF5 / All Output Writers — DONE
+- `OutputWriter` (VTP/VTU/JSON/Text/Binary/HDF5+sliced, auto-detect, statistics sidecar), wired into `write_results(Mesh&)`; VTU optional on `FTK_HAVE_VTK`
+#### ✅ Multi-Scalar, Complex, PairedVectors, Feature Options — DONE
+- `ExactParallelVectors` (PairedVectors→6-comp), `CriticalLines` (g×Hg), `TDGL` (Complex winding), ApproxPV/LSFDS; options per feature (w2_threshold, line_type)
+- See STRATEGIC_ROADMAP.md Phase 4 + ROADMAP.md Milestone 4 for details
 
-**References**: [NDARRAY_INTEGRATION.md](NDARRAY_INTEGRATION.md)
+### Phase 4+: Still Pending
 
-#### ❌ Gradient Computation
-**Status**: Not implemented
-**Files**: `feature_tracker.cpp::preprocess_data()`
-**Tasks**:
-- [ ] Finite difference gradient (regular meshes)
-- [ ] Simplex-based gradient (unstructured meshes)
-- [ ] Configurable stencils (2nd order, 4th order)
-- [ ] Handle boundary conditions
-
-**Estimated effort**: 1 week
-
-#### ❌ VTU Data Source
-**Status**: Not implemented
-**Tasks**:
-- [ ] Load VTU time series (pattern matching)
-- [ ] Extract field data
-- [ ] Handle mixed cell types
-
-**Estimated effort**: 1 week
-
-#### ❌ Synthetic Data Source
-**Status**: Not implemented
-**Tasks**:
-- [ ] Moving maximum/minimum generators
-- [ ] Tornado generator
-- [ ] Integration with existing test utilities
-
-**Estimated effort**: 3-4 days
-
----
-
-### Phase 3: Output Writers (Next 1-2 weeks)
-
-#### ❌ VTP Writer
-**Status**: Text output only
-**Tasks**:
-- [ ] Convert trajectories to vtkPolyData
-- [ ] Write VTP format
-- [ ] Support for trajectory attributes (type, timestamp)
-
-**Estimated effort**: 4-5 days
-
-#### ❌ HDF5 Writer
-**Status**: Not implemented
-**Tasks**:
-- [ ] Structured trajectory storage
-- [ ] Metadata and provenance
-- [ ] Chunked writing for large datasets
-
-**Estimated effort**: 3-4 days
-
----
-
-### Phase 4: Advanced Features (Later)
-
-#### ❌ GPU Backend Execution
-**Status**: Mesh and predicate ready, engine dispatch not hooked up
-**Tasks**:
-- [ ] CUDA availability detection
-- [ ] Fallback to CPU if CUDA unavailable
-- [ ] GPU memory management
-
-**Estimated effort**: 1 week
-
-#### ❌ MPI Backend
-**Status**: Planned (Phase 3)
-**Reference**: [STRATEGIC_ROADMAP.md](STRATEGIC_ROADMAP.md) Phase 3
-
-#### ❌ Multi-Scalar and Complex Input Types
-**Status**: Enum defined, not implemented
-
-#### ❌ Feature-Specific Options
-**Status**: Struct defined, not used
-**Tasks**:
-- [ ] Pass options to predicates
-- [ ] Validate options per feature type
+#### 🚧 GPU Backend Execution — scaffold exists
+- Mesh/predicate ready; `execute_cuda_streaming()` done (500× mem reduction); `backend: cuda` dispatch + benchmarks TODO
+#### 🚧 MPI Backend — scaffold planned
+- Single-node multi-partition design in progress (Distributed CCL arXiv:2003.02351); agents working on `include/ftk2/distributed/`
+#### 🚧 Streaming Incremental Stitching — in progress
+- `execute_streaming(progress_cb, checkpoint_cb)` scaffold; slab engine (2 timesteps in memory) + union-find cross-slab merge in progress
+#### 🔜 FixedPoint Unification — design in progress
+- `include/ftk2/numeric/fixed_point.hpp` scaffold to replace hard-coded SoS 1e6 scale
+- See also ROADMAP Milestones 2 (unstructured GPU), 3 (distributed), 4 (Stable FFF, particles, deforming mesh), 5 (ParaView, Python — scaffolds in progress)
 
 ---
 
