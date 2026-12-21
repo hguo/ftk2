@@ -32,7 +32,8 @@ Integrate the distributed-parallel CCL algorithm from arXiv:2003.02351.
 *   [x] **ApproxPV/Sujudi-Haimes/LDS**: Fiber-based approximation via W=U×V (cross_product.hpp).
 *   [x] **Scalar → Gradient**: Finite-difference (central/one-sided, spacing-aware) + hessian/ridge field (Dec 20, 2026, 39d1198).
 *   [x] **Output Writers**: VTP/VTU/JSON/Text/Binary/HDF5 + sliced + auto-format (Dec 20, 2026, 39d1198).
-*   [x] **Critical Lines MVP (Scaffold)**: `CriticalLinePredicate` (g×Hg fiber, codim 2, SoS) — eigensolve hardening TODO (Dec 20, 2026).
+*   [x] **Critical Lines MVP (Scaffold)**: `CriticalLinePredicate` (g×Hg fiber, codim 2, SoS) — scaffold Dec 20, 2026 (39d1198).
+*   [x] **Critical Lines — Eigensolve Hardening**: Jacobi 3×3 symmetric eigensolver (`numeric/eigen3x3.hpp`), Eberly ridge/valley classification (≥2 eig signs), Hessian-aware `classify_critical_line_points()` + `CriticalLinePredicate::classify_from_hessian()`, synthetic Gaussian ridge test (`tests/test_critical_line.cpp` with 32³ ridge verification), 13/13 ctests (Dec 20, 2026). Scaffold note retained; hardening completed.
 *   [ ] **Consistent Manifold Orientation**: Rigorous orientation scheme for simplices (partial via SoS).
 *   [x] **Robust Fixed-Point Arithmetic (Scaffold)**: Unified `FixedPoint<T,Scale>` template (`numeric/fixed_point.hpp`), `CriticalPointPredicate` proof-of-migration, migration plan (`docs/FIXED_POINT_DESIGN.md`) — full SoS/ExactPV migration follows (Dec 20, 2026).
 *   [ ] **Stable Feature Flow Fields (Stable FFF)**: High-precision tracking via stable streamline integration (IEEE TVCG 2010).
@@ -44,5 +45,5 @@ Integrate the distributed-parallel CCL algorithm from arXiv:2003.02351.
 *   [ ] **Python Bindings (PyFTK2)**: High-level Python interface for data science workflows.
 
 ## Current Test Status (Dec 20, 2026)
-*   **12/12 ctests pass** (zero_crossing, mesh, engine, sos, examples, unstructured, 3d_cp, exactpv, pv_primitives, pv_2d_primitives, hardening, parity_stress)
+*   **13/13 ctests pass** (zero_crossing, mesh, engine, sos, examples, unstructured, 3d_cp, exactpv, pv_primitives, pv_2d_primitives, hardening, parity_stress, critical_line — incl. eigen3x3 + Gaussian ridge)
 *   **ExactPV**: 930 + 54 + 97 + 3 = 1084 dedicated tests green

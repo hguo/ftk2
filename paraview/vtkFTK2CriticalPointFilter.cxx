@@ -276,7 +276,7 @@ int vtkFTK2CriticalPointFilter::ProcessImageData(vtkImageData* image, vtkPolyDat
     pts->SetPoint(i, p);
   }
 
-  vtkInfoMacro(<< "FTK2 critical points: " << complex.vertices.size() << " features found");
+  vtkDebugMacro(<< "FTK2 critical points: " << complex.vertices.size() << " features found");
   return 1;
 }
 
@@ -362,7 +362,7 @@ int vtkFTK2CriticalPointFilter::ProcessUnstructuredGrid(vtkUnstructuredGrid* ug,
   data["vec"] = buildFlatArray(vecArr);
   bool hasScalar = false;
   if (scalarArr) {
-    ftk::ndarray<double> s({static_cast<size_t>(npts)});
+    ftk::ndarray<double> s(std::vector<size_t>{static_cast<size_t>(npts)});
     for (vtkIdType pid = 0; pid < npts; ++pid) s.f(pid) = scalarArr->GetTuple1(pid);
     data["scalar"] = s;
     hasScalar = true;
@@ -390,7 +390,7 @@ int vtkFTK2CriticalPointFilter::ProcessUnstructuredGrid(vtkUnstructuredGrid* ug,
   }
 
   FillOutputPolyData(complex, *mesh, output);
-  vtkInfoMacro(<< "FTK2 critical points (unstructured): " << complex.vertices.size() << " features");
+  vtkDebugMacro(<< "FTK2 critical points (unstructured): " << complex.vertices.size() << " features");
   return 1;
 }
 

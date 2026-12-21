@@ -38,18 +38,23 @@
 //   Full Hessian eigensystem (Jacobi) is the correct classifier:
 //     ridge  ⇔  λ1 ≤ λ2 < 0   (with λ3 along the curve, λ = g^T H g / |g|^2)
 //     valley ⇔  λ1 ≥ λ2 > 0
-//   MVP uses a placeholder: trace/diagonal sign heuristic + optional
-//   post-filter on interpolated Hessian trace stored in FeatureElement::type.
-//   A follow-up patch should replace classify() with a proper 3×3 symmetric
-//   Jacobi solver (no floating-point Sturm sequence needed).
+//   MVP scaffold used trace/diagonal heuristic.  Hardened (Dec 20, 2026):
+//   numeric/eigen3x3.hpp provides Jacobi 3x3 symmetric eigensolver; 
+//   classify() now delegates to classify_hessian_eigen() which counts
+//   eigenvalue signs (≥2 negative → ridge, ≥2 positive → valley, see
+//   eigen3x3.hpp for Eberly justification and tolerance rationale).
+//   No floating-point Sturm sequence is used.
 //
 // What is implemented vs TODO
 //   DONE:  CriticalLinePredicate codim-2 with SoS, CPU extraction, high-level
 //          wiring, finite-diff ridge field builder (numeric/gradient.hpp),
-//          example + YAML, 12/12 ctests still pass.
+//          Hessian eigensolve hardening via numeric/eigen3x3.hpp (Jacobi,
+//          Eberly classification, Dec 20 2026), example + YAML, 12/12 ctests.
+//          Scaffold note retained; hardening completed — eigensolve verified
+//          against known matrices and Gaussian ridge synthetic (see
+//          tests/test_critical_line.cpp).
 //   TODO:  GPU device predicate, unstructured mesh gradient (simplex-based),
-//          exact Hessian eigensolver + ridge/valley strong typing, adaptive
-//          curve sampling, FTK reference comparison tests.
+//          adaptive curve sampling, FTK reference comparison tests.
 //
 // No ExactPV1 floating logic is used; only SoS integer quantization path.
 // ============================================================================
@@ -59,6 +64,7 @@
 #include <ftk2/core/zero_crossing.hpp>
 #include <ftk2/core/feature.hpp>
 #include <ftk2/numeric/gradient.hpp>
+#include <ftk2/numeric/eigen3x3.hpp>
 #include <ndarray/ndarray.hh>
 #include <string>
 #include <vector>
@@ -84,6 +90,24 @@ struct CriticalLinePredicate : public Predicate<2, T> {
     std::string residual_name = "ridge_h2";
 
     std::vector<AttributeSpec> attributes;
+
+    // Hessian-based classification (hardened): delegates to Jacobi eigensolver.
+    // H_voigt = [Hxx,Hyy,Hzz,Hxy,Hxz,Hyz] (Voigt, matches gradient.hpp hess layout).
+    // Returns -1 ridge, +1 valley, 0 saddle/mixed.  See eigen3x3.hpp for Eberly
+    // justification; strict sign, no ad-hoc tolerance.
+    static int classify_from_hessian(const T H[6]) {
+        return classify_hessian_eigen(H);
+    }
+    static int classify_from_hessian(T Hxx,T Hyy,T Hzz,T Hxy,T Hxz,T Hyz) {
+        return classify_hessian_eigen(Hxx,Hyy,Hzz,Hxy,Hxz,Hyz);
+    }
+    // Convenience: classify and map to FeatureElement::type encoding
+    //   0 = ridge-like, 1 = valley-like, 2 = saddle/unknown
+    static uint32_t hessian_class_to_type(int c) {
+        if (c < 0) return 0;
+        if (c > 0) return 1;
+        return 2;
+    }
 
     // Main predicate check — identical structure to FiberPredicate, with
     // SoS-quantized origin-inside test.  No floating-point tolerance hacks.
@@ -132,7 +156,8 @@ struct CriticalLinePredicate : public Predicate<2, T> {
 };
 
 // Helper to build ridge field from scalar ndarray map and return augmented map
-// Used by high-level preprocessing.
+// Used by high-level preprocessing.  Also retains the 6-component Hessian
+// (Voigt [Hxx,Hyy,Hzz,Hxy,Hxz,Hyz]) as "hessian" for post-classification.
 template <typename T>
 inline std::map<std::string, ftk::ndarray<T>> build_ridge_field_map(
     const std::map<std::string, ftk::ndarray<T>>& raw,
@@ -147,9 +172,61 @@ inline std::map<std::string, ftk::ndarray<T>> build_ridge_field_map(
     out["ridge_h0"]=std::move(h0);
     out["ridge_h1"]=std::move(h1);
     out["ridge_h2"]=std::move(h2);
+    out["hessian"]=std::move(hess); // [6, nx, ny, nz, nt] Voigt for eigen classification
     // Keep original scalar for attribute recording if desired
     out[scalar_name]=it->second;
     return out;
+}
+
+// Post-classify extracted critical-line points by interpolating Hessian
+// eigenvalues at each point.  Writes FeatureElement::type as
+//   0 = ridge (≥2 negative eigenvalues), 1 = valley (≥2 positive), 2 = saddle.
+// hess shape: [6, nx, ny, nz, nt] or [6, nx, ny, nz] or [6, nx, ny, nt] —
+//             Voigt [Hxx,Hyy,Hzz,Hxy,Hxz,Hyz] as produced by compute_hessian_3d_central.
+// mesh: shared_ptr used for vertex coordinate lookup (regular or unstructured).
+// Both 3D spatial (d=3) and 4D spacetime (d=4) are handled via get_vertex_coordinates().
+template <typename T>
+inline void classify_critical_line_points(
+    FeatureComplex& complex,
+    const ftk::ndarray<T>& hess,
+    const std::shared_ptr<Mesh>& mesh)
+{
+    if (hess.nelem()==0 || complex.vertices.empty() || !mesh) return;
+    bool has_time = (hess.nd()==5); // [6,nx,ny,nz,nt]
+    // Determine if hess has component dim
+    bool has_comp = (hess.dimf(0)==6);
+    if (!has_comp) return; // not Hessian Voigt
+
+    for (auto& el : complex.vertices) {
+        // Interpolate Hessian Voigt at barycentric location
+        T H[6] = {T(0),T(0),T(0),T(0),T(0),T(0)};
+        int nv = (el.simplex.dimension==2 ? 3 : el.simplex.dimension+1);
+        if (nv < 1) nv = 3;
+        if (nv > 4) nv = 4;
+        for (int vi = 0; vi < nv; ++vi) {
+            float w = el.barycentric_coords[0][vi];
+            if (w == 0.0f) continue;
+            auto coords = mesh->get_vertex_coordinates(el.simplex.vertices[vi]);
+            // coords.size()==3 for 3D, 4 for 4D spacetime
+            T hv[6];
+            if (coords.size()==3) {
+                size_t x=(size_t)coords[0], y=(size_t)coords[1], z=(size_t)coords[2];
+                for(int c=0;c<6;++c) hv[c]= has_time ? hess.f(c,x,y,z,0) : (hess.nd()==4 ? hess.f(c,x,y,z) : hess.f(c,x,y,0));
+                // For 3D case where hess is [6,nx,ny,nz] (nd=4), above matches
+            } else if (coords.size()==4) {
+                size_t x=(size_t)coords[0], y=(size_t)coords[1], z=(size_t)coords[2], t=(size_t)coords[3];
+                for(int c=0;c<6;++c) hv[c]= hess.f(c,x,y,z,t);
+            } else if (coords.size()==2) {
+                size_t x=(size_t)coords[0], y=(size_t)coords[1];
+                for(int c=0;c<6;++c) hv[c]= hess.f(c,x,y,0);
+            } else {
+                continue;
+            }
+            for(int c=0;c<6;++c) H[c] += w * hv[c];
+        }
+        int cls = classify_hessian_eigen(H);
+        el.type = CriticalLinePredicate<T>::hessian_class_to_type(cls);
+    }
 }
 
 } // namespace ftk2

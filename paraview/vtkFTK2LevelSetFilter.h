@@ -3,6 +3,12 @@
 #include <vtkPolyDataAlgorithm.h>
 #include <string>
 
+class vtkImageData;
+class vtkUnstructuredGrid;
+class vtkPolyData;
+class vtkInformation;
+class vtkInformationVector;
+
 /**
  * vtkFTK2LevelSetFilter
  *

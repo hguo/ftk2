@@ -18,9 +18,10 @@ tracking:
       substreams:
         - name: tornado
           format: synthetic
+          dimensions: [16, 16, 16]
+          timesteps: 4
           synthetic:
             name: tornado
-            n_timesteps: 4
           vars:
             - name: velocity
               components: [u, v, w]

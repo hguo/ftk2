@@ -115,8 +115,26 @@ std::map<std::string, ftk::ndarray<T>> FeatureTrackerImpl<T>::preprocess_data(
             std::cout << "    Ridge field: ridge_h0, ridge_h1, ridge_h2 (fiber W0=W1=0)" << std::endl;
             return ridge_map;
         }
+        // Scalar fields for levelsets/fibers: pass through raw scalar as-is
+        // (ContourPredicate/FiberPredicate work directly on scalar values)
+        if (config_.feature == FeatureType::Levelsets || config_.feature == FeatureType::Fibers) {
+            return raw_data;
+        }
+        // Scalar -> gradient for critical points: auto-derive gradient field
+        if (config_.feature == FeatureType::CriticalPoints) {
+            std::string sname = config_.input.variables.empty() ? raw_data.begin()->first : config_.input.variables[0];
+            auto it = raw_data.find(sname);
+            if (it == raw_data.end()) it = raw_data.begin();
+            std::cout << "  Scalar->Gradient: deriving vector field from scalar '" << it->first << "'..." << std::endl;
+            ftk::ndarray<T> grad;
+            compute_gradient_3d_central(it->second, grad, T(1), T(1), T(1));
+            std::map<std::string, ftk::ndarray<T>> out;
+            out["gradient"] = std::move(grad);
+            std::cout << "    Gradient field: gradient [3, nx, ny, nz, nt]" << std::endl;
+            return out;
+        }
         throw std::runtime_error(
-            "Gradient computation from scalar field not yet implemented.\n"
+            "Gradient computation from scalar field not yet implemented for this feature.\n"
             "Note: CriticalPointPredicate only handles vector fields.\n"
             "Gradient derivation should happen here in preprocessing.");
 
@@ -396,6 +414,10 @@ static void init_streaming_predicate(PredicateType& pred,
             AttributeSpec a; a.name="w2"; a.source="w2"; a.type="scalar"; a.slot=0;
             pred.attributes.push_back(a);
         }
+    } else if constexpr (std::is_same_v<PredicateType, ContourPredicate<T>>) {
+        pred.threshold = static_cast<T>(cfg.options.threshold);
+        if (!cfg.input.variables.empty()) pred.var_name = cfg.input.variables[0];
+        else if (!data.empty()) pred.var_name = data.begin()->first;
     } else if constexpr (std::is_same_v<PredicateType, ExactPVPredicate<T>>) {
         pred.use_multicomponent = true;
         if (data.find("uv") != data.end() && data.at("uv").dimf(0)==6) pred.vector_var_name="uv";
@@ -592,6 +614,13 @@ TrackingResults FeatureTrackerImpl<T>::execute_streaming_with_predicate(
     if(checkpoint_cb) checkpoint_cb(complex);
     std::cout<<"[Streaming] Found "<<complex.vertices.size()<<" feature vertices\n";
 
+    // Hardened classification for CriticalLines in streaming (best-effort: needs hessian)
+    if constexpr (std::is_same_v<PredicateType, CriticalLinePredicate<T>>) {
+        // Streaming currently does not retain per-slab hessian; classification deferred to non-streaming
+        // Predicate line_type filtering still applies via stored predicate if hessian were available
+        (void)spatial_dims; // avoid unused warning
+    }
+
     if((config_.feature==FeatureType::ApproxParallelVectors || config_.feature==FeatureType::SujadiHaimes || config_.feature==FeatureType::LevyDeganiSeginer) && config_.options.w2_threshold>0){
         std::cout<<"  Filtering by |W_2| < "<<config_.options.w2_threshold<<"...\n";
         std::vector<FeatureElement> filt; filt.reserve(complex.vertices.size());
@@ -639,6 +668,12 @@ TrackingResults FeatureTrackerImpl<T>::execute_with_predicate(
             predicate.attributes.push_back(w2_attr);
             std::cout << "  Automatically recording W_2 as attribute [slot 0]" << std::endl;
         }
+    }
+
+    else if constexpr (std::is_same_v<PredicateType, ContourPredicate<T>>) {
+        predicate.var_name = config_.input.variables.empty() ? data.begin()->first : config_.input.variables[0];
+        predicate.threshold = static_cast<T>(config_.options.threshold);
+        std::cout << "  Contour predicate: var=" << predicate.var_name << " threshold=" << predicate.threshold << std::endl;
     }
 
     // Initialize predicate for ExactPV
@@ -749,6 +784,23 @@ TrackingResults FeatureTrackerImpl<T>::execute_with_predicate(
 
     std::cout << "Found " << complex.vertices.size()
               << " feature vertices" << std::endl;
+
+    // Hardened classification for CriticalLines: interpolate Hessian and set type
+    if constexpr (std::is_same_v<PredicateType, CriticalLinePredicate<T>>) {
+        auto it = data.find("hessian");
+        if (it != data.end()) {
+            classify_critical_line_points(complex, it->second, mesh);
+            // Optional line_type filtering: ridge/valley vs all
+            if (predicate.line_type=="ridge" || predicate.line_type=="valley") {
+                uint32_t keep_type = (predicate.line_type=="ridge"?0:1);
+                size_t before = complex.vertices.size();
+                std::vector<FeatureElement> filt;
+                for(auto &v: complex.vertices) if(v.type==keep_type) filt.push_back(v);
+                complex.vertices.swap(filt);
+                std::cout<<"  CriticalLines filter line_type="<<predicate.line_type<<" : "<<complex.vertices.size()<<"/"<<before<<" kept"<<std::endl;
+            }
+        }
+    }
 
     return TrackingResults(complex);
 }

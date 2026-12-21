@@ -201,7 +201,7 @@ int vtkFTK2LevelSetFilter::ProcessImageData(vtkImageData* image, vtkPolyData* ou
     pts->SetPoint(i, p);
   }
 
-  vtkInfoMacro(<< "FTK2 level set (" << this->Isovalue << "): " << complex.vertices.size() << " points");
+  vtkDebugMacro(<< "FTK2 level set (" << this->Isovalue << "): " << complex.vertices.size() << " points");
   return 1;
 }
 
@@ -251,7 +251,7 @@ int vtkFTK2LevelSetFilter::ProcessUnstructuredGrid(vtkUnstructuredGrid* ug, vtkP
   int spatialDim = (cellDim == 2) ? 2 : 3;
   auto mesh = std::make_shared<ftk2::UnstructuredSimplicialMesh>(spatialDim, cellDim, coords, cells);
 
-  ftk::ndarray<double> sNd({static_cast<size_t>(npts)});
+  ftk::ndarray<double> sNd(std::vector<size_t>{static_cast<size_t>(npts)});
   for (vtkIdType pid = 0; pid < npts; ++pid) sNd.f(pid) = sArr->GetTuple1(pid);
 
   std::map<std::string, ftk::ndarray<double>> data;
@@ -267,7 +267,7 @@ int vtkFTK2LevelSetFilter::ProcessUnstructuredGrid(vtkUnstructuredGrid* ug, vtkP
   auto complex = engine.get_complex();
 
   FillLevelSetOutput(complex, *mesh, this->Isovalue, output);
-  vtkInfoMacro(<< "FTK2 level set (unstructured, isovalue=" << this->Isovalue << "): " << complex.vertices.size() << " points");
+  vtkDebugMacro(<< "FTK2 level set (unstructured, isovalue=" << this->Isovalue << "): " << complex.vertices.size() << " points");
   return 1;
 }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include <ftk2/numeric/eigen3x3.hpp>
 #include <ndarray/ndarray.hh>
 #include <vector>
 #include <cmath>
@@ -209,25 +210,22 @@ void compute_ridge_field(const ftk::ndarray<T>& scalar,
 }
 
 // ---------------------------------------------------------------------------
-// Simple 3x3 symmetric eigenvalue sign classification helper.
-// Returns: +1 valley-like (all non-negative major), -1 ridge-like, 0 mixed/saddle.
-// Full eigensolve is TODO; this uses trace+det heuristics + diagonal signs.
-// For MVP we expose this so predicate can optionally fill FeatureElement::type.
+// Hessian classification via eigenvalues (hardened).
+// Delegates to numeric/eigen3x3.hpp Jacobi eigensolver.
+// Returns: +1 valley (≥2 positive eigenvalues), -1 ridge (≥2 negative), 0 saddle/mixed.
+// See eigen3x3.hpp for Eberly justification and tolerance rationale.
 // ---------------------------------------------------------------------------
 template <typename T>
 inline int classify_hessian_ridge_valley(T Hxx,T Hyy,T Hzz,T Hxy,T Hxz,T Hyz)
 {
-    // Trace and cheap sign checks
-    T tr = Hxx+Hyy+Hzz;
-    // Determinant (for sign)
-    T det = Hxx*(Hyy*Hzz - Hyz*Hyz) - Hxy*(Hxy*Hzz - Hyz*Hxz) + Hxz*(Hxy*Hyz - Hyy*Hxz);
-    // If trace strongly negative and det negative-ish -> ridge; positive -> valley
-    // This is a placeholder — full Jacobi eigensolve should replace it.
-    if (tr < T(0) && Hxx < T(0) && Hyy < T(0)) return -1; // ridge-like
-    if (tr > T(0) && Hxx > T(0) && Hyy > T(0)) return  1; // valley-like
-    if (tr < T(0)) return -1;
-    if (tr > T(0)) return  1;
-    return 0;
+    return classify_hessian_eigen(Hxx, Hyy, Hzz, Hxy, Hxz, Hyz);
+}
+
+// Overload with Voigt array and optional eigenvalue output (for predicate wiring)
+template <typename T>
+inline int classify_hessian_ridge_valley(const T H[6], T evals_out[3]=nullptr, T evecs_out[3][3]=nullptr)
+{
+    return classify_hessian_eigen(H, evals_out, evecs_out);
 }
 
 } // namespace ftk2
