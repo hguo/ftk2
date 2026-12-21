@@ -62,17 +62,27 @@ This document tracks the implementation progress of FTK2's high-level API (Layer
 - **Examples**: `exact_pv_highlevel.yaml`, `exact_pv_synthetic_analytical.yaml`, `exact_pv_highlevel_example.cpp`
 - **Validation**: low-level 1068 punctures on 16³×3 match; config roundtrip PASS; 12/12 ctests
 
-### 🚧 Phase 2: Output Format Support (IN PROGRESS)
-- **Output types enum**: Discrete, Traced, Sliced, Intercepted
-- **Output formats**: Auto, Text, VTP, PVTP, JSON, Binary, HDF5
-- **OutputConfig updated**: Supports type and format specification
+### ✅ Output Writers (Dec 20, 2026 — 39d1198)
+- **OutputWriter**: `VTP`/`VTU`/`JSON`/`Text`/`Binary`/`HDF5` + sliced (per-timestep `%04d`)
+- **Auto-detect** format from extension; fallback text if VTK unavailable
+- **Dispatch**: `OutputWriter::write()` handles `OutputType::Sliced` + statistics sidecar
+- **Wired** into `FeatureTracker::write_results(Mesh&)` via extruded mesh time handling
+- **Examples**: `output_vtp.yaml`, `output_json.yaml`, `output_text.yaml`, `output_sliced.yaml`
 
-Still needed:
-- Implement output type enum conversion functions
-- Update YAML parsing for output configuration
-- Implement sliced output writer
-- Implement binary format writer
-- Implement HDF5 output writer
+### ✅ Scalar → Gradient (Dec 20, 2026 — 39d1198)
+- **Finite differences**: central interior, one-sided boundaries, `mesh.spacing` aware
+- **2D/3D dispatch**: `compute_gradient()` auto-detects nd/leading-1; `gradient.hpp` + `numeric/gradient.hpp` (hessian/ridge)
+- **Wired** into `preprocess_data(Scalar)` → `result["gradient"]` for `CriticalPointPredicate`
+- **Timestep fix**: `num_timesteps` inference mirrors `infer_dimension` (scalar has no component dim)
+- **Example**: `critical_point_scalar.yaml` (woven synthetic)
+
+### ✅ Critical Lines / Ridge-Valley MVP (Dec 20, 2026 — 39d1198)
+- **Model**: height-ridge `g=∇s`, `H=∇²s`, `W=g×Hg`, codim 2 fiber `W₀=W₁=0` (SoS)
+- **Predicate**: `CriticalLinePredicate<T>` (`critical_line_predicate.hpp`, 155 LOC)
+- **Ridge field**: `compute_gradient_3d_central` + `compute_hessian_3d_central` + `compute_ridge_field` + `build_ridge_field_map`
+- **Config**: `FeatureType::CriticalLines` aliases `ridge`/`valley`/`ridge_valley`
+- **Demo**: `critical_line_3d.cpp` (Gaussian ridge, 16³) — builds/runs; O(0) points on coarse grid expected, no crash = PASS
+- **Status**: SCAFFOLD/MVP — eigensolve classifier, unstructured gradient, GPU predicate are TODOs
 
 ## Examples Working
 
@@ -133,29 +143,26 @@ tracking:
 - **After**: Always use spacetime mesh
 - **Benefit**: Single code path, easier maintenance
 
-## Next Steps (Priority Order)
+## Next Steps (Priority Order — updated Dec 20, 2026)
 
-### Priority 1: Scalar → Gradient (finite differences)
-- Central differences on regular grids; mesh-based on unstructured
-- Enables `feature: critical_points` with `input: {type: scalar}` (currently throws)
-- Add `src/high_level/gradient.cpp` with 2D/3D kernels
+### Priority 1: Streaming Execution — Incremental Stitching (Phase 2-3)
+1. `execute_streaming()` slab-wise engine (2 timesteps in memory)
+2. Incremental union-find merge across slab boundaries
+3. Checkpointing + progress callbacks (partial in `feature_tracker.hpp`: `execute_streaming(progress_cb, checkpoint_cb)`)
 
-### Priority 2: Complete Streaming Execution
-1. Implement `execute_streaming()` method (slab-wise engine)
-2. Incremental manifold stitching across slabs (union-find merge)
-3. Real-time trajectory labeling + checkpointing
-
-### Priority 3: Output Writers
-- VTP/PVTP via VTK, sliced output, binary (FTK2 native), HDF5
-- Wire through `TrackingConfig::output.{type,format}`
-
-### Priority 4: GPU High-Level Dispatch
+### Priority 2: GPU High-Level Dispatch
 - Route `backend: cuda` through `execute_cuda_streaming()` with 2-timestep buffers
-- Benchmark vs CPU on 32³×10 tornado
+- Benchmark vs CPU on 32³×10 tornado; profile GPU manifold kernels
 
-### Deferred
-- Multi-component arrays in core: already handled via decomposition + 6-comp ExactPV concat
-- Critical Lines / Ridge-Valley: needs new predicate (codim 2 in 3D scalar)
+### Priority 3: Critical Lines — Harden MVP
+- Proper 3×3 symmetric eigensolve for ridge/valley classification (replace trace-heuristic)
+- Unstructured-mesh gradient (simplex-based), GPU predicate, FTK reference validation
+
+### Deferred / Done
+- ✅ Scalar → Gradient: done (39d1198)
+- ✅ Output Writers: done (39d1198)
+- ✅ Critical Lines MVP: scaffold done, hardening TODO
+- ✅ ExactPV high-level: done (453e45d)
 
 ## Documentation
 - ✅ STREAMING_EXECUTION.md - Streaming architecture design
@@ -171,7 +178,10 @@ tracking:
 2. `4ba270b` - Simplify: auto-derive dimensions, always use spacetime mesh
 3. `8f4312b` - Auto-derive mesh dimensions from data
 4. `1a1eaae` - Implement streaming execution foundation and auto-derive dimension
-5. (pending) - Add output format support (discrete/traced/sliced)
+5. `453e45d` - Integrate ExactPV into high-level API and stabilize test suite
+6. `62d77f4` - Docs: mark ExactPV DONE across all roadmaps
+7. `39d1198` - Parallel batch: gradient + critical lines + output writers + streaming scaffold (12/12 ctests)
+8. `af5bea3` - Timestep inference fix for scalar fields
 
 ## Performance Notes
 - **32³ × 10 timesteps** (tornado): ~60s on CPU (338k vertices)

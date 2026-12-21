@@ -30,6 +30,9 @@ Integrate the distributed-parallel CCL algorithm from arXiv:2003.02351.
 *   [x] **ExactPV High-Level API**: YAML `exact_parallel_vectors` via PairedVectors → 6-comp concat (Dec 20, 2026).
 *   [x] **Magnetic Flux Vortices (TDGL)**: Phase-angle based extraction on 2-simplices + high-level API (IEEE TVCG 2017).
 *   [x] **ApproxPV/Sujudi-Haimes/LDS**: Fiber-based approximation via W=U×V (cross_product.hpp).
+*   [x] **Scalar → Gradient**: Finite-difference (central/one-sided, spacing-aware) + hessian/ridge field (Dec 20, 2026, 39d1198).
+*   [x] **Output Writers**: VTP/VTU/JSON/Text/Binary/HDF5 + sliced + auto-format (Dec 20, 2026, 39d1198).
+*   [x] **Critical Lines MVP (Scaffold)**: `CriticalLinePredicate` (g×Hg fiber, codim 2, SoS) — eigensolve hardening TODO (Dec 20, 2026).
 *   [ ] **Consistent Manifold Orientation**: Rigorous orientation scheme for simplices (partial via SoS).
 *   [ ] **Robust Fixed-Point Arithmetic**: Replace hard-coded SoS quantization with a unified `FixedPoint` data type.
 *   [ ] **Stable Feature Flow Fields (Stable FFF)**: High-precision tracking via stable streamline integration (IEEE TVCG 2010).
