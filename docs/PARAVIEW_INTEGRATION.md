@@ -1,158 +1,103 @@
-# ParaView Integration Strategy
+# FTK2 ParaView Integration
 
-## Goal
-Enable interactive feature tracking directly in ParaView with FTK2 as the backend.
+## Overview
+FTK2 exposes its feature-tracking engines as VTK/ParaView filters:
+- `vtkFTK2CriticalPointFilter` — critical points (zeros of vector field) via `CriticalPointPredicate` + `SimplicialEngine`
+- `vtkFTK2LevelSetFilter` — isocontours/isosurfaces via `ContourPredicate`
 
-## Architecture
+Both filters support `vtkImageData` (regular grids) and `vtkUnstructuredGrid` (tri/tet meshes). ParaView tracking is built on top of the regular standalone VTK build; ParaView itself is optional.
 
-### 1. VTK Filter Architecture
+![FTK2 ParaView pipeline u2014 filters produce vtkPolyData for ParaView Render View](images/paraview_pipeline.png)
+*Placeholder: once the plugin is loaded, Filters → FTK2 → FTK2 Critical Points produces a `vtkPolyData` with `TrackID`/`Type`/`Scalar`/`Time` arrays.*
+
+## Build Instructions
+
+### Prerequisites
+- CMake >= 3.15, C++17 compiler
+- `ndarray` (with MPI/HDF5/netCDF/VTK as built at `/Users/guo.2154/local/...`)
+- yaml-cpp, VTK 9.4 (ParaView optional)
+- OpenMP (on macOS, `llvm-17.0.1` libomp)
+
+All local deps are auto-discovered via `CMAKE_PREFIX_PATH` hints in the top-level `CMakeLists.txt`. No manual `PATH`/`CC` overrides are required for the default build.
+
+### Default build (tests + core only, no examples/paraview/python)
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j8
+ctest --test-dir build -j4   # 12/12 tests pass
+```
+
+### Full build (examples + ParaView filters + Python bindings)
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DFTK_ENABLE_EXAMPLES=ON \
+  -DFTK_ENABLE_PARAVIEW=ON \
+  -DFTK_ENABLE_PYTHON=ON
+cmake --build build -j8
+ctest --test-dir build -j4   # 15/15 tests (includes paraview smoke test when VTK found)
+```
+
+### ParaView plugin mode (when ParaView is installed)
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DParaView_DIR=/path/to/paraview/lib/cmake/paraview-5.11 \
+  -DFTK_ENABLE_PARAVIEW=ON
+cmake --build build -j8
+# Produces: build/paraview/libFTK2ParaViewPlugin.so
+paraview --additional-plugins=build/paraview/libFTK2ParaViewPlugin.so
+```
+
+If `ParaView_DIR` is not set, `find_package(ParaView QUIET)` fails gracefully and the build falls back to standalone VTK filters:
+
+- `build/libftk2_vtk_filters.a` (`paraview/libftk2_vtk_filters.a` when built)
+- Smoke test `build/paraview/test_ftk2_vtk_filters` (requires `BUILD_TESTING=ON`) builds a tiny `vtkImageData`, runs both filters, and checks non-empty output. Run via `ctest -R test_ftk2_vtk_filters`.
+
+### Standalone VTK filters (no ParaView required)
+The paraview subdir checks `VTK_FOUND` before `ParaView_FOUND`:
+```
+if(ParaView_FOUND) -> paraview_add_plugin(FTK2ParaViewPlugin) with vtk.module
+elseif(VTK_FOUND) -> add_library(ftk2_vtk_filters STATIC ...)
+else()            -> message(STATUS "Neither ParaView nor VTK found — skipping")
+```
+So `find_package(ParaView QUIET)` never makes the main project fail.
+
+## ParaView State File
+`paraview/states/ftk2_demo.pvsm` is a minimal placeholder state. To generate a real one:
+1. `paraview --additional-plugins=build/paraview/libFTK2ParaViewPlugin.so`
+2. Open a dataset (e.g. Wavelet, or `.vti/.vtu`)
+3. Filters → FTK2 → FTK2 Critical Points (or FTK2 Level Set) → choose vector/scalar array, Isovalue, SoS quantization
+4. Apply → File → Save State → `ftk2_demo.pvsm`
+
+## Filter Properties (ServerManager XML: `paraview/FTK2Filters.xml`)
+- **VectorArrayName** (string, vectors domain) — vector field for critical points
+- **ScalarArrayName** (string, scalars domain) — optional scalar for classification / isovalue source
+- **Isovalue** (double) — level-set threshold (LevelSet filter)
+- **SOSQuantization** (double, default 1e6) — SoS tie-breaking granularity
+- **EnableTracking** (bool, advanced) — temporal stitching when input is time-varying
+
+Outputs are `vtkPolyData` with point data `TrackID` (int), `Type`/`Scalar`/`Isovalue` (float), `Time` (float), and cell connectivity (verts/lines/polys) derived from `FeatureComplex`.
+
+## Smoke Test
+`paraview/test_filters.cpp` (built as `test_ftk2_vtk_filters` when `BUILD_TESTING=ON` and VTK found):
+- Builds an 8×8 `vtkImageData` with vector field `(x-cx, y-cy)` and a scalar
+- Runs `vtkFTK2CriticalPointFilter` → expects 1 critical point at centre
+- Runs `vtkFTK2LevelSetFilter` (isovalue 0.5 on `x+y`) → expects non-empty contour
+- Both verify `TrackID` arrays are present
+
+## Architecture (for reference)
 ```
 vtkFTK2FeatureTracker (vtkPolyDataAlgorithm)
-  ├─ vtkFTK2CriticalPointTracker
-  ├─ vtkFTK2LevelsetTracker
-  ├─ vtkFTK2FiberTracker
-  └─ vtkFTK2ParticleTracer
+  ├─ vtkFTK2CriticalPointFilter  (CriticalPointPredicate)
+  └─ vtkFTK2LevelSetFilter       (ContourPredicate)
+          ↓
+SimplicialEngine<double, Predicate> (mesh + ndarray fields)
+          ↓
+FeatureComplex → vtkPolyData (points + TrackID/Type/Time + lines/polys)
 ```
 
-### 2. Plugin Components
-
-**Core Filter (`vtkFTK2FeatureTracker`):**
-- Input: `vtkUnstructuredGrid` (spatial) or `vtkTemporalDataSet` (spacetime)
-- Output: `vtkPolyData` (trajectories as lines/tubes)
-- Parameters:
-  - Feature type (critical points, levelsets, fibers)
-  - Field selection (vector/scalar)
-  - SoS quantization factor
-  - GPU acceleration toggle
-
-**Property Panel:**
-- Feature type dropdown
-- Field array selection
-- Threshold/parameter controls
-- Advanced options (SoS, threading)
-
-### 3. Implementation Steps
-
-#### Step 3.1: Create VTK Filter Base
-```cpp
-// paraview/vtkFTK2FeatureTracker.h
-class VTK_EXPORT vtkFTK2FeatureTracker : public vtkPolyDataAlgorithm {
-public:
-  static vtkFTK2FeatureTracker* New();
-  vtkTypeMacro(vtkFTK2FeatureTracker, vtkPolyDataAlgorithm);
-
-  // Feature type selection
-  vtkSetMacro(FeatureType, int);
-  vtkGetMacro(FeatureType, int);
-
-  // Field array name
-  vtkSetStringMacro(VectorFieldName);
-  vtkGetStringMacro(VectorFieldName);
-
-  // GPU acceleration
-  vtkSetMacro(UseGPU, bool);
-  vtkGetMacro(UseGPU, bool);
-
-protected:
-  int RequestData(vtkInformation*, vtkInformationVector**, vtkInformationVector*) override;
-  int FillInputPortInformation(int port, vtkInformation* info) override;
-
-private:
-  int FeatureType;
-  char* VectorFieldName;
-  bool UseGPU;
-};
-```
-
-#### Step 3.2: Bridge FTK2 Engine
-```cpp
-// Convert vtkUnstructuredGrid to FTK2 mesh
-auto mesh = ConvertVTKToFTK2(input);
-
-// Extract field data
-ndarray<double> field = ExtractVTKField(input, VectorFieldName);
-
-// Run FTK2 engine
-CriticalPointPredicate<3, double> pred;
-SimplicialEngine<double, CriticalPointPredicate<3, double>> engine(mesh, pred);
-engine.execute(data_map);
-
-// Convert results to vtkPolyData
-auto complex = engine.get_complex();
-output = ConvertFTK2ToVTK(complex, mesh);
-```
-
-#### Step 3.3: Create ParaView XML
-```xml
-<ServerManagerConfiguration>
-  <ProxyGroup name="filters">
-    <SourceProxy name="FTK2FeatureTracker" class="vtkFTK2FeatureTracker">
-      <Documentation>
-        Track features in vector/scalar fields using FTK2.
-      </Documentation>
-
-      <IntVectorProperty name="FeatureType"
-                        command="SetFeatureType"
-                        default_values="0">
-        <EnumerationDomain name="enum">
-          <Entry value="0" text="Critical Points"/>
-          <Entry value="1" text="Levelsets"/>
-          <Entry value="2" text="Fibers"/>
-        </EnumerationDomain>
-      </IntVectorProperty>
-
-      <StringVectorProperty name="VectorFieldName"
-                           command="SetVectorFieldName"
-                           number_of_elements="1">
-        <ArrayListDomain name="array_list" attribute_type="Vectors">
-          <RequiredProperties>
-            <Property name="Input" function="Input"/>
-          </RequiredProperties>
-        </ArrayListDomain>
-      </StringVectorProperty>
-
-      <IntVectorProperty name="UseGPU"
-                        command="SetUseGPU"
-                        default_values="0">
-        <BooleanDomain name="bool"/>
-      </IntVectorProperty>
-    </SourceProxy>
-  </ProxyGroup>
-</ServerManagerConfiguration>
-```
-
-#### Step 3.4: Build System
-```cmake
-# paraview/CMakeLists.txt
-find_package(ParaView REQUIRED)
-
-paraview_add_plugin(FTK2Plugin
-  VERSION "1.0"
-  SERVER_MANAGER_XML vtkFTK2FeatureTracker.xml
-  SERVER_MANAGER_SOURCES vtkFTK2FeatureTracker.cxx
-  MODULES FTK2::ftk2
-)
-```
-
-### 4. Testing Strategy
-- Test with ParaView's built-in datasets
-- Validate against FTK ParaView plugin results
-- Performance profiling with large datasets
-- User testing with domain scientists
-
-### 5. Documentation
-- Tutorial videos
-- Example workflows
-- API documentation
-- Troubleshooting guide
-
-## Timeline
-- Week 1-2: VTK filter base + data conversion
-- Week 3-4: ParaView plugin integration + XML
-- Week 5-6: Testing and optimization
-- Week 7-8: Documentation and examples
-
-## Dependencies
-- VTK >= 9.0
-- ParaView >= 5.10
-- CUDA (optional, for GPU acceleration)
+## Timeline / Dependencies
+- VTK >= 9.0, ParaView >= 5.10 (optional), CUDA optional
+- Weeks 1-2: VTK filter base + data conversion
+- Weeks 3-4: ParaView XML + plugin plumbing
+- Weeks 5-6: Testing/optimization
+- Weeks 7-8: Docs/examples

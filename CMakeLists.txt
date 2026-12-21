@@ -26,12 +26,20 @@ foreach(_p
     list(APPEND CMAKE_PREFIX_PATH "${_p}")
   endif()
 endforeach()
+# Ensure MPICH is found for ndarray's MPI dep: augment PATH and set hints
+if(EXISTS "/Users/guo.2154/local/mpich-5.0.0/bin/mpiexec")
+  if(NOT "$ENV{PATH}" MATCHES "mpich-5.0.0")
+    set(ENV{PATH} "/Users/guo.2154/local/mpich-5.0.0/bin:$ENV{PATH}")
+  endif()
+  set(MPI_HOME "/Users/guo.2154/local/mpich-5.0.0" CACHE PATH "MPI home")
+  set(MPI_ROOT "/Users/guo.2154/local/mpich-5.0.0" CACHE PATH "MPI root")
+endif()
 
 include(CheckLanguage)
 check_language(CUDA)
 if(CMAKE_CUDA_COMPILER)
     enable_language(CUDA)
-    find_package (CUDAToolkit)
+    find_package(CUDAToolkit)
     set(CMAKE_CUDA_STANDARD 17)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
     add_definitions(-DFTK_HAVE_CUDA=1)
@@ -89,10 +97,10 @@ add_subdirectory(src/high_level)
 enable_testing()
 add_subdirectory(tests)
 
-# Examples / ParaView / Python are optional and disabled for CI parity test
-# Enable manually: cmake -DFTK_ENABLE_EXAMPLES=ON etc.
+# Examples / ParaView / Python are optional and disabled by default for CI parity
+# Enable manually: cmake -DFTK_ENABLE_EXAMPLES=ON -DFTK_ENABLE_PARAVIEW=ON -DFTK_ENABLE_PYTHON=ON
 option(FTK_ENABLE_EXAMPLES "Build examples" OFF)
-option(FTK_ENABLE_PARAVIEW "Build ParaView filters" OFF)
+option(FTK_ENABLE_PARAVIEW "Build ParaView/VTK filters" OFF)
 option(FTK_ENABLE_PYTHON "Build Python bindings" OFF)
 if(FTK_ENABLE_EXAMPLES AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/CMakeLists.txt")
   add_subdirectory(examples)
