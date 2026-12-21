@@ -1,0 +1,63 @@
+# FTK2 Output Example: Auto-format detection roundtrip
+# Demonstrates OutputWriter::resolve_format() inferring format from file extension.
+# Set `format: auto` and let the writer choose based on `filename`.
+#
+# Run:
+#   ./build/examples/ftk2_high_level_tracking_test  # or via FeatureTracker API
+#   ./build/tests/ftk2_test_output_writer            # validates all writers
+#
+# The four variants below exercise each auto-detected format.
+# Pick one by uncommenting its `output` block.
+
+tracking:
+  feature: critical_points
+  dimension: 2
+  input:
+    type: scalar
+    variables: [scalar]
+    field_type: gradient
+  data:
+    source: stream
+    stream:
+      substreams:
+        - name: woven
+          format: synthetic
+          dimensions: [16, 16]
+          timesteps: 5
+          delta: 0.25
+          vars:
+            - name: scalar
+              dtype: float64
+  mesh:
+    type: regular
+  execution:
+    backend: cpu
+    precision: double
+
+  # --- Variant A: VTP (auto-detected) -> ParaView-ready PolyData ---
+  # To view: paraview /tmp/ftk2_roundtrip.vtp  (or double-click in ParaView)
+  output:
+    filename: /tmp/ftk2_roundtrip.vtp
+    format: auto
+    statistics: /tmp/ftk2_roundtrip_stats.json
+
+  # --- Variant B: JSON (auto-detected) ---
+  # output:
+  #   filename: /tmp/ftk2_roundtrip.json
+  #   format: auto
+
+  # --- Variant C: Text/CSV (auto-detected) ---
+  # output:
+  #   filename: /tmp/ftk2_roundtrip.txt
+  #   format: auto
+
+  # --- Variant D: Binary (auto-detected via .bin) ---
+  # output:
+  #   filename: /tmp/ftk2_roundtrip.bin
+  #   format: auto
+
+  # --- Variant E: Sliced (one file per timestep, auto-detected format) ---
+  # output:
+  #   type: sliced
+  #   filename: /tmp/ftk2_roundtrip_slice-%04d.vtp
+  #   format: auto

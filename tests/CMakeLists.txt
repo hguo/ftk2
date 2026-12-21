@@ -52,3 +52,15 @@ add_test(NAME test_hardening COMMAND ftk2_test_hardening)
 add_executable(ftk2_test_parity_stress test_parity_stress.cpp)
 target_link_libraries(ftk2_test_parity_stress PRIVATE ftk2)
 add_test(NAME test_parity_stress COMMAND ftk2_test_parity_stress)
+
+add_executable(ftk2_test_output_writer test_output_writer.cpp)
+target_link_libraries(ftk2_test_output_writer PRIVATE ftk2_high_level ftk2)
+add_test(NAME test_output_writer COMMAND ftk2_test_output_writer WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_executable(ftk2_test_streaming_parity test_streaming_parity.cpp)
+target_link_libraries(ftk2_test_streaming_parity PRIVATE ftk2 ftk2_high_level)
+add_test(NAME test_streaming_parity COMMAND ftk2_test_streaming_parity WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_executable(ftk2_test_critical_line test_critical_line.cpp)
+target_link_libraries(ftk2_test_critical_line PRIVATE ftk2)
+add_test(NAME test_critical_line COMMAND ftk2_test_critical_line WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
