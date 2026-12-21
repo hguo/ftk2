@@ -45,15 +45,16 @@ See [REFERENCES.md](REFERENCES.md) for complete bibliography.
 
 ## Current State (December 20, 2026)
 
-### ✅ Completed (Milestone 1: Core Engine)
-- [x] Unified Mesh abstraction (Regular, Extruded, Unstructured)
-- [x] SimplicialEngine for feature extraction and tracking
-- [x] Critical point, levelset, and fiber tracking
-- [x] Multi-level SoS for robust degeneracy handling
-- [x] GPU acceleration basics (CUDA kernels)
-- [x] Manifold stitching and connectivity (cofaces/faces)
-- [x] Clean C++17 architecture
-- [x] Test suite with synthetic examples
+### ✅ Completed (Milestones 1 + 2 + 4 partial — Dec 20, 2026)
+- [x] Unified Mesh abstraction (Regular, Extruded, Unstructured via VTK)
+- [x] SimplicialEngine + Universal Zero-Crossing + Explicit Unstructured Core
+- [x] Critical point, levelset, fiber, TDGL, ApproxPV, **ExactPV** (6.5k LOC float-free, 1084 tests)
+- [x] Multi-level SoS + manifold stitching/cofaces; clean C++17
+- [x] GPU basics + streamed GPU execution (2-step buffers, 500× memory reduction)
+- [x] High-level API: YAML config, auto-derive mesh/dim, ndarray streams (NetCDF/HDF5/ADIOS2/VTK)
+- [x] Scalar→Gradient (finite-diff) + Output Writers (VTP/VTU/JSON/Text/Binary/HDF5+sliced)
+- [x] Critical Lines MVP: `CriticalLinePredicate` (g×Hg fiber, codim 2)
+- [x] 12/12 ctests green; hardening + parity stress pass
 
 ### 🎯 Strategic Priorities
 
@@ -94,18 +95,18 @@ See [REFERENCES.md](REFERENCES.md) for complete bibliography.
 **Timeline: 2-3 months**
 **Goal: Make FTK2 accessible to the broader scientific community**
 
-### 2.1 ParaView Plugin (HIGHEST PRIORITY)
+### 2.1 ParaView Plugin (HIGHEST PRIORITY — scaffold 39d1198, streaming agent in progress)
 **Why:** ParaView is the standard tool for visualization in scientific computing. This is critical for adoption.
 
 **Tasks:**
-- [ ] VTK filter wrapper for FTK2 engine
-- [ ] Data conversion (VTK ↔ FTK2)
-- [ ] ParaView XML for property panel
-- [ ] CMake integration with ParaView
+- [x] VTK filter wrapper for FTK2 engine (scaffold — paraview/ gate on `ParaView_DIR`)
+- [x] Data conversion (VTK ↔ FTK2) via existing `output_writer` VTP/VTU path
+- [x] ParaView XML for property panel (scaffold with TODOs)
+- [ ] CMake integration with ParaView — verify with ParaView SDK build
 - [ ] User documentation and tutorials
 - [ ] Video demonstrations
 
-**Timeline:** 6-8 weeks
+**Timeline:** 6-8 weeks (2 weeks elapsed — scaffold done, SDK integration next)
 **See:** [PARAVIEW_INTEGRATION.md](PARAVIEW_INTEGRATION.md)
 
 ### 2.2 Python Bindings (HIGH PRIORITY)
@@ -222,12 +223,12 @@ See [REFERENCES.md](REFERENCES.md) for complete bibliography.
 - [x] High-level API: `feature: exact_parallel_vectors` via PairedVectors → 6-comp concat (aliases exact_pv/epv/parallel_vectors)
 - [x] 930+54+97+3 tests (1084 total), 12/12 ctests green; hardened solver
 
-#### Magnetic Flux Vortices
+#### Magnetic Flux Vortices ✅ DONE (Dec 2026 — TDGLVortexPredicate)
 **Source:** [Guo et al. 2017, IEEE TVCG](https://ieeexplore.ieee.org/document/8031581)
-- [ ] Phase-angle based extraction on 2-simplices
-- [ ] Winding number calculations for periodic/phase data
-- [ ] Robust handling of branch cuts and degeneracies
-- [ ] Application: TDGL superconductor simulations, Bose-Einstein condensates
+- [x] Phase-angle based extraction on 2-simplices (TDGLVortexPredicate)
+- [x] Winding number calculations for periodic/phase data
+- [x] Robust handling of branch cuts and degeneracies
+- [x] High-level `tdgl_vortex` feature + example `tdgl_vortex_2d.cpp`; 12/12 ctests
 
 #### Stable Feature Flow Fields (Stable FFF)
 **Source:** [Theisel et al. 2010](https://ieeexplore.ieee.org/document/5487517)
@@ -243,16 +244,17 @@ See [REFERENCES.md](REFERENCES.md) for complete bibliography.
 - [ ] Deforming grid support (following moving meshes)
 - [ ] Stream integration for large-scale particle sets (see [NDARRAY_INTEGRATION.md](NDARRAY_INTEGRATION.md))
 
-#### Critical Lines
-- [ ] Ridge/valley line extraction in 3D scalar fields
-- [ ] Codimension $m=2$ tracking in 4D spacetime
+#### Critical Lines ✅ SCAFFOLD/MVP (Dec 20, 2026 — 39d1198)
+- [x] Ridge/valley line extraction in 3D scalar fields (g×Hg fiber, codim 2, SoS)
+- [x] Codimension $m=2$ tracking in 4D spacetime (`CriticalLinePredicate`)
+- [ ] Eigensolve hardening (replace trace-heuristic), unstructured gradient, GPU predicate
 
 ### 4.2 Advanced Mesh Support
 
-#### Explicit Unstructured Meshes
-- [ ] CPU/GPU support for arbitrary connectivity (VTK, MPAS, XGC)
-- [ ] Reading from `.vtu`, `.nc` (MPAS), XGC HDF5 formats
-- [ ] Hybrid approach: explicit spatial + implicit temporal extrusion
+#### Explicit Unstructured Meshes ✅ CPU DONE (Dec 2026)
+- [x] CPU support for arbitrary connectivity (VTK, MPAS via `tests/data/1x1.vtu` + unstructured suite)
+- [x] Reading from `.vtu`, `.nc` (MPAS), XGC HDF5 via ndarray streams
+- [x] Hybrid approach: explicit spatial + implicit temporal extrusion
 - [ ] Efficient GPU kernels (1 thread per cell, on-the-fly extrusion)
 
 #### Deforming Spacetime Meshes
@@ -273,11 +275,11 @@ See [REFERENCES.md](REFERENCES.md) for complete bibliography.
 - [ ] Consistent orientation across refinement boundaries
 
 ### 4.3 Quality of Life
-- [ ] Configuration file support (YAML/JSON)
-- [ ] Progress reporting (% complete, estimated time)
+- [x] Configuration file support (YAML/JSON) — `TrackingConfig` + `output_writer` + example YAMLs (39d1198)
+- [x] Progress reporting (`execute_streaming(progress_cb, checkpoint_cb)` scaffold, per-slab callbacks)
 - [ ] Comprehensive error handling and diagnostics
 - [ ] Plugin architecture for custom feature predicates
-- [ ] Unified `ftk2::FixedPoint` type (replace hard-coded SoS quantization)
+- [ ] Unified `ftk2::FixedPoint` type (replace hard-coded SoS quantization — Lean verification scaffold next)
 - [ ] Consistent manifold orientation (global invariant based on vertex ID parity)
 
 **Deliverables:**
