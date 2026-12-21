@@ -4,6 +4,7 @@
 #include <ftk2/core/zero_crossing.hpp>
 #include <ftk2/core/sos.hpp>
 #include <ftk2/core/feature.hpp>
+#include <ftk2/numeric/fixed_point.hpp>
 #include <ftk2/numeric/parallel_vector_solver.hpp>
 #include <ndarray/ndarray.hh>
 #include <vector>
@@ -22,7 +23,13 @@ namespace ftk2 {
 template <int M, typename T = double>
 struct Predicate {
     static constexpr int codimension = M;
+    // Legacy SoS quantization scale (decimal).  New code should prefer
+    // FixedPointSoS::kScale (2^20 = 1,048,576) — see fixed_point.hpp and
+    // docs/FIXED_POINT_DESIGN.md.  Kept for backward compat; both represent
+    // the same ~1e6 quantization regime.
     double sos_q = 1000000.0;
+    static constexpr int64_t fixed_scale() { return FixedPointSoS::kScale; }
+    static constexpr int     fixed_scale_bits() { return FixedPointSoS::kScaleBits; }
 };
 
 // Forward declaration for device view
@@ -63,12 +70,28 @@ struct CriticalPointPredicate : public Predicate<M, T> {
     // Attributes to record at feature locations
     std::vector<AttributeSpec> attributes;
 
-    bool extract_it(const Simplex& s, const T values[M+1][M], FeatureElement& el, 
-                   const std::vector<const ftk::ndarray<T>*>& arrays = {}, const Mesh* mesh = nullptr) const 
+    bool use_fixed_point = false;
+    bool origin_inside_fixed(const T values[M+1][M], const uint64_t indices[M+1]) const {
+        if constexpr (M == 1) {
+            auto q0 = FixedPointSoS::quantize(static_cast<double>(values[0][0]));
+            auto q1 = FixedPointSoS::quantize(static_cast<double>(values[1][0]));
+            int s0 = q0.sign_sos(indices[0]);
+            int s1 = q1.sign_sos(indices[1]);
+            return s0 != s1;
+        } else {
+            double q = static_cast<double>(FixedPointSoS::kScale);
+            return sos::origin_inside<M, T>::check(values, indices, q);
+        }
+    }
+
+    bool extract_it(const Simplex& s, const T values[M+1][M], FeatureElement& el,
+                   const std::vector<const ftk::ndarray<T>*>& arrays = {}, const Mesh* mesh = nullptr) const
     {
         uint64_t indices[M + 1];
         for(int i=0; i<=M; ++i) indices[i] = s.vertices[i];
-        if (!sos::origin_inside<M, T>::check(values, indices, this->sos_q)) return false;
+        bool inside = use_fixed_point ? origin_inside_fixed(values, indices)
+                                      : sos::origin_inside<M, T>::check(values, indices, this->sos_q);
+        if (!inside) return false;
         
         T lambda[M + 1];
         if (!ZeroCrossingSolver<M, T>::solve(values, lambda)) return false; 

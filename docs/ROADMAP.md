@@ -34,7 +34,7 @@ Integrate the distributed-parallel CCL algorithm from arXiv:2003.02351.
 *   [x] **Output Writers**: VTP/VTU/JSON/Text/Binary/HDF5 + sliced + auto-format (Dec 20, 2026, 39d1198).
 *   [x] **Critical Lines MVP (Scaffold)**: `CriticalLinePredicate` (g×Hg fiber, codim 2, SoS) — eigensolve hardening TODO (Dec 20, 2026).
 *   [ ] **Consistent Manifold Orientation**: Rigorous orientation scheme for simplices (partial via SoS).
-*   [ ] **Robust Fixed-Point Arithmetic**: Replace hard-coded SoS quantization with a unified `FixedPoint` data type.
+*   [x] **Robust Fixed-Point Arithmetic (Scaffold)**: Unified `FixedPoint<T,Scale>` template (`numeric/fixed_point.hpp`), `CriticalPointPredicate` proof-of-migration, migration plan (`docs/FIXED_POINT_DESIGN.md`) — full SoS/ExactPV migration follows (Dec 20, 2026).
 *   [ ] **Stable Feature Flow Fields (Stable FFF)**: High-precision tracking via stable streamline integration (IEEE TVCG 2010).
 *   [ ] **Lagrangian Particle Tracer**: Pathline integration across mesh types.
 *   [ ] **Deforming Spacetime Mesh**: Non-linear extrusion (arXiv:2309.02677).

@@ -9,6 +9,7 @@
 #include <utility>
 #include <cfloat>
 #include <climits>
+#include <ftk2/numeric/fixed_point.hpp>
 
 // FTK_HOST_DEVICE macro (may already be defined by mesh.hpp)
 #ifndef FTK_HOST_DEVICE
@@ -666,6 +667,8 @@ FTK_HOST_DEVICE int solve_cubic_real_sos(const T P[4], T roots[3], const uint64_
 
 static constexpr int     QUANT_BITS  = 20;
 static constexpr int64_t QUANT_SCALE = int64_t(1) << QUANT_BITS;  // 1,048,576
+static_assert(QUANT_BITS == FixedPointSoS::kScaleBits && QUANT_SCALE == FixedPointSoS::kScale,
+              "QUANT_* must match FixedPointSoS");
 
 /**
  * @brief Quantize one floating-point value to int64_t.
