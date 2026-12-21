@@ -628,18 +628,88 @@ private:
         }
 
 #ifdef FTK_HAVE_MPI
-        // True MPI path: each rank handles one partition
+        // True MPI path: each rank handles one partition with async label propagation
         PartitionedMeshView view = PartitionedMeshView::create(reg_mesh_, rank_, spec_);
         auto pmesh = view.build_mesh();
         local_engine_ = std::make_unique<SimplicialEngine<T, PredicateType>>(pmesh, predicate_);
         local_engine_->execute(data, var_names);
         auto local_complex = local_engine_->get_complex();
 
-        // MPI reconciliation: exchange boundary labels
-        // (stub: single round, full implementation does async rounds)
+        // Build DistributedUnionFind from local active simplices
+        DistributedUnionFind<uint64_t> duf;
+        std::map<Simplex, IDType> simplex_to_node;
+        std::map<Simplex, uint64_t> simplex_to_tid;
+        for (auto& v : local_complex.vertices) {
+            IDType id = duf.add();
+            simplex_to_node[v.simplex] = id;
+            simplex_to_tid[v.simplex] = v.track_id;
+        }
+        // Intra-partition unions: same track_id
+        std::map<uint64_t, std::vector<IDType>> track_to_nodes;
+        for (auto& [s, id] : simplex_to_node) {
+            track_to_nodes[simplex_to_tid[s]].push_back(id);
+        }
+        for (auto& [tid, nodes] : track_to_nodes) {
+            for (size_t k = 1; k < nodes.size(); ++k) duf.unite(nodes[0], nodes[k]);
+        }
+
+        // Build local_labels: simplex hash -> current root label
+        auto build_local_labels = [&]() {
+            std::unordered_map<uint64_t, IDType> labels;
+            for (auto& [s, id] : simplex_to_node) {
+                labels[MpiSimplexLabel::hash_simplex(s)] = duf.find(id);
+            }
+            return labels;
+        };
+        auto local_labels = build_local_labels();
+
+        // Build BoundaryInfo and GhostLayer from local complex + partition view
+        BoundaryInfo boundary;
+        GhostLayer ghost;
+        int nbr_lo = (rank_ > 0) ? rank_ - 1 : -1;
+        int nbr_hi = (rank_ < n_ranks_ - 1) ? rank_ + 1 : -1;
+        for (auto& v : local_complex.vertices) {
+            bool is_boundary = false;
+            int neighbor = -1;
+            auto gc0 = reg_mesh_->id_to_grid_index(v.simplex.vertices[0]);
+            if (gc0.size() > (size_t)view.resolved_axis) {
+                uint64_t c = gc0[view.resolved_axis];
+                if (c >= view.ghost_lo && c < view.ghost_hi) {
+                    is_boundary = true;
+                    if (c < (uint64_t)view.part_offset && nbr_lo >= 0) neighbor = nbr_lo;
+                    else if (c >= (uint64_t)view.part_end && nbr_hi >= 0) neighbor = nbr_hi;
+                }
+            }
+            if (is_boundary && neighbor >= 0) {
+                uint64_t h = MpiSimplexLabel::hash_simplex(v.simplex);
+                boundary.boundary_simplices.push_back(v.simplex);
+                boundary.simplex_to_neighbors[h].insert(neighbor);
+                ghost.ghost_simplices.push_back(v.simplex);
+                ghost.ghost_owner[h] = neighbor;
+            }
+        }
+
+        // Iterative label propagation until convergence
+        int n_rounds = 0;
+        bool changed = true;
+        while (changed && n_rounds < 100) {
+            // Refresh labels after any unions from previous round
+            local_labels = build_local_labels();
+            changed = duf.propagate_mpi(boundary, ghost, local_labels, comm_);
+            n_rounds++;
+        }
+
+        // Count global components: owned nodes only, roots after convergence
+        std::set<IDType> roots;
+        for (auto& [s, id] : simplex_to_node) {
+            if (view.owns_simplex(s)) roots.insert(duf.find(id));
+        }
+
         merged_complex_ = local_complex;
-        recon_.converged = true;
-        recon_.n_rounds = 1;
+        recon_.n_global_components = roots.size();
+        recon_.n_cross_edges = boundary.boundary_simplices.size();
+        recon_.n_rounds = n_rounds;
+        recon_.converged = !changed; // converged when no more changes
 #endif
     }
 

@@ -271,15 +271,91 @@ public:
         MPI_Comm_size(comm, &n_ranks);
         if (n_ranks == 1) return false;
 
-        // This is a stub implementation sketch.  Full version would:
-        //  1. Pack MpiSimplexLabel for each boundary simplex
-        //  2. MPI_Isend to each neighbor, MPI_Irecv from each neighbor
-        //  3. On recv, for matching global_id call unite()
-        //  4. MPI_Waitall + check convergence flag via MPI_Allreduce
-        //
-        // For now report no change so callers can compile & test.
-        (void)boundary; (void)ghost; (void)local_labels;
-        return false;
+        // Collect neighbor ranks from boundary info
+        std::set<int> neighbors;
+        for (auto& [h, ranks] : boundary.simplex_to_neighbors) {
+            for (int r : ranks) neighbors.insert(r);
+        }
+        if (neighbors.empty()) return false;
+
+        // MPI datatype for MpiSimplexLabel
+        MPI_Datatype dtype = mpi_type_simplex_label();
+
+        // Phase 1: exchange label counts with each neighbor
+        std::map<int, int> send_count, recv_count;
+        for (int nbr : neighbors) {
+            int my_count = 0;
+            for (auto& s : boundary.boundary_simplices) {
+                auto h = MpiSimplexLabel::hash_simplex(s);
+                auto it = boundary.simplex_to_neighbors.find(h);
+                if (it != boundary.simplex_to_neighbors.end() && it->second.count(nbr)) {
+                    my_count++;
+                }
+            }
+            send_count[nbr] = my_count;
+            MPI_Sendrecv(&my_count, 1, MPI_INT, nbr, 0,
+                         &recv_count[nbr], 1, MPI_INT, nbr, 0,
+                         comm, MPI_STATUS_IGNORE);
+        }
+
+        // Phase 2: non-blocking label exchange with each neighbor
+        size_t n_nbrs = neighbors.size();
+        std::vector<MPI_Request> reqs(2 * n_nbrs);
+        std::vector<std::vector<MpiSimplexLabel>> send_bufs(n_nbrs);
+        std::vector<std::vector<MpiSimplexLabel>> recv_bufs(n_nbrs);
+
+        size_t i = 0;
+        for (int nbr : neighbors) {
+            // Build send buffer: labels for boundary simplices shared with this neighbor
+            auto& sbuf = send_bufs[i];
+            for (auto& s : boundary.boundary_simplices) {
+                auto h = MpiSimplexLabel::hash_simplex(s);
+                auto it = boundary.simplex_to_neighbors.find(h);
+                if (it != boundary.simplex_to_neighbors.end() && it->second.count(nbr)) {
+                    auto lit = local_labels.find(h);
+                    uint64_t label = (lit != local_labels.end()) ? lit->second : 0;
+                    sbuf.push_back(MpiSimplexLabel::from_simplex(s, label, rank));
+                }
+            }
+            // Post recv buffer
+            auto& rbuf = recv_bufs[i];
+            rbuf.resize(recv_count[nbr]);
+
+            MPI_Isend(sbuf.data(), send_count[nbr], dtype, nbr, 0, comm, &reqs[2*i]);
+            MPI_Irecv(rbuf.data(), recv_count[nbr], dtype, nbr, 0, comm, &reqs[2*i+1]);
+            ++i;
+        }
+
+        MPI_Waitall(reqs.size(), reqs.data(), MPI_STATUSES_IGNORE);
+        MPI_Type_free(&dtype);
+
+        // Process received labels: unite matching global ids
+        bool changed = false;
+        i = 0;
+        for (int nbr : neighbors) {
+            auto& rbuf = recv_bufs[i++];
+            for (auto& msg : rbuf) {
+                uint64_t gid = msg.global_id;
+                auto lit = local_labels.find(gid);
+                if (lit == local_labels.end()) continue;
+                IDType my_root = find(lit->second);
+                // Ensure remote label exists in our UF space
+                IDType remote_root = msg.local_label;
+                while (remote_root >= (IDType)parent_.size()) add();
+                remote_root = find(remote_root);
+                if (my_root != remote_root) {
+                    unite(my_root, remote_root);
+                    changed = true;
+                }
+            }
+        }
+
+        // Check convergence across all ranks via MPI_Allreduce
+        int changed_int = changed ? 1 : 0;
+        int global_changed = 0;
+        MPI_Allreduce(&changed_int, &global_changed, 1, MPI_INT, MPI_MAX, comm);
+
+        return global_changed != 0;
     }
 #endif
 
