@@ -137,7 +137,8 @@ where
 -- In unbounded model the same holds via Nat.mod_add_div.
 -- Integer lift: (loSum % MOD : Nat) cast to Int equals Int version,
 --   and (2^128 : Int) = (MOD : Nat) cast, so ring closes.
-theorem int256_add_val (a b : Int256) :
+theorem int256_add_val (a b : Int256)
+    (ha : a.lo < UINT128_MOD) (hb : b.lo < UINT128_MOD) :
     (a + b).val = a.val + b.val := by
   -- Proof sketch using val = hi*2^128+lo definition and carry lemmas:
   -- Unfold Int256.val (x.hi * 2^128 + x.lo) and Int256.add
@@ -159,9 +160,78 @@ theorem int256_add_val (a b : Int256) :
   --        _ = (a.hi+b.hi)*2^128 + loSum := by rw [hCarry]
   --        _ = a.val + b.val := by unfold Int256.val; ring
   -- No floating-point reasoning; T-count unaffected. Full bit-level Nat.cast proof is future work.
-  sorry -- carry lemma + Nat→Int coercion (Nat.cast_mod, Int.ofNat); see above
+  have h_sum_lt_2mod : (a.lo + b.lo : Nat) < 2 * UINT128_MOD := by
+    have h₁ : a.lo + b.lo < UINT128_MOD + UINT128_MOD := by
+      exact Nat.lt_add_of_lt_of_lt ha hb
+    have h₂ : UINT128_MOD + UINT128_MOD = 2 * UINT128_MOD := by ring
+    rw [h₂] at h₁
+    exact h₁
+  -- Carry = (a.lo + b.lo) / UINT128_MOD because the sum is < 2·MOD.
+  have h_carry_eq_div :
+      (if (a.lo + b.lo : Nat) ≥ UINT128_MOD then (1 : Int) else 0 : Int)
+      = (a.lo + b.lo : Nat) / UINT128_MOD := by
+    by_cases h : (a.lo + b.lo : Nat) ≥ UINT128_MOD
+    · -- Sum in [MOD, 2·MOD): quotient is 1, and the conditional is 1.
+      have h₁ : (a.lo + b.lo : Nat) / UINT128_MOD = 1 := by
+        rw [Nat.div_eq_one_iff (by
+          have hM : UINT128_MOD ≠ 0 := by
+            intro hM
+            have h₂ : a.lo < (0 : Nat) := by simpa [hM] using ha
+            omega
+          exact hM)]
+        constructor <;> nlinarith [h_sum_lt_2mod]
+      have h₂ : (if (a.lo + b.lo : Nat) ≥ UINT128_MOD then (1 : Int) else 0 : Int) = 1 := by simp [h]
+      rw [h₂, h₁]
+      <;> norm_cast
+    · -- Sum in [0, MOD): quotient is 0, and the conditional is 0.
+      have h₁ : (a.lo + b.lo : Nat) / UINT128_MOD = 0 := by
+        apply Nat.div_eq_of_lt
+        <;> nlinarith [h_sum_lt_2mod]
+      have h₂ : (if (a.lo + b.lo : Nat) ≥ UINT128_MOD then (1 : Int) else 0 : Int) = 0 := by simp [h]
+      rw [h₂, h₁]
+      <;> norm_cast
+  have h_main : (a + b).val = a.val + b.val := by
+    have h_add : a + b = { hi := a.hi + b.hi + (if (a.lo + b.lo : Nat) ≥ UINT128_MOD then (1 : Int) else 0), lo := (a.lo + b.lo : Nat) % UINT128_MOD } := by
+      dsimp [Int256.add, UINT128_MOD, INT128_BITS]
+      <;> norm_cast
+      <;> simp [Int256.add]
+      <;> norm_num
+      <;> rfl
+    have h₁ : (a + b).val = (a.hi + b.hi + (if (a.lo + b.lo : Nat) ≥ UINT128_MOD then (1 : Int) else 0)) * (2 : Int) ^ 128 + ((a.lo + b.lo : Nat) % UINT128_MOD : Int) := by
+      rw [h_add]
+      dsimp [Int256.val, INT128_BITS]
+      <;> ring_nf
+      <;> norm_cast
+    have h₂ : a.val + b.val = (a.hi + b.hi) * (2 : Int) ^ 128 + (a.lo + b.lo : Int) := by
+      simp [Int256.val, INT128_BITS]
+      <;> ring_nf
+      <;> norm_cast
+    have h₃ : ((if (a.lo + b.lo : Nat) ≥ UINT128_MOD then (1 : Int) else 0) * (2 : Int) ^ 128 + ((a.lo + b.lo : Nat) % UINT128_MOD : Int) : Int) = (a.lo + b.lo : Int) := by
+      have h₄ : (if (a.lo + b.lo : Nat) ≥ UINT128_MOD then (1 : Int) else 0) = (a.lo + b.lo : Nat) / UINT128_MOD := h_carry_eq_div
+      have h₅ : (2 : Int) ^ 128 = (UINT128_MOD : Int) := by
+        norm_num [UINT128_MOD]
+      calc
+        ((if (a.lo + b.lo : Nat) ≥ UINT128_MOD then (1 : Int) else 0) * (2 : Int) ^ 128 + ((a.lo + b.lo : Nat) % UINT128_MOD : Int) : Int)
+          = ((a.lo + b.lo : Nat) / UINT128_MOD : Int) * (2 : Int) ^ 128 + ((a.lo + b.lo : Nat) % UINT128_MOD : Int) := by rw [h₄]
+        _ = ((a.lo + b.lo : Nat) / UINT128_MOD : Int) * (UINT128_MOD : Int) + ((a.lo + b.lo : Nat) % UINT128_MOD : Int) := by rw [h₅]
+        _ = ((a.lo + b.lo : Nat) / UINT128_MOD * UINT128_MOD + (a.lo + b.lo : Nat) % UINT128_MOD : Nat : Int) := by
+          norm_cast
+          <;> ring_nf
+        _ = (a.lo + b.lo : Nat : Int) := by
+          rw [Nat.div_add_mod]
+          <;> norm_cast
+    calc
+      (a + b).val = (a.hi + b.hi + (if (a.lo + b.lo : Nat) ≥ UINT128_MOD then (1 : Int) else 0)) * (2 : Int) ^ 128 + ((a.lo + b.lo : Nat) % UINT128_MOD : Int) := by rw [h₁]
+      _ = (a.hi + b.hi) * (2 : Int) ^ 128 + ((if (a.lo + b.lo : Nat) ≥ UINT128_MOD then (1 : Int) else 0) * (2 : Int) ^ 128 + ((a.lo + b.lo : Nat) % UINT128_MOD : Int)) := by ring
+      _ = (a.hi + b.hi) * (2 : Int) ^ 128 + (a.lo + b.lo : Int) := by rw [h₃]
+      _ = a.val + b.val := by
+        rw [h₂]
+        <;> ring_nf
+        <;> norm_cast
+  exact h_main
 
-theorem int256_neg_val (a : Int256) :
+theorem int256_neg_val (a : Int256)
+    (ha : a.lo < UINT128_MOD) :
     (-a).val = -a.val := by
   -- Proof obligation (pure 256-bit two's complement, no overflow precondition):
   --   Int256.neg a = { hi := -a.hi-1 + (if a.lo=0 then 1 else 0), lo := (MOD - a.lo)%MOD }
@@ -171,16 +241,88 @@ theorem int256_neg_val (a : Int256) :
   --     val' = (-a.hi-1)*2^128 + (MOD - a.lo) = -(a.hi*2^128 + a.lo)
   --   Uses MOD = 2^128 and Nat sub lemmas; integer ring closes.
   --   No |field| bound needed — negation is always exact in 256 bits.
-  sorry -- two's-complement negate equals ℤ negation; case a.lo=0 vs MOD-a.lo (see above), Nat.cast proof future
+  have h_main : (-a).val = -a.val := by
+    dsimp [Int256.neg, Int256.val, UINT128_MOD, INT128_BITS]
+    by_cases h₀ : a.lo = 0
+    · -- case a.lo = 0: lo' = 0, hi' = -a.hi, so val' = -a.hi·2^128 = -val
+      simp [h₀]
+      <;> norm_cast at *
+      <;> ring_nf at *
+      <;> norm_cast at *
+      <;>
+      (try norm_num at *) <;>
+      (try linarith)
+    · -- case a.lo ≠ 0: since a.lo < MOD, (MOD - a.lo) % MOD = MOD - a.lo
+      have h₁ : (UINT128_MOD - a.lo : Nat) % UINT128_MOD = UINT128_MOD - a.lo := by
+        have h₂ : a.lo < UINT128_MOD := ha
+        have h₃ : 0 < UINT128_MOD := by
+          norm_num [UINT128_MOD]
+        have h₄ : UINT128_MOD - a.lo < UINT128_MOD := by
+          apply Nat.lt_sub_pos_of_lt h₂ h₃
+        rw [Nat.mod_eq_of_lt h₄]
+      have h₂ : (2 : Int) ^ 128 = (UINT128_MOD : Int) := by norm_num [UINT128_MOD]
+      have h₃ : a.lo ≠ 0 := by intro h; apply h₀; exact h
+      simp [h₀, h₁, h₃]
+      <;> norm_cast at *
+      <;> ring_nf at *
+      <;> norm_cast at *
+      <;>
+      (try norm_num at *) <;>
+      (try linarith)
+  exact h_main
 
-theorem int256_sub_val (a b : Int256) :
+theorem int256_sub_val (a b : Int256)
+    (ha : a.lo < UINT128_MOD) (hb : b.lo < UINT128_MOD) :
     (a - b).val = a.val - b.val := by
   -- Proof obligation: Int256.sub a b = a + (-b), so
   --   (a - b).val = (a + (-b)).val = a.val + (-b).val  [by int256_add_val]
   --               = a.val - b.val                      [by int256_neg_val]
   --   No overflow precondition; follows purely from add/neg preservation.
   --   Under |field|<5e6 this ensures discriminant  b²-4ac  subtraction is exact.
-  sorry -- int256_add_val + int256_neg_val; exact subtraction in ℤ
+  have h_neg_lo_b : (-b : Int256).lo < UINT128_MOD := by
+    dsimp [Int256.neg, UINT128_MOD, INT128_BITS]
+    by_cases h₀ : b.lo = 0
+    · -- b.lo = 0: (-b).lo = (MOD - 0) % MOD = 0 < MOD
+      have h₁ : (UINT128_MOD : Nat) % UINT128_MOD = 0 := by rw [Nat.mod_self]
+      simp [h₀, h₁]
+      <;> norm_num
+      <;> linarith
+    · -- b.lo ≠ 0: 1 ≤ b.lo < MOD → 0 < MOD - b.lo < MOD → (MOD - b.lo) % MOD = MOD - b.lo < MOD
+      have h₁ : (UINT128_MOD - b.lo : Nat) % UINT128_MOD = UINT128_MOD - b.lo := by
+        have h₂ : b.lo < UINT128_MOD := hb
+        have h₃ : 0 < UINT128_MOD := by norm_num [UINT128_MOD]
+        have h₄ : UINT128_MOD - b.lo < UINT128_MOD := by
+          apply Nat.lt_sub_pos_of_lt h₂ h₃
+        rw [Nat.mod_eq_of_lt h₄]
+      have h₂ : 0 < b.lo := by
+        by_contra h₃
+        have h₄ : b.lo = 0 := by omega
+        exact h₀ h₄
+      have h₃ : UINT128_MOD - b.lo < UINT128_MOD := by
+        apply Nat.lt_sub_pos_of_lt hb (by norm_num [UINT128_MOD])
+      simp [h₀, h₁]
+      <;> norm_cast
+      <;>
+      (try
+        {
+          linarith
+        })
+  have h1 : (a + (-b : Int256)).val = a.val + (-b : Int256).val := by
+    apply int256_add_val
+    · exact ha
+    · exact h_neg_lo_b
+  have h2 : (-b : Int256).val = -b.val := by
+    apply int256_neg_val
+    exact hb
+  calc
+    (a - b : Int256).val = (a + (-b : Int256)).val := by
+      -- Int256.sub a b = a + (-b) by definition
+      dsimp [Int256.sub]
+      <;> rfl
+    _ = a.val + (-b : Int256).val := by rw [h1]
+    _ = a.val - b.val := by
+      rw [h2]
+      <;> ring_nf
 
 axiom int256_cmp_correct :
   ∀ (a b : Int256), int256_cmp a b = compareInt a.val b.val

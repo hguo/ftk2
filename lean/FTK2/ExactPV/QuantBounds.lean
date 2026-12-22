@@ -159,10 +159,96 @@ theorem det3Int_abs_le_6_M3
     (a : Fin 3 → Fin 3 → Int) (M : Nat)
     (h : ∀ i j, (a i j).natAbs ≤ M) :
     (det3Int a).natAbs ≤ 6 * M ^ 3 := by
-  -- Expand det3Int into 6 signed terms: a₀₀a₁₁a₂₂, -a₀₀a₂₁a₁₂, ...
-  -- Each |term| ≤ M³; sum of 6 terms ≤ 6·M³ by triangle.
-  -- Formally: Int.natAbs_add_le, Int.natAbs_mul_le, etc.
-  sorry -- TODO: discharge with Int.natAbs lemmas; arithmetic skeleton complete
+  have h00 : (a 0 0).natAbs ≤ M := h 0 0
+  have h01 : (a 0 1).natAbs ≤ M := h 0 1
+  have h02 : (a 0 2).natAbs ≤ M := h 0 2
+  have h10 : (a 1 0).natAbs ≤ M := h 1 0
+  have h11 : (a 1 1).natAbs ≤ M := h 1 1
+  have h12 : (a 1 2).natAbs ≤ M := h 1 2
+  have h20 : (a 2 0).natAbs ≤ M := h 2 0
+  have h21 : (a 2 1).natAbs ≤ M := h 2 1
+  have h22 : (a 2 2).natAbs ≤ M := h 2 2
+  have A : Int := a 0 0 * (a 1 1 * a 2 2 - a 2 1 * a 1 2)
+  have B : Int := a 0 1 * (a 1 0 * a 2 2 - a 2 0 * a 1 2)
+  have C : Int := a 0 2 * (a 1 0 * a 2 1 - a 2 0 * a 1 1)
+  have h_det : det3Int a = A - B + C := by rfl
+  -- |a₁₁a₂₂ − a₂₁a₁₂| ≤ |a₁₁|·|a₂₂| + |a₂₁|·|a₁₂| ≤ M² + M² = 2·M²
+  have hP1 : (a 1 1 * a 2 2 - a 2 1 * a 1 2).natAbs ≤ 2 * M ^ 2 := by
+    calc
+      (a 1 1 * a 2 2 - a 2 1 * a 1 2).natAbs ≤ (a 1 1 * a 2 2).natAbs + (a 2 1 * a 1 2).natAbs := by
+        exact Int.natAbs_sub_le (a 1 1 * a 2 2) (a 2 1 * a 1 2)
+      _ = (a 1 1).natAbs * (a 2 2).natAbs + (a 2 1).natAbs * (a 1 2).natAbs := by
+        rw [Int.natAbs_mul, Int.natAbs_mul]
+      _ ≤ M * M + M * M := by
+        have h₁ : (a 1 1).natAbs * (a 2 2).natAbs ≤ M * M := Nat.mul_le_mul h11 h22
+        have h₂ : (a 2 1).natAbs * (a 1 2).natAbs ≤ M * M := Nat.mul_le_mul h21 h12
+        exact Nat.add_le_add h₁ h₂
+      _ = 2 * M ^ 2 := by ring_nf
+  -- |a₁₀a₂₂ − a₂₀a₁₂| ≤ 2·M²
+  have hP2 : (a 1 0 * a 2 2 - a 2 0 * a 1 2).natAbs ≤ 2 * M ^ 2 := by
+    calc
+      (a 1 0 * a 2 2 - a 2 0 * a 1 2).natAbs ≤ (a 1 0 * a 2 2).natAbs + (a 2 0 * a 1 2).natAbs := by
+        exact Int.natAbs_sub_le (a 1 0 * a 2 2) (a 2 0 * a 1 2)
+      _ = (a 1 0).natAbs * (a 2 2).natAbs + (a 2 0).natAbs * (a 1 2).natAbs := by
+        rw [Int.natAbs_mul, Int.natAbs_mul]
+      _ ≤ M * M + M * M := by
+        have h₁ : (a 1 0).natAbs * (a 2 2).natAbs ≤ M * M := Nat.mul_le_mul h10 h22
+        have h₂ : (a 2 0).natAbs * (a 1 2).natAbs ≤ M * M := Nat.mul_le_mul h20 h12
+        exact Nat.add_le_add h₁ h₂
+      _ = 2 * M ^ 2 := by ring_nf
+  -- |a₁₀a₂₁ − a₂₀a₁₁| ≤ 2·M²
+  have hP3 : (a 1 0 * a 2 1 - a 2 0 * a 1 1).natAbs ≤ 2 * M ^ 2 := by
+    calc
+      (a 1 0 * a 2 1 - a 2 0 * a 1 1).natAbs ≤ (a 1 0 * a 2 1).natAbs + (a 2 0 * a 1 1).natAbs := by
+        exact Int.natAbs_sub_le (a 1 0 * a 2 1) (a 2 0 * a 1 1)
+      _ = (a 1 0).natAbs * (a 2 1).natAbs + (a 2 0).natAbs * (a 1 1).natAbs := by
+        rw [Int.natAbs_mul, Int.natAbs_mul]
+      _ ≤ M * M + M * M := by
+        have h₁ : (a 1 0).natAbs * (a 2 1).natAbs ≤ M * M := Nat.mul_le_mul h10 h21
+        have h₂ : (a 2 0).natAbs * (a 1 1).natAbs ≤ M * M := Nat.mul_le_mul h20 h11
+        exact Nat.add_le_add h₁ h₂
+      _ = 2 * M ^ 2 := by ring_nf
+  -- |A| = |a₀₀|·|P₁| ≤ M · (2·M²) = 2·M³
+  have hTA : A.natAbs ≤ 2 * M ^ 3 := by
+    calc
+      A.natAbs = (a 0 0 * (a 1 1 * a 2 2 - a 2 1 * a 1 2)).natAbs := by rfl
+      _ = (a 0 0).natAbs * (a 1 1 * a 2 2 - a 2 1 * a 1 2).natAbs := by rw [Int.natAbs_mul]
+      _ ≤ M * (2 * M ^ 2) := by
+        exact Nat.mul_le_mul h00 hP1
+      _ = 2 * M ^ 3 := by ring_nf
+  -- |B| ≤ 2·M³
+  have hTB : B.natAbs ≤ 2 * M ^ 3 := by
+    calc
+      B.natAbs = (a 0 1 * (a 1 0 * a 2 2 - a 2 0 * a 1 2)).natAbs := by rfl
+      _ = (a 0 1).natAbs * (a 1 0 * a 2 2 - a 2 0 * a 1 2).natAbs := by rw [Int.natAbs_mul]
+      _ ≤ M * (2 * M ^ 2) := by
+        exact Nat.mul_le_mul h01 hP2
+      _ = 2 * M ^ 3 := by ring_nf
+  -- |C| ≤ 2·M³
+  have hTC : C.natAbs ≤ 2 * M ^ 3 := by
+    calc
+      C.natAbs = (a 0 2 * (a 1 0 * a 2 1 - a 2 0 * a 1 1)).natAbs := by rfl
+      _ = (a 0 2).natAbs * (a 1 0 * a 2 1 - a 2 0 * a 1 1).natAbs := by rw [Int.natAbs_mul]
+      _ ≤ M * (2 * M ^ 2) := by
+        exact Nat.mul_le_mul h02 hP3
+      _ = 2 * M ^ 3 := by ring_nf
+  -- |A − B + C| ≤ |A| + |B| + |C| ≤ 6·M³
+  have h_triangle : (A - B + C).natAbs ≤ A.natAbs + B.natAbs + C.natAbs := by
+    calc
+      (A - B + C).natAbs ≤ (A - B).natAbs + C.natAbs := by
+        exact Int.natAbs_add_le (A - B) C
+      _ ≤ (A.natAbs + B.natAbs) + C.natAbs := by
+        have h₁ : (A - B).natAbs ≤ A.natAbs + B.natAbs := by
+          exact Int.natAbs_sub_le A B
+        exact Nat.add_le_add h₁ (le_refl C.natAbs)
+      _ = A.natAbs + B.natAbs + C.natAbs := by ring
+  calc
+    (det3Int a).natAbs = (A - B + C).natAbs := by rw [h_det]
+    _ ≤ A.natAbs + B.natAbs + C.natAbs := by exact h_triangle
+    _ ≤ (2 * M ^ 3 : ℕ) + (2 * M ^ 3 : ℕ) + (2 * M ^ 3 : ℕ) := by
+      -- each |A|, |B|, |C| ≤ 2·M³
+      exact add_le_add (add_le_add hTA hTB) hTC
+    _ = 6 * M ^ 3 := by ring_nf
 
 /-- Main ℤ overflow-free theorem — derived from `det3Int_abs_le_6_M3` + Nat bound. -/
 theorem det3_quant_overflow_free

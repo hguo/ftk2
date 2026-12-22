@@ -967,7 +967,9 @@ public:
         // Assign unique track_id per root (use root ID directly)
         std::set<uint64_t> unique_roots;
         for (auto const& [s, original_id] : active_nodes_) {
-            IDType canonical_id = canonical_active_nodes.at(s);
+            auto cit = canonical_active_nodes.find(s);
+            if (cit == canonical_active_nodes.end()) continue; // ghost-only node, not local
+            IDType canonical_id = cit->second;
             uint64_t root = uf_.find(canonical_id);
             unique_roots.insert(root);
         }
@@ -975,10 +977,16 @@ public:
 
         std::map<IDType, uint32_t> node_to_stable_idx;
         for (const auto& s : sorted_active_simplices) {
-            IDType original_id = active_nodes_.at(s);
-            IDType canonical_id = canonical_active_nodes.at(s);
+            auto ait = active_nodes_.find(s);
+            if (ait == active_nodes_.end()) continue; // ghost-only node, not local
+            IDType original_id = ait->second;
+            auto cit = canonical_active_nodes.find(s);
+            if (cit == canonical_active_nodes.end()) continue; // ghost-only node, not local
+            IDType canonical_id = cit->second;
             uint64_t root = uf_.find(canonical_id);
-            FeatureElement el = node_elements_.at(original_id);
+            auto nit = node_elements_.find(original_id);
+            if (nit == node_elements_.end()) continue; // ghost-only node, not local
+            FeatureElement el = nit->second;
             el.track_id = root;  // Use root ID as track_id
             node_to_stable_idx[original_id] = complex.vertices.size();
             complex.vertices.push_back(el);
@@ -987,10 +995,16 @@ public:
         for (int dim = 1; dim <= 3; ++dim) {
             if (!manifold_simplices_[dim].empty()) {
                 FeatureComplex::SimplexIndices conn; conn.dimension = dim;
+                bool any = false;
                 for (auto const& nodes : manifold_simplices_[dim]) {
-                    for (IDType nid : nodes) conn.indices.push_back(node_to_stable_idx.at(nid));
+                    for (IDType nid : nodes) {
+                        auto sit = node_to_stable_idx.find(nid);
+                        if (sit == node_to_stable_idx.end()) continue; // not a local active node
+                        conn.indices.push_back(sit->second);
+                        any = true;
+                    }
                 }
-                complex.connectivity.push_back(conn);
+                if (any) complex.connectivity.push_back(conn);
             }
         }
         complex.sort();

@@ -271,82 +271,65 @@ public:
         MPI_Comm_size(comm, &n_ranks);
         if (n_ranks == 1) return false;
 
-        // Collect neighbor ranks from boundary info
+        // Collect neighbor ranks from boundary info (used only to decide which
+        // local boundary simplices are eligible for exchange).
         std::set<int> neighbors;
         for (auto& [h, ranks] : boundary.simplex_to_neighbors) {
             for (int r : ranks) neighbors.insert(r);
         }
-        if (neighbors.empty()) return false;
+        // NOTE: do NOT return early when neighbors is empty — every rank must
+        // reach the MPI_Allgatherv + MPI_Allreduce collectives below, otherwise
+        // ranks that do have neighbors will block forever (collective deadlock).
 
         // MPI datatype for MpiSimplexLabel
         MPI_Datatype dtype = mpi_type_simplex_label();
 
-        // Phase 1: exchange label counts with each neighbor
-        std::map<int, int> send_count, recv_count;
-        for (int nbr : neighbors) {
-            int my_count = 0;
-            for (auto& s : boundary.boundary_simplices) {
-                auto h = MpiSimplexLabel::hash_simplex(s);
-                auto it = boundary.simplex_to_neighbors.find(h);
-                if (it != boundary.simplex_to_neighbors.end() && it->second.count(nbr)) {
-                    my_count++;
-                }
-            }
-            send_count[nbr] = my_count;
-            MPI_Sendrecv(&my_count, 1, MPI_INT, nbr, 0,
-                         &recv_count[nbr], 1, MPI_INT, nbr, 0,
-                         comm, MPI_STATUS_IGNORE);
+        // Phase 1: pack this rank's boundary simplex labels into a flat buffer.
+        // Only simplices shared with at least one neighbor are sent.
+        std::vector<MpiSimplexLabel> local_packed;
+        for (auto& s : boundary.boundary_simplices) {
+            auto h = MpiSimplexLabel::hash_simplex(s);
+            auto it = boundary.simplex_to_neighbors.find(h);
+            if (it == boundary.simplex_to_neighbors.end() || it->second.empty())
+                continue; // not shared with any neighbor
+            auto lit = local_labels.find(h);
+            uint64_t label = (lit != local_labels.end()) ? lit->second : 0;
+            local_packed.push_back(MpiSimplexLabel::from_simplex(s, label, rank));
+        }
+        int local_count = (int)local_packed.size();
+
+        // Phase 2: symmetric Allgatherv — every rank sends to and receives from
+        // every other rank. No pairwise Isend/Irecv, so no asymmetric deadlock.
+        std::vector<int> all_counts(n_ranks);
+        MPI_Allgather(&local_count, 1, MPI_INT, all_counts.data(), 1, MPI_INT, comm);
+
+        std::vector<int> displacements(n_ranks, 0);
+        int total = 0;
+        for (int i = 0; i < n_ranks; ++i) {
+            displacements[i] = total;
+            total += all_counts[i];
         }
 
-        // Phase 2: non-blocking label exchange with each neighbor
-        size_t n_nbrs = neighbors.size();
-        std::vector<MPI_Request> reqs(2 * n_nbrs);
-        std::vector<std::vector<MpiSimplexLabel>> send_bufs(n_nbrs);
-        std::vector<std::vector<MpiSimplexLabel>> recv_bufs(n_nbrs);
-
-        size_t i = 0;
-        for (int nbr : neighbors) {
-            // Build send buffer: labels for boundary simplices shared with this neighbor
-            auto& sbuf = send_bufs[i];
-            for (auto& s : boundary.boundary_simplices) {
-                auto h = MpiSimplexLabel::hash_simplex(s);
-                auto it = boundary.simplex_to_neighbors.find(h);
-                if (it != boundary.simplex_to_neighbors.end() && it->second.count(nbr)) {
-                    auto lit = local_labels.find(h);
-                    uint64_t label = (lit != local_labels.end()) ? lit->second : 0;
-                    sbuf.push_back(MpiSimplexLabel::from_simplex(s, label, rank));
-                }
-            }
-            // Post recv buffer
-            auto& rbuf = recv_bufs[i];
-            rbuf.resize(recv_count[nbr]);
-
-            MPI_Isend(sbuf.data(), send_count[nbr], dtype, nbr, 0, comm, &reqs[2*i]);
-            MPI_Irecv(rbuf.data(), recv_count[nbr], dtype, nbr, 0, comm, &reqs[2*i+1]);
-            ++i;
-        }
-
-        MPI_Waitall(reqs.size(), reqs.data(), MPI_STATUSES_IGNORE);
+        std::vector<MpiSimplexLabel> all_labels(total);
+        MPI_Allgatherv(local_packed.data(), local_count, dtype,
+                       all_labels.data(), all_counts.data(), displacements.data(),
+                       dtype, comm);
         MPI_Type_free(&dtype);
 
-        // Process received labels: unite matching global ids
+        // Process received labels: unite matching global ids (skip own labels)
         bool changed = false;
-        i = 0;
-        for (int nbr : neighbors) {
-            auto& rbuf = recv_bufs[i++];
-            for (auto& msg : rbuf) {
-                uint64_t gid = msg.global_id;
-                auto lit = local_labels.find(gid);
-                if (lit == local_labels.end()) continue;
-                IDType my_root = find(lit->second);
-                // Ensure remote label exists in our UF space
-                IDType remote_root = msg.local_label;
-                while (remote_root >= (IDType)parent_.size()) add();
-                remote_root = find(remote_root);
-                if (my_root != remote_root) {
-                    unite(my_root, remote_root);
-                    changed = true;
-                }
+        for (auto& msg : all_labels) {
+            if (msg.owner_rank == rank) continue; // skip own labels
+            uint64_t gid = msg.global_id;
+            auto lit = local_labels.find(gid);
+            if (lit == local_labels.end()) continue;
+            IDType my_root = find(lit->second);
+            IDType remote_root = msg.local_label;
+            while (remote_root >= (IDType)parent_.size()) add();
+            remote_root = find(remote_root);
+            if (my_root != remote_root) {
+                unite(my_root, remote_root);
+                changed = true;
             }
         }
 

@@ -333,8 +333,8 @@ theorem even_T_closed_list {tets : List Tet} (C : ClosedComplex) (h : C.tets = t
 theorem odd_T_impossible (C : ClosedComplex) :
     ¬ Odd (totalTetPunctures C) := by
   have heven := totalTetPunctures_even C
-  -- Even and Odd are exclusive (Nat parity)
-  sorry -- arithmetic lemma: Even n → ¬ Odd n (Nat.not_odd_iff_even)
+  -- Even and Odd are exclusive (Nat parity): Even n ↔ ¬ Odd n
+  exact Nat.even_iff_not_odd.mp heven
 
 -- D01/D00 owner does not affect parity: dedup is within triangle, doubling is across tets
 axiom owner_dedup_preserves_double_count (C : ClosedComplex) :

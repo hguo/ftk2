@@ -78,6 +78,9 @@ if(FTK_ENABLE_MPI AND MPI_FOUND)
     target_compile_definitions(ftk2 PUBLIC FTK_HAVE_MPI=1)
 endif()
 
+# Numeric kernels (CUDA-accelerated unstructured gradient, etc.)
+add_subdirectory(src/numeric)
+
 # IO library (Layer 1.5) - feature complex output writers
 add_subdirectory(src/io)
 

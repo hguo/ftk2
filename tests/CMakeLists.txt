@@ -29,6 +29,10 @@ add_executable(ftk2_test_unstructured test_unstructured.cpp)
 target_link_libraries(ftk2_test_unstructured PRIVATE ftk2)
 add_test(NAME test_unstructured COMMAND ftk2_test_unstructured WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
+add_executable(ftk2_test_unstructured_cuda test_unstructured_gradient_cuda.cpp)
+target_link_libraries(ftk2_test_unstructured_cuda PRIVATE ftk2)
+add_test(NAME test_unstructured_cuda COMMAND ftk2_test_unstructured_cuda WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
 add_executable(ftk2_test_3d_cp test_3d_cp.cpp)
 target_link_libraries(ftk2_test_3d_cp PRIVATE ftk2)
 add_test(NAME test_3d_cp COMMAND ftk2_test_3d_cp)
