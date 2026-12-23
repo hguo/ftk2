@@ -32,13 +32,12 @@ struct UnstructuredGradientDeviceData {
 // CSR neighbour list, forms the local least-squares normal equations and
 // solves the 1x1 / 2x2 / 3x3 system (exact for linear fields).
 // ---------------------------------------------------------------------------
+namespace detail {
 #if FTK_HAVE_CUDA && defined(__CUDACC__)
 __global__ void compute_gradient_unstructured_cuda_kernel(
     UnstructuredGradientDeviceData data,
     double* grad_out); // [spatial_dim * n_verts], grad_out[c*n_verts + v]
 #endif
-
-namespace detail {
 
 // Double-precision backend. Implemented in the .cu when CUDA is available,
 // otherwise falls back to the CPU implementation (see the #if !FTK_HAVE_CUDA

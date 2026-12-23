@@ -665,8 +665,10 @@ FTK_HOST_DEVICE int solve_cubic_real_sos(const T P[4], T roots[3], const uint64_
 // 2^QUANT_BITS.  All intermediate quantities in Subtasks 2–5 stay within 127
 // bits for M ≤ 10^6, which covers all practical simulation fields.
 
-static constexpr int     QUANT_BITS  = 20;
-static constexpr int64_t QUANT_SCALE = int64_t(1) << QUANT_BITS;  // 1,048,576
+static constexpr int     QUANT_BITS  = FixedPointSoS::kScaleBits;
+static constexpr int64_t QUANT_SCALE = FixedPointSoS::kScale;  // 1,048,576 = 2^20
+static_assert(QUANT_BITS == 20 && QUANT_SCALE == (int64_t(1) << 20),
+              "QUANT_* must be 20 / 2^20 for tri ExactPV");
 static_assert(QUANT_BITS == FixedPointSoS::kScaleBits && QUANT_SCALE == FixedPointSoS::kScale,
               "QUANT_* must match FixedPointSoS");
 
@@ -679,7 +681,8 @@ static_assert(QUANT_BITS == FixedPointSoS::kScaleBits && QUANT_SCALE == FixedPoi
  * six significant decimal digits — sufficient for most physical field data.
  */
 FTK_HOST_DEVICE inline int64_t quant(double x) {
-    return static_cast<int64_t>(pvs_llround(x * static_cast<double>(QUANT_SCALE)));
+    // Single source of truth: FixedPointSoS (2^20) — no duplicate scale logic.
+    return FixedPointSoS::quantize(x).raw;
 }
 
 /**
@@ -709,13 +712,16 @@ FTK_HOST_DEVICE void quantize_field_3x3(const T V[3][3], int64_t Vq[3][3]) {
 //
 // Future: switch to __int256 for full 20-bit precision.
 
-static constexpr int     QUANT_BITS_TET  = 16;
-static constexpr int64_t QUANT_SCALE_TET = int64_t(1) << QUANT_BITS_TET;  // 65,536
+static constexpr int     QUANT_BITS_TET  = FixedPointTet::kScaleBits;
+static constexpr int64_t QUANT_SCALE_TET = FixedPointTet::kScale;  // 65,536 = 2^16
 static_assert(QUANT_BITS == 20 && QUANT_BITS_TET == 16,
               "QB split 20/16 required: tri 20 → |P|≤2^93 borderline, tet 16 → |P|≤2^75 safe for __int128 2^127; see overflow analysis § QUANT_BITS");
+static_assert(QUANT_BITS_TET == FixedPointTet::kScaleBits && QUANT_SCALE_TET == FixedPointTet::kScale,
+              "QUANT_*_TET must match FixedPointTet (single source of truth)");
 
 FTK_HOST_DEVICE inline int64_t quant_tet(double x) {
-    return static_cast<int64_t>(pvs_llround(x * static_cast<double>(QUANT_SCALE_TET)));
+    // Single source of truth: FixedPointTet (2^16) — no duplicate scale logic.
+    return FixedPointTet::quantize(x).raw;
 }
 
 template <typename T>
