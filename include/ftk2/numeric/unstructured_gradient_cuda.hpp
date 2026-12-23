@@ -26,6 +26,7 @@ struct UnstructuredGradientDeviceData {
     uint64_t n_verts;
 };
 
+namespace detail {
 // ---------------------------------------------------------------------------
 // CUDA kernel declaration (defined in the .cu, compiled only by nvcc).
 // One thread per vertex; each thread gathers its 1-ring neighbours from the
@@ -37,8 +38,6 @@ __global__ void compute_gradient_unstructured_cuda_kernel(
     UnstructuredGradientDeviceData data,
     double* grad_out); // [spatial_dim * n_verts], grad_out[c*n_verts + v]
 #endif
-
-namespace detail {
 
 // Double-precision backend. Implemented in the .cu when CUDA is available,
 // otherwise falls back to the CPU implementation (see the #if !FTK_HAVE_CUDA
