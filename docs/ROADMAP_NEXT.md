@@ -88,6 +88,42 @@ publish benchmarks, and cut a tagged release.
 * **GPU speedup:** regular 128³×100 and unstructured W7-X slice, CPU vs `execute_cuda_streaming`.
 * **MPI weak scaling:** regular 64³ per rank, P=1..16, report `propagate_mpi` rounds + Allgatherv cost.
 
+#### 6.2.1 Baseline (Dec 23 2026, `m6-benchmarks` scaffolding, `/scratch/hguo/build-m6bench`)
+
+Tooling: `benchmarks/bench_deforming_throughput.cpp` (20×20/40×40/80×80 identity+sheared, CSV) and
+`benchmarks/bench_fff_scaling.cpp` (32³×8, 64³×8, CSV). Build: `cmake -DFTK_ENABLE_BENCHMARKS=ON -DCMAKE_CUDA_COMPILER=nvcc -DCMAKE_CUDA_ARCHITECTURES=80 -Dndarray_DIR=... -DVTK_DIR=... -Dyaml-cpp_DIR=...`. Integer-topology only; no float topology.
+
+Paper ref CGF 2025 Table 1: **339k tets / 0.45 s = 753k tets/s** on 57k nodes (ITER single slab, sheared).
+
+Quick run (Release, GCC 13.3, EPYC, `build-m6bench`):
+
+| Grid (Nx×Ny) | Mode     | N_nodes | N_tets | t_avg    | tets/s   | % paper | us/tet |
+|--------------|----------|---------|--------|----------|----------|---------|--------|
+| 20×20        | identity | 400     | 2166   | 2.91 ms  | 745,405  | 98.9%   | 1.34   |
+| 20×20        | sheared  | 400     | 2166   | 170 ms   | 12,675   | 1.7%    | 78.9   |
+| 40×40        | identity | 1,600   | 9126   | 12.4 ms  | 733,105  | 97.3%   | 1.36   |
+| 40×40        | sheared  | 1,600   | 9126   | 2,431 ms | 3,754    | 0.50%   | 266    |
+| 80×80        | identity | 6,400   | 37,446 | 50.5 ms  | 741,598  | 98.4%   | 1.35   |
+| 80×80        | sheared  | 6,400   | 37,446 | 42,962 ms| 872      | 0.12%   | 1,147  |
+
+*Earlier single-slab note 2166/0.21 s ≈ 10k tets/s* matches sheared 20×20 (12.7k) within noise; identity (staircase fallback, 3 tets/prism, `6*(nx-1)*(ny-1)` tets) hits ~98% paper on tiny grids because cutting-edge/BFS cost is trivial. Sheared path pays partition BFS + lateral triangulation + node-elimination pivot dispatch; cost grows superlinearly (20→40 4× nodes → 14× time; 40→80 4× nodes → 17× time, 0.11 ms/node → 6.7 ms/node at 80×80).
+
+Extrapolation (linear from sheared, conservative — real cost is superlinear, so this is a lower bound on time):
+
+- **57k-node sheared slab** (paper size): ~340k tets. At 20×20 sheared 79 µs/tet → ~27 s/slab; at 40×40 sheared 266 µs/tet → ~90 s/slab; at 80×80 sheared 1,147 µs/tet → ~390 s/slab. Paper reports 0.45 s — gap is the unoptimized Tree/Node exhaustive search (greedy pivot + coplanarity guards vs paper's DFS+cache). Target for M6 hardening: Jacobian/lateral-face cache + pivot-case memo → 10× speedup before W7-X 48M.
+- **Identity slabs** (ITER toroidal stacking baseline): 57k nodes ≈ 340k tets at ~1.35 µs/tet → ~0.46 s/slab, i.e. 16 slabs in ~7–8 s bulk, vs streaming O(N×2) memory ~2 slabs resident. Identity matches paper (staircase), so ITER 57k×16 multi-slab demo is feasible today in streaming mode.
+
+FFF compute (synthetic swirl, `compute_stable_fff_vector`, a=0 classical vs a=1 stable, no Engine pipeline overlap):
+
+| Field          | Nverts    | t_avg (a=0) | t_avg (a=1) | MV/s (a=0) | ms/MVert |
+|----------------|-----------|-------------|-------------|------------|----------|
+| 32³×8 (262k)   | 262,144   | 6.99 s      | 6.82 s      | 0.038      | 26,648   |
+| 64³×8 (2.10M)  | 2,097,152 | 52.7 s      | 55.2 s      | 0.040      | 25,134   |
+
+Slow (≈26 s/MVert) — dominated by per-vertex central-difference Jacobian + `invert3` with no cache. Scales linearly (8× verts → 7.5× time). Baseline for `docs/FFF_COMPARISON.md`; planned vectorized/Jacobian-cache pass should reach ~1–2 s/MVert (paper's 16³×8 baseline is the next tuning milestone). Engine simplex iteration cost is separate (predicate SoS) and not conflated here.
+
+Benchmark artifacts: `bench_deforming_throughput --csv bench.csv` and `bench_fff_scaling --csv fff.csv` are checked in conceptually; CI smoke runs `--sizes 20` and `--sizes 32,32,32,8` only (full 80×80 sheared 43 s is skipped on shared runners). See `docs/CI_HARDENING.md` §6.
+
 ### 6.3 CI Hardening
 
 * **Sanitizers:** ASan + UBSan on `build-asan` (all 18+ new tests, incl. deforming/FFF).
