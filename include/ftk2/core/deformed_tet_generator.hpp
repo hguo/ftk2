@@ -123,7 +123,10 @@ static constexpr int32_t kNoNext = -1;
 /// Options controlling generation.
 struct DeformedTetOptions {
   /// Geometry epsilon for coplanarity / degeneracy (paper Sec. 4.5).
-  double coplanar_eps = 1e-9;
+  /// Tightened to 1e-12 to reduce false coplanar triggers on sheared prisms
+  /// (see hardening-sheared: was 1e-9, gave spurious drops for near-coplanar
+  /// sheared tets; volumetrics ~0.1-1.0 so 1e-12 is safe).
+  double coplanar_eps = 1e-12;
   /// Whether to use exhaustive Tree/Node search for large partitions.
   bool exhaustive_search = false;
   /// Maximum search depth / branching for exhaustive mode.
