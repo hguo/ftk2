@@ -84,3 +84,7 @@ add_test(NAME test_deformed_tet_generator COMMAND ftk2_test_deformed_tet_generat
 add_executable(ftk2_test_deforming_golden test_deforming_golden.cpp)
 target_link_libraries(ftk2_test_deforming_golden PRIVATE ftk2)
 add_test(NAME test_deforming_golden COMMAND ftk2_test_deforming_golden WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_executable(ftk2_test_deforming_unstructured test_deforming_unstructured.cpp)
+target_link_libraries(ftk2_test_deforming_unstructured PRIVATE ftk2)
+add_test(NAME test_deforming_unstructured COMMAND ftk2_test_deforming_unstructured WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
