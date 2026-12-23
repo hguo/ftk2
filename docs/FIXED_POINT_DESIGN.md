@@ -1,6 +1,6 @@
 # Fixed-Point Arithmetic — Design & Migration Plan
 
-**Milestone 4 · Robust Fixed-Point Arithmetic** — scaffold phase (Dec 2026)
+**Milestone 4 · Robust Fixed-Point Arithmetic** — full migration phase (Dec 22 2026)
 
 ## 1. Motivation
 

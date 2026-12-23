@@ -81,7 +81,6 @@ add_executable(ftk2_test_stable_fff test_stable_fff.cpp)
 target_link_libraries(ftk2_test_stable_fff PRIVATE ftk2_particle ftk2_high_level ftk2)
 add_test(NAME test_stable_fff COMMAND ftk2_test_stable_fff WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
-
 add_executable(ftk2_test_fff_validation test_fff_validation.cpp)
 target_link_libraries(ftk2_test_fff_validation PRIVATE ftk2_particle ftk2_high_level ftk2)
 add_test(NAME test_fff_validation COMMAND ftk2_test_fff_validation WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
@@ -89,3 +88,7 @@ add_test(NAME test_fff_validation COMMAND ftk2_test_fff_validation WORKING_DIREC
 add_executable(ftk2_test_fff_comprehensive test_fff_comprehensive.cpp)
 target_link_libraries(ftk2_test_fff_comprehensive PRIVATE ftk2_particle ftk2_high_level ftk2)
 add_test(NAME test_fff_comprehensive COMMAND ftk2_test_fff_comprehensive WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_executable(ftk2_test_fixed_point_migration test_fixed_point_migration.cpp)
+target_link_libraries(ftk2_test_fixed_point_migration PRIVATE ftk2)
+add_test(NAME test_fixed_point_migration COMMAND ftk2_test_fixed_point_migration)
