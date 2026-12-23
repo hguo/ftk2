@@ -33,7 +33,6 @@ namespace detail {
 // CSR neighbour list, forms the local least-squares normal equations and
 // solves the 1x1 / 2x2 / 3x3 system (exact for linear fields).
 // ---------------------------------------------------------------------------
-namespace detail {
 #if FTK_HAVE_CUDA && defined(__CUDACC__)
 __global__ void compute_gradient_unstructured_cuda_kernel(
     UnstructuredGradientDeviceData data,
