@@ -139,3 +139,13 @@ target_link_libraries(ftk2_exact_pv_4d_combinatorial PRIVATE ftk2 VTK::IOXML VTK
 
 add_executable(ftk2_critical_line_3d critical_line_3d.cpp)
 target_link_libraries(ftk2_critical_line_3d PRIVATE ftk2 VTK::IOXML VTK::CommonCore VTK::CommonDataModel)
+
+add_executable(ftk2_fff_tracking_comparison fff_tracking_comparison.cpp)
+target_link_libraries(ftk2_fff_tracking_comparison PRIVATE ftk2_particle ftk2_high_level ftk2)
+add_executable(ftk2_stable_fff_demo stable_fff_demo.cpp)
+target_link_libraries(ftk2_stable_fff_demo PRIVATE ftk2_particle ftk2)
+find_package(VTK QUIET COMPONENTS IOXML CommonCore CommonDataModel)
+if(VTK_FOUND)
+  target_link_libraries(ftk2_stable_fff_demo PRIVATE VTK::IOXML VTK::CommonCore VTK::CommonDataModel)
+  target_compile_definitions(ftk2_stable_fff_demo PRIVATE FTK_HAVE_VTK=1)
+endif()

@@ -25,6 +25,7 @@ enum class FeatureType {
     ExactParallelVectors,   // ExactPV: v × w = 0 via integer-arithmetic solver
     CriticalLines,          // Ridge/valley lines (g × H g = 0, codim 2)
     Particles,              // Lagrangian particle trajectories (M4)
+    StableFFF,              // Stable Feature Flow Fields (Theisel 2010, M4)
     // Future features (see FEATURE_GAP_ANALYSIS.md):
 };
 
@@ -295,6 +296,10 @@ struct FeatureOptions {
     bool auto_compute_vorticity = false;  // Auto-compute curl for Sujudi-Haimes
     std::string filter_mode = "absolute";  // absolute, relative, percentile
     double filter_percentile = 0.1;  // For percentile mode (top 10%)
+
+    // For Stable FFF (Theisel 2010)
+    double stable_a = 1.0;              // stability parameter a >=0 (0=classical)
+    double singularity_thresh = 1e-12;  // |det J| < thresh => zero velocity
 };
 
 /**

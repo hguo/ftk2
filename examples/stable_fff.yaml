@@ -1,0 +1,38 @@
+# FTK2 Stable FFF Demo — High-Level Tracking Config
+tracking:
+  feature: critical_points
+  dimension: 3
+  input:
+    type: scalar
+    variables: [scalar]
+    field_type: gradient
+  fff:
+    enabled: true
+    a: 1.0
+    singularity_thresh: 1e-12
+    tracer:
+      integrator: rk4
+      dt: 0.05
+      steps: 200
+  data:
+    source: synthetic
+    generator: moving_gaussian
+    generator_params:
+      nx: 32
+      ny: 32
+      nz: 32
+      nt: 10
+      velocity: 0.5
+      sigma: 2.0
+  mesh:
+    type: regular
+    dimensions: [32, 32, 32]
+    spacing: [1.0, 1.0, 1.0]
+    origin: [0.0, 0.0, 0.0]
+  execution:
+    backend: cpu
+    precision: double
+  output:
+    filename: fff_moving_gaussian.vtp
+    format: vtp
+    statistics: fff_moving_gaussian_stats.json

@@ -1,0 +1,38 @@
+# FTK2 Example: Stable Feature Flow Field (Stable FFF)
+tracking:
+  feature: stable_fff
+  input:
+    type: scalar
+    variables: [scalar]
+    field_type: gradient
+  data:
+    source: stream
+    stream:
+      substreams:
+        - name: fff_input
+          format: synthetic
+          dimensions: [32, 32, 32]
+          timesteps: 5
+          vars:
+            - name: scalar
+              dtype: float64
+  mesh:
+    type: regular
+    spacing: [1.0, 1.0, 1.0]
+  execution:
+    backend: cpu
+    precision: double
+  output:
+    trajectories: fff_via_yaml_results.vtp
+    format: vtp
+  options:
+    stable_a: 1.0
+    singularity_thresh: 1.0e-12
+    integrator: rk4
+    dt: 0.05
+    num_steps: 200
+    seeding:
+      type: grid
+      nx: 4
+      ny: 4
+      nz: 4

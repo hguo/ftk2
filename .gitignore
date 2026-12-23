@@ -20,3 +20,7 @@ exactpv_4d_combinatorial.vtu
 exactpv_4d_combinatorial.vtp
 exactpv_4d_sheet_double.vtu
 exactpv_4d_sheet_double.vtp
+
+# FFF demo outputs
+comparison.vtp
+stats.txt

@@ -41,6 +41,11 @@
 
 namespace ftk2 {
 
+// Trait to detect
+template <typename P, typename = void> struct has_var_names : std::false_type {};
+template <typename P> struct has_var_names<P, std::void_t<decltype(std::declval<P>().var_names[0])>> : std::true_type {};
+template <typename P> inline constexpr bool has_var_names_v = has_var_names<P>::value;
+
 /**
  * @brief Simple Union-Find for manifold stitching.
  */
@@ -113,6 +118,8 @@ public:
                 resolved_vars = {predicate_.var_names[0], predicate_.var_names[1]};
             } else if constexpr (std::is_same_v<PredicateType, TDGLVortexPredicate<T>>) {
                 resolved_vars = {predicate_.re_name, predicate_.im_name};
+            } else if constexpr (has_var_names_v<PredicateType>) {
+                for(int i=0; i<m; ++i) resolved_vars.push_back(predicate_.var_names[i]);
             }
         }
 
@@ -226,6 +233,8 @@ public:
                 resolved_vars = {predicate_.var_names[0], predicate_.var_names[1]};
             } else if constexpr (std::is_same_v<PredicateType, TDGLVortexPredicate<T>>) {
                 resolved_vars = {predicate_.re_name, predicate_.im_name};
+            } else if constexpr (has_var_names_v<PredicateType>) {
+                for(int i=0; i<m; ++i) resolved_vars.push_back(predicate_.var_names[i]);
             }
         }
 
@@ -322,6 +331,8 @@ public:
                 vars = {predicate_.var_names[0], predicate_.var_names[1]};
             } else if constexpr (std::is_same_v<PredicateType, TDGLVortexPredicate<T>>) {
                 vars = {predicate_.re_name, predicate_.im_name};
+            } else if constexpr (has_var_names_v<PredicateType>) {
+                for(int i=0; i<m; ++i) vars.push_back(predicate_.var_names[i]);
             }
         }
 
@@ -453,6 +464,8 @@ public:
                 vars = {predicate_.var_names[0], predicate_.var_names[1]};
             } else if constexpr (std::is_same_v<PredicateType, TDGLVortexPredicate<T>>) {
                 vars = {predicate_.re_name, predicate_.im_name};
+            } else if constexpr (has_var_names_v<PredicateType>) {
+                for(int i=0; i<m; ++i) vars.push_back(predicate_.var_names[i]);
             }
         }
 
@@ -540,6 +553,8 @@ public:
                 vars = {predicate_.var_names[0], predicate_.var_names[1]};
             } else if constexpr (std::is_same_v<PredicateType, TDGLVortexPredicate<T>>) {
                 vars = {predicate_.re_name, predicate_.im_name};
+            } else if constexpr (has_var_names_v<PredicateType>) {
+                for(int i=0; i<m; ++i) vars.push_back(predicate_.var_names[i]);
             }
         }
 
@@ -1155,6 +1170,16 @@ private:
             }
 
             success = predicate_.extract_it(s, values, el, arrays_ptrs, mesh);
+        } else if constexpr (has_var_names_v<PredicateType>) {
+            T values[m+1][m];
+            num_vertices = m + 1;
+            for (int i = 0; i <= m; ++i) {
+                auto coords = mesh->get_vertex_coordinates(s.vertices[i]);
+                for (int j = 0; j < m; ++j) {
+                    values[i][j] = get_value(data.at(predicate_.var_names[j]), s.vertices[i], coords, offset);
+                }
+            }
+            success = predicate_.extract_it(s, values, el);
         }
 
         // If feature extraction succeeded, interpolate user-specified attributes

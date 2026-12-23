@@ -8,6 +8,8 @@
 #include <ftk2/utils/vtk.hpp>
 #include <ftk2/numeric/cross_product.hpp>
 #include <ftk2/numeric/gradient.hpp>
+#include <ftk2/core/stable_fff.hpp>
+#include <ftk2/particle/particle_tracer.hpp>
 #include <iostream>
 #include <fstream>
 #include <chrono>
@@ -542,6 +544,10 @@ TrackingResults FeatureTrackerImpl<T>::execute_streaming(
         return execute_streaming_with_predicate<FiberPredicate<T>>(spatial_mesh, config_.data, progress_cb, checkpoint_cb);
     else if (config_.feature==FeatureType::ExactParallelVectors) return execute_streaming_with_predicate<ExactPVPredicate<T>>(spatial_mesh, config_.data, progress_cb, checkpoint_cb);
     else if (config_.feature==FeatureType::CriticalLines) return execute_streaming_with_predicate<CriticalLinePredicate<T>>(spatial_mesh, config_.data, progress_cb, checkpoint_cb);
+    else if (config_.feature==FeatureType::StableFFF || config_.feature==FeatureType::Particles) {
+        std::cout << "[Streaming] StableFFF/Particles fallback to non-streaming (TODO: slab-aware tracer)\n";
+        return execute();
+    }
     else throw std::runtime_error("Unsupported feature type for streaming");
 }
 
@@ -997,6 +1003,14 @@ TrackingResults FeatureTrackerImpl<T>::execute() {
         results = execute_with_predicate<CriticalLinePredicate<T>>(mesh, data);
         std::cout << "  CriticalLines: found " << results.num_vertices() << " critical-line points" << std::endl;
 
+    } else if (config_.feature == FeatureType::StableFFF) {
+        std::cout << "  StableFFF: computing stable FFF velocity (Theisel 2010)..." << std::endl;
+        results = execute_stable_fff(raw_data, spatial_mesh);
+        std::cout << "  StableFFF: trajectories=" << results.num_vertices() << std::endl;
+    } else if (config_.feature == FeatureType::Particles) {
+        std::cout << "  Particles: tracing from given velocity field..." << std::endl;
+        results = execute_particles(raw_data, spatial_mesh);
+        std::cout << "  Particles: trajectories=" << results.num_vertices() << std::endl;
     } else {
         throw std::runtime_error("Unsupported feature type");
     }
@@ -1033,6 +1047,141 @@ template <typename T>
 void FeatureTrackerImpl<T>::write_results(const TrackingResults& results, const Mesh& mesh) {
     const auto& complex = results.get_complex();
     OutputWriter::write(complex, mesh, config_);
+}
+
+// ============================================================================
+// M4 Stable FFF / Particles high-level dispatch
+// ============================================================================
+
+template <typename T>
+TrackingResults FeatureTrackerImpl<T>::execute_stable_fff(
+    const std::map<std::string, ftk::ndarray<T>>& raw_data,
+    std::shared_ptr<Mesh> spatial_mesh)
+{
+    if (raw_data.empty()) throw std::runtime_error("StableFFF: no data");
+    StableFFFConfig sconfig;
+    sconfig.a = config_.options.stable_a;
+    sconfig.singularity_thresh = config_.options.singularity_thresh;
+    std::map<std::string, ftk::ndarray<T>> fff_map;
+    bool is_scalar = (config_.input.type == InputType::Scalar);
+    if (is_scalar) {
+        std::string sname = config_.input.variables.empty() ? raw_data.begin()->first : config_.input.variables[0];
+        auto it = raw_data.find(sname);
+        if (it == raw_data.end()) it = raw_data.begin();
+        std::cout << "  StableFFF: scalar '" << it->first << "' -> compute_stable_fff_scalar a=" << sconfig.a << " thresh=" << sconfig.singularity_thresh << " ..." << std::endl;
+        fff_map = compute_stable_fff_scalar<T>(it->second, sconfig, T(1), T(1), T(1));
+    } else {
+        std::vector<std::string> comp_names = config_.input.variables;
+        if (comp_names.empty()) {
+            for (auto &kv: raw_data) comp_names.push_back(kv.first);
+            if (comp_names.size() > 3) comp_names.resize(3);
+        }
+        std::cout << "  StableFFF: vector [";
+        for (size_t i=0;i<comp_names.size();++i) std::cout << comp_names[i] << (i+1<comp_names.size()?",":"");
+        std::cout << "] a=" << sconfig.a << " ..." << std::endl;
+        std::map<std::string, ftk::ndarray<T>> vec;
+        for (auto &n: comp_names) {
+            auto it = raw_data.find(n);
+            if (it == raw_data.end()) throw std::runtime_error("StableFFF vector component '" + n + "' not found");
+            vec[n] = it->second;
+        }
+        fff_map = compute_stable_fff_vector<T>(vec, comp_names, sconfig, T(1), T(1), T(1));
+    }
+    std::vector<uint64_t> sdims;
+    if (auto reg = std::dynamic_pointer_cast<RegularSimplicialMesh>(spatial_mesh)) sdims = reg->get_local_dims();
+    else throw std::runtime_error("StableFFF high-level currently requires RegularSimplicialMesh");
+    size_t nx = sdims.size() > 0 ? sdims[0] : 1;
+    size_t ny = sdims.size() > 1 ? sdims[1] : 1;
+    size_t nz = sdims.size() > 2 ? sdims[2] : 1;
+    bool is3D = (sdims.size() == 3);
+    size_t nspatial = nx*ny*nz;
+    auto build_double_array = [&](const std::string& key)-> ftk::ndarray<double>{
+        ftk::ndarray<double> out(std::vector<size_t>{nspatial});
+        const auto &src = fff_map.at(key);
+        for (size_t i=0;i<nspatial;++i) out.f(i) = static_cast<double>(src.f(i));
+        return out;
+    };
+    ftk::ndarray<double> fu = build_double_array("u");
+    ftk::ndarray<double> fv = build_double_array("v");
+    ftk::ndarray<double> fw;
+    if (fff_map.count("w")) fw = build_double_array("w");
+    else { fw.reshape(std::vector<size_t>{nspatial}); for(size_t i=0;i<nspatial;++i) fw.f(i)=0.0; }
+    std::map<std::string, ftk::ndarray<double>> vel;
+    vel["u"]=fu; vel["v"]=fv; vel["w"]=fw;
+    IntegratorType integ = (config_.options.integrator=="rk1" ? IntegratorType::RK1 : IntegratorType::RK4);
+    double dt = config_.options.dt;
+    size_t max_steps = (size_t)config_.options.num_steps;
+    int s_nx=4, s_ny=4, s_nz= is3D?4:1;
+    auto get_seed_int = [&](const std::string& k, int def)->int{
+        auto it=config_.options.seeding.find(k);
+        if(it==config_.options.seeding.end()) return def;
+        try{ return std::stoi(it->second);}catch(...){return def;}
+    };
+    s_nx = get_seed_int("nx", s_nx);
+    s_ny = get_seed_int("ny", s_ny);
+    s_nz = get_seed_int("nz", s_nz);
+    std::cout << "  StableFFF tracer: integrator=" << (integ==IntegratorType::RK4?"rk4":"rk1") << " dt=" << dt << " steps=" << max_steps << " seeding="<< s_nx<<"x"<<s_ny<<"x"<<s_nz << " on mesh ["<<nx<<","<<ny<<","<<nz<<"]" << std::endl;
+    ParticleTracer tracer(*spatial_mesh, vel, {"u","v","w"}, integ, dt, max_steps);
+    auto trajs = tracer.trace_grid(s_nx, s_ny, s_nz);
+    std::cout << "    traced " << trajs.size() << " seeds" << std::endl;
+    FeatureComplex complex = tracer.trajectories_to_complex(trajs);
+    return TrackingResults(complex);
+}
+
+template <typename T>
+TrackingResults FeatureTrackerImpl<T>::execute_particles(
+    const std::map<std::string, ftk::ndarray<T>>& raw_data,
+    std::shared_ptr<Mesh> spatial_mesh)
+{
+    if (raw_data.empty()) throw std::runtime_error("Particles: no data");
+    std::vector<uint64_t> sdims;
+    if (auto reg = std::dynamic_pointer_cast<RegularSimplicialMesh>(spatial_mesh)) sdims = reg->get_local_dims();
+    else throw std::runtime_error("Particles high-level requires RegularSimplicialMesh");
+    size_t nx = sdims.size()>0?sdims[0]:1, ny=sdims.size()>1?sdims[1]:1, nz=sdims.size()>2?sdims[2]:1;
+    bool is3D = (sdims.size()==3);
+    size_t nspatial = nx*ny*nz;
+    std::vector<std::string> comp_names;
+    if(!config_.input.variables.empty()) comp_names = config_.input.variables;
+    else for(auto &kv: raw_data) comp_names.push_back(kv.first);
+    std::cout << "  Particles: velocity components [";
+    for(size_t i=0;i<comp_names.size();++i) std::cout<<comp_names[i]<<(i+1<comp_names.size()?",":"");
+    std::cout << "]" << std::endl;
+    std::map<std::string, ftk::ndarray<double>> vel;
+    for(auto &nm: comp_names){
+        auto it = raw_data.find(nm);
+        if(it==raw_data.end()) continue;
+        const auto &src = it->second;
+        ftk::ndarray<double> out(std::vector<size_t>{nspatial});
+        for(size_t i=0;i<nspatial;++i) out.f(i)=static_cast<double>(src.f(i));
+        vel[nm]=out;
+    }
+    std::map<std::string, ftk::ndarray<double>> vel_uvw;
+    std::vector<std::string> uvw = {"u","v","w"};
+    for(size_t i=0;i<comp_names.size() && i<3; ++i) vel_uvw[uvw[i]] = vel[comp_names[i]];
+    if(vel_uvw.size()==2){
+        ftk::ndarray<double> wz(std::vector<size_t>{nspatial}); for(size_t i=0;i<nspatial;++i) wz.f(i)=0.0;
+        vel_uvw["w"]=wz;
+    }
+    if(vel_uvw.size()==1){
+        ftk::ndarray<double> vy(std::vector<size_t>{nspatial}); for(size_t i=0;i<nspatial;++i) vy.f(i)=0.0;
+        ftk::ndarray<double> wz(std::vector<size_t>{nspatial}); for(size_t i=0;i<nspatial;++i) wz.f(i)=0.0;
+        vel_uvw["v"]=vy; vel_uvw["w"]=wz;
+    }
+    IntegratorType integ = (config_.options.integrator=="rk1"?IntegratorType::RK1:IntegratorType::RK4);
+    double dt = config_.options.dt;
+    size_t max_steps = (size_t)config_.options.num_steps;
+    int s_nx=4, s_ny=4, s_nz=is3D?4:1;
+    auto get_int=[&](const std::string& k,int def)->int{
+        auto it=config_.options.seeding.find(k);
+        if(it==config_.options.seeding.end()) return def;
+        try{return std::stoi(it->second);}catch(...){return def;}
+    };
+    s_nx=get_int("nx",s_nx); s_ny=get_int("ny",s_ny); s_nz=get_int("nz",s_nz);
+    std::cout << "  Particles tracer: dt="<<dt<<" steps="<<max_steps<<" seeding="<<s_nx<<"x"<<s_ny<<"x"<<s_nz<< std::endl;
+    ParticleTracer tracer(*spatial_mesh, vel_uvw, {"u","v","w"}, integ, dt, max_steps);
+    auto trajs = tracer.trace_grid(s_nx, s_ny, s_nz);
+    FeatureComplex complex = tracer.trajectories_to_complex(trajs);
+    return TrackingResults(complex);
 }
 
 // Explicit template instantiations
