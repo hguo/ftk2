@@ -36,10 +36,10 @@ void test_invert_helpers(){
 void test_fff_velocity_formulas(){
     std::cout<<"--- test_fff_velocity_formulas ---\n";
     double J[2][2]={{1,0},{0,1}}, gt[2]={1,0}, f[2];
-    CHECK(classical_fff_velocity<double,2>(J,gt,f));
+    CHECK((classical_fff_velocity<double,2>(J,gt,f)));
     CHECK(NEAR(f[0],-1.0,1e-12) && NEAR(f[1],0.0,1e-12));
     double g[2]={2,0};
-    CHECK(stable_fff_velocity<double,2>(J,g,gt,1.0,f));
+    CHECK((stable_fff_velocity<double,2>(J,g,gt,1.0,f)));
     CHECK(NEAR(f[0],-3.0,1e-12));
 }
 
