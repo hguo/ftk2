@@ -91,6 +91,11 @@ add_subdirectory(src/particle)
 # High-level API (Layer 2)
 add_subdirectory(src/high_level)
 
+# Benchmarks (M6, optional; enabled with -DFTK_ENABLE_BENCHMARKS=ON)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/CMakeLists.txt")
+  add_subdirectory(benchmarks)
+endif()
+
 # Tests
 enable_testing()
 add_subdirectory(tests)
