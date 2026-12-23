@@ -5883,7 +5883,10 @@ FTK_HOST_DEVICE inline int eval_sign_at_root_2d(
 }
 
 FTK_HOST_DEVICE inline ExactPV2Result2D solve_pv_tri_2d(
-    const __int128 Q_raw[3], const __int128 P_raw[3][3])
+    const __int128 Q_raw[3], const __int128 P_raw[3][3],
+    const bool vertex_is_d00[3] = nullptr,
+    const __int128 (*V_vtx)[2] = nullptr,
+    const __int128 (*W_vtx)[2] = nullptr)
 {
     ExactPV2Result2D result;
 
@@ -6133,6 +6136,34 @@ FTK_HOST_DEVICE inline ExactPV2Result2D solve_pv_tri_2d(
     // For each pair (i,j) with i<j: if Res(P_i, P_j) == 0 → shared root
     for (int i = 0; i < 3; i++) {
         for (int j = i + 1; j < 3; j++) {
+            // D11: P[i]≡0 means face i is entirely PV.  Check each root
+            // on face j: if P[k] (opposite shared vertex k=3-i-j) is also
+            // zero → root is at D11 vertex k, mark is_edge.
+            {
+                bool d11_i = (P[i][0]==0 && P[i][1]==0 && P[i][2]==0);
+                bool d11_j = (P[j][0]==0 && P[j][1]==0 && P[j][2]==0);
+                if (d11_i || d11_j) {
+                    int d11_face = d11_i ? i : j;
+                    int live_face = d11_i ? j : i;
+                    int vtx_k = 3 - i - j;
+                    if (degP[live_face] > 0 && degP[vtx_k] >= 0) {
+                        int signs_opp[2] = {};
+                        signs_at_roots_i128(P[live_face], degP[live_face],
+                                            P[vtx_k], degP[vtx_k], signs_opp, 2);
+                        for (int r = 0; r < n_all; r++) {
+                            if (all_roots[r].is_infinity) continue;
+                            if (all_roots[r].face != live_face) continue;
+                            int ri = all_roots[r].root_idx;
+                            if (ri < 2 && signs_opp[ri] == 0) {
+                                all_roots[r].is_edge = true;
+                                all_roots[r].edge_faces[0] = (d11_face < live_face) ? d11_face : live_face;
+                                all_roots[r].edge_faces[1] = (d11_face < live_face) ? live_face : d11_face;
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
             if (degP[i] == 0 || degP[j] == 0) continue;
             int res = resultant_sign_i128(P[i], degP[i], P[j], degP[j]);
             if (res == 0) {
@@ -6221,6 +6252,11 @@ FTK_HOST_DEVICE inline ExactPV2Result2D solve_pv_tri_2d(
             if (all_roots[r].is_edge) {
                 int k1 = all_roots[r].edge_faces[0];
                 int k2 = all_roots[r].edge_faces[1];
+                // vertex_is_d00 override: known D00 vertex skips pass-through
+                if (vertex_is_d00) {
+                    int sv = 3 - k1 - k2;
+                    if (sv >= 0 && sv < 3 && vertex_is_d00[sv]) continue;
+                }
                 // Product P'[k1]·P'[k2] (degree ≤ 2)
                 __int128 prod[3] = {};
                 for (int i = 0; i <= 1; i++)
@@ -6236,6 +6272,22 @@ FTK_HOST_DEVICE inline ExactPV2Result2D solve_pv_tri_2d(
                 if (ri < 2 && signs_prod[ri] < 0) {
                     all_roots[r].valid = false;
                 } else if (ri < 2 && signs_prod[ri] == 0) {
+                    // SoS: if one derivative P'[kf]≡0 (from P[kf]≡0 quantization
+                    // degeneracy), product is 0 but adjacent triangle's
+                    // non-degenerate derivative gives definite negative →
+                    // pass-through.  Treat as pass-through.
+                    {
+                        bool has_degen_deriv = false;
+                        for (int ki2 = 0; ki2 < 2; ki2++) {
+                            int kf2 = all_roots[r].edge_faces[ki2];
+                            if (effective_degree_i128(dP[kf2], 1) < 0)
+                                has_degen_deriv = true;
+                        }
+                        if (has_degen_deriv) {
+                            all_roots[r].valid = false;
+                            continue;
+                        }
+                    }
                     // One derivative is 0 → tangency at edge
                     for (int ki = 0; ki < 2; ki++) {
                         int kf = all_roots[r].edge_faces[ki];
@@ -6261,6 +6313,13 @@ FTK_HOST_DEVICE inline ExactPV2Result2D solve_pv_tri_2d(
                     }
                 }
             } else if (all_roots[r].is_vertex) {
+                // vertex_is_d00 override for vertex (3-way shared root)
+                if (vertex_is_d00) {
+                    bool overridden = false;
+                    for (int vv = 0; vv < 3; vv++)
+                        if (vertex_is_d00[vv]) overridden = true;
+                    if (overridden) continue;
+                }
                 int f = all_roots[r].face;
                 int other_faces[2];
                 int nof = 0;
@@ -6294,6 +6353,64 @@ FTK_HOST_DEVICE inline ExactPV2Result2D solve_pv_tri_2d(
                         all_roots[r].valid = false;
                 }
             }
+        }
+    }
+
+    // --- Step 4e: D00 recovery ---
+    if (vertex_is_d00) {
+        for (int k = 0; k < 3; k++) {
+            if (!vertex_is_d00[k]) continue;
+            int f0 = -1, f1 = -1;
+            { int idx = 0;
+              for (int j = 0; j < 3; j++) if (j != k) {
+                  if (idx == 0) f0 = j; else f1 = j; idx++;
+              }
+            }
+            bool already = false;
+            for (int r = 0; r < n_all; r++) {
+                if (!all_roots[r].valid) continue;
+                if (all_roots[r].is_edge &&
+                    all_roots[r].edge_faces[0] == f0 &&
+                    all_roots[r].edge_faces[1] == f1) { already = true; break; }
+            }
+            if (already) continue;
+            int degPf0 = effective_degree_i128(P_raw[f0], 2);
+            int degPf1 = effective_degree_i128(P_raw[f1], 2);
+            bool shared_root = false;
+            if (degPf0 > 0 && degPf1 > 0) {
+                __int128 g_d00[3] = {};
+                int dg_d00 = poly_gcd_full_i128(P_raw[f0], degPf0, P_raw[f1], degPf1, g_d00);
+                if (dg_d00 > 0) shared_root = true;
+            }
+            if (!shared_root && V_vtx && W_vtx) {
+                __int128 pv = 0, qv = 0;
+                if (W_vtx[k][0] != 0) { pv = V_vtx[k][0]; qv = W_vtx[k][0]; }
+                else if (W_vtx[k][1] != 0) { pv = V_vtx[k][1]; qv = W_vtx[k][1]; }
+                if (qv != 0) {
+                    bool both = true;
+                    for (int fi2 = 0; fi2 < 2 && both; fi2++) {
+                        int fk2 = (fi2 == 0) ? f0 : f1;
+                        __int128 ev = P_raw[fk2][0]*qv*qv
+                                    - P_raw[fk2][1]*pv*qv
+                                    + P_raw[fk2][2]*pv*pv;
+                        if (ev != 0) both = false;
+                    }
+                    if (both) shared_root = true;
+                }
+            }
+            if (!shared_root) continue;
+            if (n_all >= ExactPV2Result2D::MAX_PUNCTURES) break;
+            RootInfo& ri_info = all_roots[n_all];
+            ri_info.face = f0;
+            ri_info.root_idx = 0;
+            ri_info.q_interval = -1;
+            ri_info.valid = true;
+            ri_info.is_edge = true;
+            ri_info.is_vertex = false;
+            ri_info.is_infinity = false;
+            ri_info.edge_faces[0] = f0;
+            ri_info.edge_faces[1] = f1;
+            n_all++;
         }
     }
 
