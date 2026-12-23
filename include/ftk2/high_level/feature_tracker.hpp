@@ -130,6 +130,12 @@ private:
     int infer_dimension(const std::map<std::string, ftk::ndarray<T>>& data);
     void write_results(const TrackingResults& results);
     void write_results(const TrackingResults& results, const Mesh& mesh);
+
+    // M4 Stable FFF / Particles helpers
+    TrackingResults execute_stable_fff(const std::map<std::string, ftk::ndarray<T>>& raw_data,
+                                       std::shared_ptr<Mesh> spatial_mesh);
+    TrackingResults execute_particles(const std::map<std::string, ftk::ndarray<T>>& raw_data,
+                                      std::shared_ptr<Mesh> spatial_mesh);
 };
 
 } // namespace ftk2

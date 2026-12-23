@@ -28,6 +28,7 @@ FeatureType TrackingConfig::parse_feature_type(const std::string& str) {
     if (lower == "exact_parallel_vectors" || lower == "exact_pv" || lower == "epv" || lower == "parallel_vectors") return FeatureType::ExactParallelVectors;
     if (lower == "critical_lines" || lower == "critical_line" || lower == "ridge" || lower == "valley" || lower == "ridge_valley") return FeatureType::CriticalLines;
     if (lower == "particles" || lower == "particle" || lower == "lagrangian" || lower == "flow") return FeatureType::Particles;
+    if (lower == "stable_fff" || lower == "stable_fff_velocity" || lower == "fff" || lower == "feature_flow" || lower == "stable_feature_flow") return FeatureType::StableFFF;
     throw std::invalid_argument("Unknown feature type: " + str);
 }
 
@@ -43,6 +44,7 @@ std::string TrackingConfig::feature_type_to_string(FeatureType type) {
         case FeatureType::ExactParallelVectors: return "exact_parallel_vectors";
         case FeatureType::CriticalLines: return "critical_lines";
         case FeatureType::Particles: return "particles";
+        case FeatureType::StableFFF: return "stable_fff";
         default: return "unknown";
     }
 }
@@ -412,6 +414,17 @@ TrackingConfig TrackingConfig::from_yaml_node(const YAML::Node& node) {
 
         if (opts["filter_percentile"]) {
             config.options.filter_percentile = opts["filter_percentile"].as<double>();
+        }
+
+        // Stable FFF options
+        if (opts["stable_a"]) {
+            config.options.stable_a = opts["stable_a"].as<double>();
+        }
+        if (opts["a"]) {
+            config.options.stable_a = opts["a"].as<double>();
+        }
+        if (opts["singularity_thresh"]) {
+            config.options.singularity_thresh = opts["singularity_thresh"].as<double>();
         }
     }
 
