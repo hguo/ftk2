@@ -17,7 +17,12 @@ For unstructured meshes (e.g., VTK tetrahedra, XGC, MPAS), FTK2 uses a hybrid ex
 *   **Explicit Spatial Topology**: The base mesh stores raw connectivity and coordinate tables.
 *   **Implicit Temporal Extrusion**: Spacetime connectivity is computed on-the-fly to minimize memory overhead. A spatial $d$-simplex is extruded into $d+1$ spacetime $(d+1)$-simplices.
 *   **Unstructured GPU Strategy**: CUDA kernels utilize Read-Only caches for spatial connectivity while performing temporal extrusion entirely in-thread.
-*   **Deforming Spacetime**: Vertex coordinates can change at each layer while maintaining fixed topology, as detailed in arXiv:2309.02677.
+*   **Deforming Spacetime — two complementary data structures** (Ren & Guo, CGF 2025 / arXiv:2309.02677):
+    *   *DeformedExtrudedSimplicialMesh* (`deforming_mesh.hpp`): **Regular / fixed-topology** case — a base mesh extruded with per-vertex, per-layer displacements. Topology = `ExtrudedSimplicialMesh` (Kuhn prism subdivision); only geometry deforms. Suitable for uniform field-line mapping (e.g., ITER tokamak, identical mesh per plane).
+    *   *DeformingUnstructuredMesh* (`deforming_unstructured_mesh.hpp`): **Arbitrary-topology** case — explicit tetrahedral connectivity from the DeformedSpaceTet generator consumes two 2D triangulations + `next_nodes` mapping and emits Steiner-free tetrahedra as `[(node_idx,'l'), ...]` (paper Sec. 4). Topology may change between layers; every tet explicit. Coordinates are cylindrical `(R,Z,phi)` (phi = toroidal angle / extruded axis).
+    *   **Deforming space** = series of 2D triangulations along `phi` with next-node connectivities approximating magnetic field lines (Sec. 3). The divide-and-conquer tetrahedralization (Steiner-free, respecting all input triangles/edges and next-node edges) produces each slab's tets.
+    *   **Multi-slab chaining**: A full 3D volume (ITER: 16 poloidal planes, 57k nodes/plane; W7-X: 256 planes x 5 field periods, 48M nodes, varying meshes) is assembled by appending independent slab tetrahedralizations that share interface planes; shared-plane vertices deduplicated, no Steiner nodes.
+    *   **Feature tracking**: Topology is **fixed (integer)** — global/stable vertex IDs, cell adjacency coface tables — while geometry deforms per-layer. `SimplicialEngine` tracks features (critical points `m=2`, isosurfaces `m=1`, flux surfaces Psi colored by delta_Phi as in Sec. 5) across deforming spacetime. The tetrahedral mesh provides fast invertible linear interpolation inside tets, replacing expensive field-line-following interpolation.
 
 ## 2. The Unified Simplicial Engine
 

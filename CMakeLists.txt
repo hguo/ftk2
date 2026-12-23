@@ -67,6 +67,7 @@ endif()
 # FTK2 library
 add_library(ftk2 STATIC
     src/core/mesh.cpp
+    src/core/deformed_tet_generator.cpp
 )
 target_include_directories(ftk2 PUBLIC 
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
