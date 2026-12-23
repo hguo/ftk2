@@ -20,3 +20,6 @@ exactpv_4d_combinatorial.vtu
 exactpv_4d_combinatorial.vtp
 exactpv_4d_sheet_double.vtu
 exactpv_4d_sheet_double.vtp
+
+# deforming mesh: Python reference prototype (not committed, local only)
+thirdparty/DeformedSpaceTet_ref/
