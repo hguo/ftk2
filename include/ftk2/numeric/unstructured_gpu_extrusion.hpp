@@ -17,10 +17,10 @@
 namespace ftk2 {
 struct UnstructuredExtrusionDeviceData{const Simplex* simplices[4];uint64_t n_simplices[4];const double* coords;uint64_t n_spatial_verts;int spatial_dim;int cell_dim;uint64_t n_layers;int codimension;double sos_q;double threshold;};
 struct ExtrusionCudaResult{FeatureElement* nodes;int* node_count;int max_nodes;uint64_t* patches;int* patch_count;int* patch_dims;int max_patches;};
-inline uint64_t extruded_vertex_id(uint64_t v,uint64_t t,uint64_t n){return v+t*n;}
-inline Simplex build_prism_simplex(const Simplex& b,int m,int j,uint64_t t,uint64_t n){Simplex s;s.dimension=m;for(int l=0;l<=j;++l)s.vertices[l]=extruded_vertex_id(b.vertices[l],t,n);for(int l=j;l<m;++l)s.vertices[l+1]=extruded_vertex_id(b.vertices[l],t+1,n);s.sort_vertices();return s;}
-inline Simplex lift_spatial_simplex(const Simplex& b,uint64_t t,uint64_t n){Simplex s=b;for(int i=0;i<=s.dimension;++i)s.vertices[i]=extruded_vertex_id(s.vertices[i],t,n);return s;}
-inline uint64_t total_extruded_m_simplices(uint64_t a,uint64_t b,uint64_t nl,int m){uint64_t s=a*(nl+1),p=0;if(m>0)p=b*nl*(uint64_t)m;return s+p;}
+FTK_HOST_DEVICE inline uint64_t extruded_vertex_id(uint64_t v,uint64_t t,uint64_t n){return v+t*n;}
+FTK_HOST_DEVICE inline Simplex build_prism_simplex(const Simplex& b,int m,int j,uint64_t t,uint64_t n){Simplex s;s.dimension=m;for(int l=0;l<=j;++l)s.vertices[l]=extruded_vertex_id(b.vertices[l],t,n);for(int l=j;l<m;++l)s.vertices[l+1]=extruded_vertex_id(b.vertices[l],t+1,n);s.sort_vertices();return s;}
+FTK_HOST_DEVICE inline Simplex lift_spatial_simplex(const Simplex& b,uint64_t t,uint64_t n){Simplex s=b;for(int i=0;i<=s.dimension;++i)s.vertices[i]=extruded_vertex_id(s.vertices[i],t,n);return s;}
+FTK_HOST_DEVICE inline uint64_t total_extruded_m_simplices(uint64_t a,uint64_t b,uint64_t nl,int m){uint64_t s=a*(nl+1),p=0;if(m>0)p=b*nl*(uint64_t)m;return s+p;}
 namespace detail{
 #if FTK_HAVE_CUDA && defined(__CUDACC__)
 template<typename T,int M> __global__ void extruded_discovery_kernel_impl(UnstructuredExtrusionDeviceData d,const T* fd,int nf,double sq,double th,ExtrusionCudaResult r);
