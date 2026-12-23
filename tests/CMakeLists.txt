@@ -80,3 +80,7 @@ add_test(NAME test_particle_tracer COMMAND ftk2_test_particle_tracer WORKING_DIR
 add_executable(ftk2_test_deformed_tet_generator test_deformed_tet_generator.cpp)
 target_link_libraries(ftk2_test_deformed_tet_generator PRIVATE ftk2)
 add_test(NAME test_deformed_tet_generator COMMAND ftk2_test_deformed_tet_generator WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_executable(ftk2_test_deforming_golden test_deforming_golden.cpp)
+target_link_libraries(ftk2_test_deforming_golden PRIVATE ftk2)
+add_test(NAME test_deforming_golden COMMAND ftk2_test_deforming_golden WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
