@@ -64,11 +64,12 @@ if(FTK_ENABLE_MPI)
     endif()
 endif()
 
-# FTK2 library
-add_library(ftk2 STATIC
-    src/core/mesh.cpp
-    src/core/deformed_tet_generator.cpp
-)
+# FTK2 library - include deforming generator when present (M4, integrate-deforming)
+set(FTK2_CORE_SRCS src/core/mesh.cpp)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/deformed_tet_generator.cpp")
+  list(APPEND FTK2_CORE_SRCS src/core/deformed_tet_generator.cpp)
+endif()
+add_library(ftk2 STATIC ${FTK2_CORE_SRCS})
 target_include_directories(ftk2 PUBLIC 
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
@@ -90,6 +91,11 @@ add_subdirectory(src/particle)
 
 # High-level API (Layer 2)
 add_subdirectory(src/high_level)
+
+# Benchmarks (M6, optional; enabled with -DFTK_ENABLE_BENCHMARKS=ON)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/CMakeLists.txt")
+  add_subdirectory(benchmarks)
+endif()
 
 # Tests
 enable_testing()
