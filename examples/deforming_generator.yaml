@@ -1,0 +1,74 @@
+# Deforming Generator — Example Config / Input Format
+# Reference: Ren & Guo, CGF 2025 (arXiv:2309.02677), Sec. 3-4
+#
+# This file documents the HDF5 input format expected by DeformedTetGenerator.
+# The generator itself is HDF5-agnostic (takes in-memory Triangulation2D +
+# next_nodes); this YAML describes how to lay out an HDF5 file for the demo
+# modes --mode test1h5 and for external coupling (e.g. XGC field-line data).
+
+# ---------------------------------------------------------------------------
+# HDF5 file layout (datasets, all 0-based indices)
+# ---------------------------------------------------------------------------
+# Required:
+#   /lower_nodes   float64[N_lower, 2]   2D coordinates (x,y) of lower poloidal plane
+#   /lower_cells   int32/64[M_lower, 3]  Triangle connectivity (CCW, 0-based)
+#   /next_nodes    int32[N_lower]        Mapping lower -> upper; -1 (kNoNext) = open field line
+#
+# Optional (if absent, upper = lower and next is identity is assumed for synthetic tests):
+#   /upper_nodes   float64[N_upper, 2]   Upper plane coordinates
+#   /upper_cells   int32/64[M_upper, 3]  Upper triangulation
+#
+# Example (Python / h5py):
+#   import h5py, numpy as np
+#   with h5py.File("test1.h5","w") as f:
+#       f.create_dataset("lower_nodes", data=np.array([[0,0],[1,0],[0,1],[1,1]], dtype=float))
+#       f.create_dataset("lower_cells", data=np.array([[0,1,2],[1,3,2]], dtype=np.int32))
+#       f.create_dataset("upper_nodes", data=np.array([[0,0],[1,0],[0.5,1]], dtype=float))
+#       f.create_dataset("upper_cells", data=np.array([[0,1,2]], dtype=np.int32))
+#       f.create_dataset("next_nodes",  data=np.array([0,1,0,1], dtype=np.int32))
+
+# ---------------------------------------------------------------------------
+# Demo modes (CLI)
+# ---------------------------------------------------------------------------
+# The demo binary ftk2_deforming_generator_demo supports:
+#   --mode synthetic_3x3  :  3x3 regular grid, identity mapping (no HDF5)
+#   --mode test1h5        :  tries thirdparty/DeformedSpaceTet_ref/data/test1.h5,
+#                           falls back to hardcoded 4-node example above
+#   --mode xgc_sheared    :  20x20 regular, upper sheared by 0.1*y in x (XGC-like)
+#
+# Common options:
+#   --output <path>   Override VTU output path
+#   --verbose         Print cutting edges / partition diagnostics
+
+# ---------------------------------------------------------------------------
+# VTU output (ParaView)
+# ---------------------------------------------------------------------------
+# Each mode writes a VTU UnstructuredGrid with VTK_TETRA cells:
+#   Points: (x, y, z) where z=0 for lower, z=1 for upper plane
+#   PointData: Layer (0/1), VertexID
+#   CellData: TetID, PartitionID
+# Example:
+#   ./ftk2_deforming_generator_demo --mode synthetic_3x3 --output deforming_demo_3x3.vtu
+#   paraview deforming_demo_3x3.vtu  # Color by PartitionID or Layer
+
+# ---------------------------------------------------------------------------
+# Minimal YAML tracking config (for future high-level API integration)
+# ---------------------------------------------------------------------------
+# When the high-level FeatureTracker wraps deforming meshes, the config will
+# look like:
+pipeline: tracking
+mesh:
+  type: deforming_unstructured    # or deformed_extruded for Layer 1
+  source: hdf5
+  file: data/test1.h5
+  datasets:
+    lower_nodes: /lower_nodes
+    lower_cells: /lower_cells
+    upper_nodes: /upper_nodes
+    upper_cells: /upper_cells
+    next_nodes: /next_nodes
+predicate:
+  type: critical_point            # or parallel_vector, level_set, etc.
+output:
+  format: vtu
+  file: deforming_output.vtu

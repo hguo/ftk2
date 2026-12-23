@@ -33,9 +33,11 @@ struct UnstructuredGradientDeviceData {
 // solves the 1x1 / 2x2 / 3x3 system (exact for linear fields).
 // ---------------------------------------------------------------------------
 #if FTK_HAVE_CUDA && defined(__CUDACC__)
+namespace detail {
 __global__ void compute_gradient_unstructured_cuda_kernel(
     UnstructuredGradientDeviceData data,
     double* grad_out); // [spatial_dim * n_verts], grad_out[c*n_verts + v]
+} // namespace detail
 #endif
 
 namespace detail {
