@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ftk2/core/mesh.hpp>
+#include <ftk2/numeric/fixed_point.hpp>
 #include <cstdint>
 #include <algorithm>
 #include <array>
@@ -29,6 +30,27 @@ inline int det2(const T v0[2], const T v1[2], uint64_t i0, uint64_t i1, double Q
     if (det > 0) return 1;
     if (det < 0) return -1;
     // Lexicographical tie-breaking for consistency
+    if (i0 < i1) return 1;
+    if (i0 > i1) return -1;
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// FixedPoint-based overloads — Phase 2 of FIXED_POINT_DESIGN.md
+template <typename T, typename FP = FixedPointSoS>
+FTK_HOST_DEVICE inline int sign_fixed(T v, uint64_t index) {
+    auto fp = FP::quantize(static_cast<double>(v));
+    return fp.sign_sos(index);
+}
+template <typename T, typename FP = FixedPointSoS>
+FTK_HOST_DEVICE inline int det2_fixed(const T v0[2], const T v1[2], uint64_t i0, uint64_t i1) {
+    auto a = FP::quantize(static_cast<double>(v0[0]));
+    auto b = FP::quantize(static_cast<double>(v0[1]));
+    auto c = FP::quantize(static_cast<double>(v1[0]));
+    auto d = FP::quantize(static_cast<double>(v1[1]));
+    __int128 det = FP::det2_raw(a, b, c, d);
+    if (det > 0) return 1;
+    if (det < 0) return -1;
     if (i0 < i1) return 1;
     if (i0 > i1) return -1;
     return 0;

@@ -23,3 +23,7 @@ exactpv_4d_sheet_double.vtp
 
 # deforming mesh: Python reference prototype (not committed, local only)
 thirdparty/DeformedSpaceTet_ref/
+
+# FFF demo outputs
+comparison.vtp
+stats.txt

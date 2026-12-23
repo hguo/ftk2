@@ -40,6 +40,7 @@ target_link_libraries(ftk2_high_level
         yaml-cpp::yaml-cpp
         ndarray::ndarray
         ftk2_io
+        ftk2_particle
 )
 
 # Set C++17 standard
