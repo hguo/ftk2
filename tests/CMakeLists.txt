@@ -108,3 +108,7 @@ add_test(NAME test_fixed_point_migration COMMAND ftk2_test_fixed_point_migration
 add_executable(ftk2_test_unstructured_gpu_extrusion test_unstructured_gpu_extrusion.cpp)
 target_link_libraries(ftk2_test_unstructured_gpu_extrusion PRIVATE ftk2)
 add_test(NAME test_unstructured_gpu_extrusion COMMAND ftk2_test_unstructured_gpu_extrusion WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_executable(ftk2_test_odd_t test_odd_t.cpp)
+target_link_libraries(ftk2_test_odd_t PRIVATE ftk2)
+add_test(NAME test_odd_t COMMAND ftk2_test_odd_t)
