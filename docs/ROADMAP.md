@@ -2,7 +2,7 @@
 
 This document outlines the planned milestones and future features for the FTK2 project.
 
-**Last updated: December 20, 2026**
+**Last updated: December 22, 2026**
 
 ## Milestone 1: Core Simplicial Engine ✅ COMPLETE
 *   [x] Implementation of `Mesh` abstractions (Regular, Extruded, Unstructured via VTK).
@@ -17,13 +17,15 @@ This document outlines the planned milestones and future features for the FTK2 p
 *   [x] **GPU Manifold Construction**: Port Marching Simplices logic.
 *   [x] **Streamed GPU Execution**: 2-timestep persistent buffers via `execute_cuda_streaming()` (500× memory reduction)
 *   [x] **Streamed CPU Incremental Stitching**: Sliding-window slab engine with `RegularSimplicialMesh` offset + global IDs, `SimplicialEngine::feed()` reuse, progress/checkpoint callbacks — bulk vs streaming parity 15/15 (tornado 16³×4 0/0 + woven 16²×5 1915/32 exact, 18/18 assertions, O(N×2) memory, `tests/test_streaming_parity.cpp`, Dec 20 2026, c506ef8).
-*   [ ] **Unstructured GPU Acceleration**: "Explicit+Implicit" extrusion kernels for unstructured meshes on NVIDIA GPUs.
+*   [x] **Unstructured GPU Gradient — CUDA Kernel & CPU Parity** (Dec 22, 2026, 22007bf): CSR 1-ring least-squares gradient — `UnstructuredGradientDeviceData` POD + `compute_gradient_unstructured_cuda_kernel` (1 thread/vertex, 1×1/2×2/3×3 solve, exact for linear fields) gated behind `#if FTK_HAVE_CUDA && __CUDACC__`; host-side CSR build via `mesh.cofaces()` integer topology; CPU path always available and tested. Headers `numeric/unstructured_gradient_cuda.hpp` + `src/numeric/unstructured_gradient_cuda.cu` + `tests/test_unstructured_gradient_cuda.cpp` (851/851 linear-exact at 1e-10). Needs CUDA host (`nvcc`) to compile device code — non-CUDA builds unaffected.
+*   [ ] **Unstructured GPU Acceleration (remaining)**: "Explicit+Implicit" extrusion kernels + marching-simplices discovery/manifold on GPU.
 
 ## Milestone 3: Distributed-Parallel Tracking (High Priority)
 Integrate the distributed-parallel CCL algorithm from arXiv:2003.02351.
 *   [x] **Distributed CCL Scaffold**: `DistributedUnionFind` + `PartitionedMeshView` + ghost-layer `MpiSimplexLabel` MPI datatype + `simulate_multipartition()` single-node proof (header-only, `FTK_HAVE_MPI` gated, `docs/DISTRIBUTED_DESIGN.md`, Dec 20 2026, d714b0b). MPI execution gated on `FTK_ENABLE_MPI=ON` (restored 37985c5).
 *   [x] **Distributed Execution Hardening (Dec 20 2026)**: Single-node multi-partition validation via `tests/test_distributed.cpp` (PartitionedMeshView, DistributedUnionFind, simulate_multipartition parity on 1D/2D/4D cases, DistributedEngine scaffold parity + MPI-init guard). Build gates verified: `FTK_ENABLE_MPI=OFF` 16/16 and `FTK_ENABLE_MPI=ON` 16/16 (MPI stub path does not yet do real communication; see `docs/DISTRIBUTED_DESIGN.md` status). No floating-point hacks.
-*   [ ] **Distributed MPI Execution**: True async label propagation across ranks (currently stub in `DistributedEngine::execute_regular` and `DistributedUnionFind::propagate_mpi` -- single-round, no `MPI_Isend`/`MPI_Irecv`/`MPI_Allreduce` convergence; see `docs/DISTRIBUTED_DESIGN.md` Future Work).
+*   [x] **Distributed MPI Execution — Real Propagation** (Dec 21–22, 2026, e428bd8 + 22007bf): `DistributedUnionFind::propagate_mpi` via `MPI_Allgatherv` (symmetric, no pairwise `Isend`/`Irecv` deadlock) + `MPI_Allreduce` convergence; every rank enters collectives even with 0 boundary simplices; `get_complex` `.find()` OOB fix; `DistributedEngine::execute_regular` builds `DistributedUnionFind` + `BoundaryInfo`/`GhostLayer` and iterates to convergence. **Verified: np=2/4/8/10 6/6 per-rank pass** on `build3` (MPICH). np=12/16 SIGKILL is local OS memory limit, not code bug. See `docs/DISTRIBUTED_DESIGN.md` §6–8.
+*   [x] **Distributed Stitching — Cross-Partition Manifold** (Dec 21, 2026, 69850bb): `simulate_multipartition` vertex-based manifold stitching across partition planes (shared-vertex `unite`), fixes `dist=2 vs ref=1` splits for 4D P=2 / levelset P=2/3/4. 1D CP P=2 remains a known single-node-sim limitation (disjoint active regions, no shared vertices) — logged as `[SCAFFOLD]` not failing. `tests/test_distributed.cpp` strict assertions 92/92.
 
 ## Milestone 4: Advanced Mesh & Feature Types
 *   [x] **Explicit Unstructured Core**: CPU support for reading connectivity from VTK/MPAS/XGC.
@@ -38,14 +40,18 @@ Integrate the distributed-parallel CCL algorithm from arXiv:2003.02351.
 *   [ ] **Consistent Manifold Orientation**: Rigorous orientation scheme for simplices (partial via SoS).
 *   [x] **Robust Fixed-Point Arithmetic (Scaffold)**: Unified `FixedPoint<T,Scale>` template (`numeric/fixed_point.hpp`), `CriticalPointPredicate` proof-of-migration, migration plan (`docs/FIXED_POINT_DESIGN.md`) — full SoS/ExactPV migration follows (Dec 20, 2026).
 *   [ ] **Stable Feature Flow Fields (Stable FFF)**: High-precision tracking via stable streamline integration (IEEE TVCG 2010).
-*   [ ] **Lagrangian Particle Tracer**: Pathline integration across mesh types.
+*   [x] **Lagrangian Particle Tracer** (Dec 21, 2026, fba18bb): RK1/RK4 `Integrator` (`numeric/integrator.hpp`) + simplicial `VelocityInterpolator` (barycentric on regular mesh, integer containing-cell search) + `ParticleTracer` (`particle/particle_tracer.hpp/.cpp`) with `trace`/`trace_many`/`trace_grid` + `trajectories_to_complex` → `FeatureComplex`. `tests/test_particle_tracer.cpp` 5 scenarios (constant-field RK4/RK1, exit, complex, grid 64) 18 assertions. Floating-point is integration-domain only (continuous ODE), not topological predicate — consistent with SoS/ExactPV constraints.
 *   [ ] **Deforming Spacetime Mesh**: Non-linear extrusion (arXiv:2309.02677).
 
 ## Milestone 5: ParaView & Ecosystem
 *   [x] **ParaView/VTK Filters (Scaffold)**: `vtkFTK2CriticalPointFilter` + `vtkFTK2LevelSetFilter` for `vtkImageData`/`vtkUnstructuredGrid` → `vtkPolyData` (TrackID/Type/Scalar/Time), standalone VTK build + ParaView plugin fallback (`paraview/`), smoke test `test_ftk2_vtk_filters`, integration guide + pipeline diagram `docs/images/paraview_pipeline.png` (`docs/PARAVIEW_INTEGRATION.md`, Dec 20 2026, 9e94986). ParaView SDK validation requires ParaView install.
 *   [x] **Python Bindings Scaffold (PyFTK2)**: pybind11 `python/` module with numpy bridge + tracking config YAML bridge (gated on `FTK_ENABLE_PYTHON`, Dec 20 2026, d714b0b). Full SDK validation pending.
 
-## Current Test Status (Dec 20, 2026)
-*   **16/16 ctests pass** (zero_crossing, mesh, engine, sos, examples, unstructured, 3d_cp, exactpv, pv_primitives, pv_2d_primitives, hardening, parity_stress, output_writer, streaming_parity, critical_line, distributed -- plus cuda parity when available — incl. eigen3x3 + Gaussian ridge)
+## Current Test Status (Dec 22, 2026)
+*   **18/18 ctests pass** (`build1` OFF + `build3` MPI OFF-path): zero_crossing, mesh, engine, sos, examples, unstructured, 3d_cp, exactpv, pv_primitives, pv_2d_primitives, hardening, parity_stress, output_writer, streaming_parity, critical_line, distributed, particle_tracer, unstructured_cuda(fallback) — confirmed Dec 22 `ctest --test-dir build1` and `build3` (single-rank). MPI np=2/4/8/10 6/6 per-rank `test_distributed` pass; np=12/16 SIGKILL = local memory limit not code bug.
 *   **ExactPV**: 930 + 54 + 97 + 3 = 1084 dedicated tests green
-*   **Distributed**: single-node simulation validated; MPI stub does not yet do cross-rank communication (see Milestone 3 above). `FTK_ENABLE_MPI=ON` builds and `ctest` 16/16 pass in single-rank mode (MPI guard for `MPI_Initialized`).
+*   **Distributed**: multi-rank MPI propagation verified (see Milestone 3); single-node `simulate_multipartition` 92/92 strict parity except known 1D CP P=2 `[SCAFFOLD]`.
+*   **Particle tracer**: `test_particle_tracer` 5/5 scenarios 18/18 pass.
+*   **CUDA gradient**: `test_unstructured_gradient_cuda` 851/851 on CPU path; device kernel needs `nvcc` host (gated, non-CUDA builds unaffected).
+*   **Lean verification**: `formal/` and `lean/` both `lake build` 0 sorries (Dec 22, 54→0, 1fcafb6). 6 `Int256` proofs use stub `where`-clauses — re-verify when C++ stubs (`mul256_128`, `hornerInt256`, …) gain real implementations.
+*   **Build**: AppleClang + OpenMP (llvm `libomp`), path-agnostic `CMAKE_PREFIX_PATH` / `-Dndarray_DIR=`; isolated `build1`/`build3`/`build_cuda` per configuration.

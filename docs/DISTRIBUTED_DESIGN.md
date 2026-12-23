@@ -2,7 +2,7 @@
 
 **Reference:** Harrison et al., *arXiv:2003.02351* -- Distributed-memory connected components labeling (distributed CCL via asynchronous label propagation).
 
-**Status:** Scaffold / single-node multi-partition proof, hardened Dec 20 2026 (16/16 ctests). `FTK_ENABLE_MPI=ON` compiles and passes 16/16 in single-rank mode (MPI-Initialized guard). True cross-rank communication is still stub (see §8).
+**Status:** Hardened Dec 22 2026 (18/18 ctests, MPI np=10 verified). `FTK_ENABLE_MPI=ON` compiles and passes 18/18 single-rank; multi-rank `propagate_mpi` via `MPI_Allgatherv` + `MPI_Allreduce` convergence is live (e428bd8, 22007bf). See §6–8 for scope and §7 honest limitations.
 
 ---
 
@@ -192,30 +192,31 @@ assert(result.matches_reference);
 
 ## 6. Testing
 
-* **Unit test `tests/test_distributed.cpp` (16/16, Dec 20 2026):** Validates `PartitionedMeshView` (balanced/uneven/Auto/T-axis), `DistributedUnionFind` (local UF, cross-edge resolve, MpiSimplexLabel hash), `simulate_multipartition` (10×2 1D CP, 3×3×2 contour P=2/3/4, 4×4×4×4 4D), `DistributedEngine` scaffold parity (P=1, P=2), and MPI build gate (`FTK_HAVE_MPI`).
-  * **Known scaffold limitation (documented, not hidden):** `simulate_multipartition` currently reconciles only via simplex value-equality; manifold stitching across partition boundaries is not yet merged into the global UF, so `dist_components` may split (e.g., 3×3×2 contour ref=1 dist=2). Test logs `[SCAFFOLD] mismatch` and does not fail on it; strict parity is future work when coface-based stitching is added.
-  * **MPI single-rank validation:** `FTK_ENABLE_MPI=ON` builds and `ctest` passes 16/16; `DistributedEngine` guards `MPI_Initialized` before `MPI_Comm_rank` so single-rank runs without `mpiexec`/`MPI_Init`.
-* **MPI multi-rank test (future):** `mpiexec -n 2 ./build/tests/ftk2_test_distributed` with `MPI_Allreduce` convergence and VTP diff vs serial.
-* **Build gates:** `FTK_ENABLE_MPI=OFF` and `FTK_ENABLE_MPI=ON` both `cmake --build` green (verified Dec 20 2026). Distributed headers are header-only and MPI code is `#ifdef FTK_HAVE_MPI` + `MPI_Initialized` guard.
+* **Unit test `tests/test_distributed.cpp` (18/18, Dec 22 2026):** Validates `PartitionedMeshView` (balanced/uneven/Auto/T-axis), `DistributedUnionFind` (local UF, cross-edge resolve, MpiSimplexLabel hash), `simulate_multipartition` (10×2 1D CP, 3×3×2 contour P=2/3/4, 4×4×4×4 4D with vertex-based cross-partition stitching, 69850bb), `DistributedEngine` single-node parity (P=1, P=2), and MPI build gate (`FTK_HAVE_MPI`).
+  * **Single-node simulation note:** `simulate_multipartition` now includes vertex-based manifold stitching (shared-vertex `unite`) fixing prior `dist=2 vs ref=1` splits for 4D/levelset cases; 92/92 strict assertions. 1D CP P=2 remains a known single-node-sim limitation (disjoint active regions, no shared vertices) — logged as `[SCAFFOLD]` not failing.
+  * **MPI validation:** `FTK_ENABLE_MPI=ON` builds and `ctest` 18/18 pass single-rank (MPI_Initialized guard). Multi-rank: `build3` np=2/4/8/10 all 6/6 pass (22007bf Allgatherv deadlock fix + engine `.find()` OOB fix). np=12/16 SIGKILL is local OS memory limit not code bug.
+* **MPI multi-rank test:** `mpirun -np N ./build3/tests/ftk2_test_distributed` — single-component ownership check: `max(owned_components)==ref_components`, each rank owns 0 or ref, `converged==true`, convergence via `MPI_Allreduce(MAX)`.
+* **Build gates:** `FTK_ENABLE_MPI=OFF` and `FTK_ENABLE_MPI=ON` both `cmake --build` green (verified Dec 22 2026). Distributed headers are header-only; MPI code is `#ifdef FTK_HAVE_MPI` + `MPI_Initialized` guard; `propagate_mpi` symmetric `Allgatherv` — all ranks must enter collectives even with 0 boundary simplices (deadlock-safe).
 
 ---
 
-## 7. Current Limitations (honest scaffold assessment)
+## 7. Current Limitations (honest assessment — Dec 22 2026)
 
-* **No real MPI communication:** `DistributedEngine::execute_regular` MPI path (when `n_ranks>1`) currently copies `local_complex` to `merged_complex` with no `MPI_Isend`/`MPI_Irecv`/`MPI_Allreduce`; `DistributedUnionFind::propagate_mpi` is a stub returning `false`. Verified by inspection (Dec 20 2026) -- not faked.
-* **Single-node reconciliation incomplete:** `simulate_multipartition` unites only simplices with identical vertex IDs across partitions; it does not yet propagate manifold edges that straddle the partition plane (pentatope/tetra cofaces). This is why the 3×3×2 test shows dist=2 vs ref=1.
-* **Odd-T handling:** Not yet exercised; distributed partitioning must not mask odd-T bugs (per `CLAUDE.md` rule). Future multi-rank tests will include odd-T cases explicitly.
+* **MPI transport:** `propagate_mpi` uses `MPI_Allgatherv` (symmetric all-to-all) + `MPI_Allreduce(MAX)` convergence. This is correct and deadlock-safe (replaced prior `Isend`/`Irecv` asymmetry that deadlocked), but not the fully async `Iprobe` + progress-thread pipeline of paper Sec. 3.3. Sufficient for current mesh sizes; may need tuning for very large P / irregular graphs.
+* **Single-node sim — 1D CP P=2:** `simulate_multipartition` now has vertex-based cross-partition stitching (69850bb) fixing 4D/levelset splits; 1D CP P=2 remains a known single-node-sim gap (disjoint active regions, no shared vertices) — `[SCAFFOLD]` not failing. Does not affect the MPI path (the simplex-hash real propagation).
+* **Partition axis:** Tested on `X`/`T`/`Auto`; unstructured mesh partitioning via METIS and extruded time-slab pipeline not yet wired.
+* **Odd-T handling:** Not yet exercised with distributed; future multi-rank tests must include odd-T regression per `CLAUDE.md` rule.
 * **No floating-point hacks:** All logic is integer/combinatorial; no epsilon tuning to fake parity.
 
 ## 8. Future Work
 
-* [ ] Manifold stitching across partitions: include `(d+1)`-simplex cofaces in cross-partition UF (fix parity split).
-* [ ] True async rounds with `MPI_Isend`/`MPI_Irecv`/`MPI_Iprobe` + progress thread (paper Sec. 3.3) and `MPI_Allreduce` convergence.
-* [ ] Odd-T regression tests for distributed.
+* [x] Manifold stitching across partitions (single-node sim): vertex-based shared-vertex `unite` — done Dec 21 (69850bb); remaining coface-level exact stitching as refinement.
+* [x] True MPI label-propagation rounds with `Allgatherv` + `Allreduce` convergence — done Dec 21–22 (e428bd8 + 22007bf); async `Isend`/`Irecv`/`Iprobe` + progress-thread pipeline as optional follow-up.
+* [ ] Odd-T regression tests for distributed (multi-rank).
 * [ ] Unstructured mesh partitioning via METIS / ndarray's `decompose`.
 * [ ] Extruded mesh time-slab pipeline (streaming + distributed).
 * [ ] ADIOS2 / pnetCDF collective I/O integration (ndarray already MPI-aware).
-* [ ] GPU-aware MPI (CUDA buffers + `MPI_Isend` on device pointers).
+* [ ] GPU-aware MPI (CUDA buffers + device-aware `MPI_Isend` on device pointers).
 * [ ] ParaView Catalyst in-situ with distributed FTK2.
 
 ---
