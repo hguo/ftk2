@@ -2,6 +2,7 @@
 
 add_library(ftk2_particle STATIC
     particle_tracer.cpp
+    codata_tracer.cpp
 )
 
 target_include_directories(ftk2_particle PUBLIC

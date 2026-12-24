@@ -112,3 +112,7 @@ add_test(NAME test_unstructured_gpu_extrusion COMMAND ftk2_test_unstructured_gpu
 add_executable(ftk2_test_odd_t test_odd_t.cpp)
 target_link_libraries(ftk2_test_odd_t PRIVATE ftk2)
 add_test(NAME test_odd_t COMMAND ftk2_test_odd_t)
+
+add_executable(ftk2_test_codata_tracer test_codata_tracer.cpp)
+target_link_libraries(ftk2_test_codata_tracer PRIVATE ftk2_particle ftk2_high_level ftk2)
+add_test(NAME test_codata_tracer COMMAND ftk2_test_codata_tracer WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
