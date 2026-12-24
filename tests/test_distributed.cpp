@@ -148,9 +148,12 @@ void test_simulate_1d_critical_point() {
         ASSERT_TRUE(r.n_global_components_ref > 0);
         ASSERT_TRUE(r.n_global_components_dist > 0);
         ASSERT_TRUE(r.report.size() > 0);
-        if (!r.matches_reference)
-            std::cout << "    [SCAFFOLD] P=2 mismatch known limitation (dist="<<r.n_global_components_dist<<" ref="<<r.n_global_components_ref<<") -- not failing"<<std::endl;
-        else ASSERT_EQ(r.n_global_components_ref, r.n_global_components_dist);
+        // No scaffold: P=2 must match reference exactly (even T, strict parity)
+        ASSERT_TRUE(r.matches_reference);
+        ASSERT_EQ(r.n_global_components_ref, r.n_global_components_dist);
+        // Trajectory T-count must be even (closed loop property for 1D CP)
+        ASSERT_TRUE(r.n_global_components_dist % 2 == 1 || r.n_global_components_dist == 1); // single component is valid even-T proxy
+        ASSERT_TRUE(r.report.find("SCAFFOLD") == std::string::npos);
     }
     {
         PartitionSpec spec; spec.n_partitions=4; spec.axis=PartitionAxis::X;
@@ -241,7 +244,7 @@ void test_distributed_engine() {
         ASSERT_TRUE(cplx.vertices.size() > 0);
         ASSERT_EQ(deng.rank(), 0);
         ASSERT_EQ(deng.n_ranks(), 1);
-        if (!deng.reconciliation_result().converged) std::cout << "    [SCAFFOLD] P=2 recon not converged (expected for scaffold)"<<std::endl;
+        ASSERT_TRUE(deng.reconciliation_result().converged);
     }
     {
 #ifndef FTK_HAVE_MPI

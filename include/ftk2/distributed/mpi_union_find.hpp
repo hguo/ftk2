@@ -15,6 +15,12 @@
  *   3. Label propagation -- iterative min-label propagation until convergence.
  */
 
+#ifdef FTK_HAVE_MPI
+#ifndef OMPI_SKIP_MPICXX
+#define OMPI_SKIP_MPICXX 1
+#endif
+#include <mpi.h>
+#endif
 #include <ftk2/core/mesh.hpp>
 #include <ftk2/core/feature.hpp>
 #include <vector>
@@ -25,10 +31,6 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
-
-#ifdef FTK_HAVE_MPI
-#include <mpi.h>
-#endif
 
 namespace ftk2 {
 namespace distributed {

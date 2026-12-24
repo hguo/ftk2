@@ -18,12 +18,12 @@
  *   assert(result.matches_reference);
  */
 
+#include <ftk2/distributed/mpi_union_find.hpp>
 #include <ftk2/core/mesh.hpp>
 #include <ftk2/core/engine.hpp>
 #include <ftk2/core/predicate.hpp>
 #include <ftk2/core/feature.hpp>
 #include <ftk2/core/complex.hpp>
-#include <ftk2/distributed/mpi_union_find.hpp>
 
 #include <memory>
 #include <vector>
@@ -36,10 +36,6 @@
 #include <sstream>
 #include <numeric>
 #include <mutex>
-
-#ifdef FTK_HAVE_MPI
-#include <mpi.h>
-#endif
 
 namespace ftk2 {
 namespace distributed {
@@ -319,18 +315,85 @@ SimulationResult simulate_multipartition(
     for (int p = 0; p < P; ++p) views.push_back(PartitionedMeshView::create(global_mesh, p, spec));
 
     // Run each partition's engine on its ghost-extended mesh
-    // Data slicing: for regular meshes, ndarray is global; we pass full data and let
-    // the mesh's offset/ghost handle which simplices are iterated.  For correctness
-    // the engine will discover all simplices in ghost region; ownership filtering
-    // below keeps only those in the owned slab.
+    // Data slicing: for regular meshes, ndarray is global; we slice to local ghost region
+    // so that get_value's offset subtraction correctly indexes into local array.
+    auto slice_data_for_partition = [&](const PartitionedMeshView& view,
+                                        const std::map<std::string, ftk::ndarray<T>>& global_data)
+                                        -> std::map<std::string, ftk::ndarray<T>> {
+        std::map<std::string, ftk::ndarray<T>> local_data;
+        auto global_dims = view.global_dims;
+        auto local_dims = view.local_dims;
+        auto offset = view.local_offset;
+        int nd = (int)global_dims.size();
+        for (auto& [name, garr] : global_data) {
+            int arr_nd = (int)garr.nd();
+            // Detect multi-component: first dim is component count, remaining dims = mesh dims
+            bool is_multicomp = (arr_nd == nd + 1);
+            int comp_dim = is_multicomp ? (int)garr.dimf(0) : 0;
+            // Build local shape
+            std::vector<size_t> local_shape;
+            if (is_multicomp) local_shape.push_back(comp_dim);
+            for (int d = 0; d < nd; ++d) local_shape.push_back(local_dims[d]);
+            ftk::ndarray<T> larr(local_shape);
+            // Copy slice: iterate over local coordinates and map to global
+            // Use iterative index for up to 4D mesh + component
+            std::vector<uint64_t> lc(nd, 0);
+            std::function<void(int)> copy_rec = [&](int dim) {
+                if (dim == nd) {
+                    // lc holds local coords, global = lc + offset
+                    if (is_multicomp) {
+                        for (int c = 0; c < comp_dim; ++c) {
+                            // Build f args: (c, lc...)
+                            // Use variadic via switch on nd
+                            T val;
+                            std::vector<uint64_t> gc(nd);
+                            for (int d = 0; d < nd; ++d) gc[d] = lc[d] + offset[d];
+                            if (nd == 1) val = garr.f(c, gc[0]);
+                            else if (nd == 2) val = garr.f(c, gc[0], gc[1]);
+                            else if (nd == 3) val = garr.f(c, gc[0], gc[1], gc[2]);
+                            else if (nd == 4) val = garr.f(c, gc[0], gc[1], gc[2], gc[3]);
+                            else val = T(0);
+                            if (nd == 1) larr.f(c, lc[0]) = val;
+                            else if (nd == 2) larr.f(c, lc[0], lc[1]) = val;
+                            else if (nd == 3) larr.f(c, lc[0], lc[1], lc[2]) = val;
+                            else if (nd == 4) larr.f(c, lc[0], lc[1], lc[2], lc[3]) = val;
+                        }
+                    } else {
+                        std::vector<uint64_t> gc(nd);
+                        for (int d = 0; d < nd; ++d) gc[d] = lc[d] + offset[d];
+                        T val;
+                        if (nd == 1) val = garr.f(gc[0]);
+                        else if (nd == 2) val = garr.f(gc[0], gc[1]);
+                        else if (nd == 3) val = garr.f(gc[0], gc[1], gc[2]);
+                        else if (nd == 4) val = garr.f(gc[0], gc[1], gc[2], gc[3]);
+                        else val = T(0);
+                        if (nd == 1) larr.f(lc[0]) = val;
+                        else if (nd == 2) larr.f(lc[0], lc[1]) = val;
+                        else if (nd == 3) larr.f(lc[0], lc[1], lc[2]) = val;
+                        else if (nd == 4) larr.f(lc[0], lc[1], lc[2], lc[3]) = val;
+                    }
+                    return;
+                }
+                for (uint64_t i = 0; i < local_dims[dim]; ++i) {
+                    lc[dim] = i;
+                    copy_rec(dim + 1);
+                }
+            };
+            copy_rec(0);
+            local_data[name] = std::move(larr);
+        }
+        return local_data;
+    };
+
     std::vector<std::map<Simplex, uint64_t>> part_active(P);
     std::vector<std::vector<FeatureElement>> part_vertices(P);
     std::vector<std::set<uint64_t>> part_roots(P);
 
     for (int p = 0; p < P; ++p) {
         auto pmesh = views[p].build_mesh();
+        auto local_data = slice_data_for_partition(views[p], data);
         SimplicialEngine<T, PredicateType> eng(pmesh, predicate);
-        eng.execute(data);
+        eng.execute(local_data);
         auto cplx = eng.get_complex();
         part_vertices[p] = cplx.vertices;
 
@@ -442,12 +505,14 @@ SimulationResult simulate_multipartition(
         for (size_t k = 1; k < gids.size(); ++k) guf.unite(gids[0], gids[k]);
     }
 
-    // Manifold stitching: active simplices in different partitions that share
-    // a vertex are manifold-connected and belong to the same component.
-    // Build vertex -> node index map, then union cross-partition nodes sharing
-    // a vertex.  This connects components that straddle partition boundaries
-    // but don't have exact simplex overlap.
+    // Coface-level stitching across partition plane: enumerate 2-simplex
+    // cofaces (tri faces) straddling the boundary via mesh.cofaces().
+    // For 1D CP (M=1) the feature simplices are edges; two edges on opposite
+    // sides of the partition plane that are cofaces of the same triangle are
+    // M-simplex adjacent and belong to the same trajectory.
+    // We also retain vertex-sharing as a fallback for degenerate boundaries.
     {
+        // Vertex-based stitch (fallback)
         std::map<uint64_t, std::vector<size_t>> vertex_to_nodes;
         for (size_t i = 0; i < global_nodes.size(); ++i) {
             const Simplex& s = global_nodes[i].simplex;
@@ -470,6 +535,32 @@ SimulationResult simulate_multipartition(
                 if (guf.find((uint64_t)node_ids[0]) != guf.find((uint64_t)node_ids[k])) {
                     guf.unite((uint64_t)node_ids[0], (uint64_t)node_ids[k]);
                 }
+            }
+        }
+        // Coface-level stitch: nodes whose simplices share a common 2-simplex
+        // coface in the global mesh.  This captures M-adjacency across the
+        // partition plane even when vertices are disjoint (e.g. diagonal edges).
+        std::map<Simplex, std::vector<size_t>> coface_to_nodes;
+        for (size_t i = 0; i < global_nodes.size(); ++i) {
+            global_mesh->cofaces(global_nodes[i].simplex, [&](const Simplex& tri){
+                coface_to_nodes[tri].push_back(i);
+            });
+        }
+        for (auto& [tri, node_ids] : coface_to_nodes) {
+            if (node_ids.size() <= 1) continue;
+            // Deduplicate node indices (same edge may be coface of triangle via multiple paths)
+            std::sort(node_ids.begin(), node_ids.end());
+            node_ids.erase(std::unique(node_ids.begin(), node_ids.end()), node_ids.end());
+            if (node_ids.size() <= 1) continue;
+            int first_part = global_nodes[node_ids[0]].partition;
+            bool cross_part = false;
+            for (size_t k = 1; k < node_ids.size(); ++k) {
+                if (global_nodes[node_ids[k]].partition != first_part) { cross_part = true; break; }
+            }
+            if (!cross_part) continue;
+            for (size_t k = 1; k < node_ids.size(); ++k) {
+                if (guf.find((uint64_t)node_ids[0]) != guf.find((uint64_t)node_ids[k]))
+                    guf.unite((uint64_t)node_ids[0], (uint64_t)node_ids[k]);
             }
         }
     }

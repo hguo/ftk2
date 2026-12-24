@@ -30,6 +30,7 @@ if(DEFINED ENV{MPI_ROOT} AND NOT "$ENV{PATH}" MATCHES "mpich")
   set(MPI_ROOT "$ENV{MPI_ROOT}" CACHE PATH "MPI root")
 endif()
 
+set(CMAKE_CUDA_FLAGS "-allow-unsupported-compiler" CACHE STRING "CUDA flags" FORCE)
 include(CheckLanguage)
 check_language(CUDA)
 if(CMAKE_CUDA_COMPILER)
@@ -77,7 +78,9 @@ target_include_directories(ftk2 PUBLIC
 target_link_libraries(ftk2 PUBLIC ndarray::ndarray OpenMP::OpenMP_CXX yaml-cpp::yaml-cpp)
 if(FTK_ENABLE_MPI AND MPI_FOUND)
     target_link_libraries(ftk2 PUBLIC MPI::MPI_CXX)
-    target_compile_definitions(ftk2 PUBLIC FTK_HAVE_MPI=1)
+    target_compile_definitions(ftk2 PUBLIC FTK_HAVE_MPI=1 OMPI_SKIP_MPICXX=1 NDARRAY_HAVE_MPI=1)
+    add_compile_definitions(OMPI_SKIP_MPICXX=1 NDARRAY_HAVE_MPI=1 FTK_HAVE_MPI=1)
+    include_directories(SYSTEM ${MPI_CXX_INCLUDE_DIRS} ${MPI_C_INCLUDE_DIRS})
 endif()
 
 # Numeric kernels (CUDA-accelerated unstructured gradient, etc.)
