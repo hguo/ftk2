@@ -28,6 +28,16 @@ if(FTK_ENABLE_BENCHMARKS)
     message(STATUS "Benchmark bench_fff_scaling enabled")
   endif()
 
+  # CoDATA roofline: POP vs CoDATA intensity/speedup (arXiv:2612.18765)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/roofline_codata.cpp")
+    add_executable(roofline_codata roofline_codata.cpp)
+    target_link_libraries(roofline_codata PRIVATE ftk2_particle ftk2)
+    target_include_directories(roofline_codata PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+    set_target_properties(roofline_codata PROPERTIES CXX_STANDARD 17)
+    message(STATUS "Benchmark roofline_codata enabled")
+  endif()
+
   # Future benchmarks (placeholders, gated same way):
   # - bench_gpu_speedup.cpp (regular 128^3x100 CPU vs CUDA)
   # - bench_mpi_weak_scaling.cpp (64^3 per rank P=1..16)
