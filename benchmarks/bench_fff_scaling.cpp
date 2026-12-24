@@ -27,18 +27,15 @@ static std::map<std::string, ftk::ndarray<double>> make_synthetic_vector_field(
   // Layout for compute_stable_fff_vector: vector ndarrays keyed by comp name,
   // each [nx,ny,nz,nt] (3D) flattened in x+nx*(y+ny*(z+nz*t)) order via ndarray::f.
   auto idx = [&](size_t x,size_t y,size_t z,size_t t){ return x + nx*(y + ny*(z + nz*t)); };
-  ftk::ndarray<double> u(std::vector<size_t>{nx*ny*nz*nt});
-  ftk::ndarray<double> v(std::vector<size_t>{nx*ny*nz*nt});
-  ftk::ndarray<double> w(std::vector<size_t>{nx*ny*nz*nt});
+  ftk::ndarray<double> u, v, w;
+  u.reshapef(nx, ny, nz, nt); v.reshapef(nx, ny, nz, nt); w.reshapef(nx, ny, nz, nt);
   for (size_t t=0; t<nt; ++t) for (size_t z=0; z<nz; ++z) for (size_t y=0; y<ny; ++y) for (size_t x=0; x<nx; ++x) {
     double fx = double(x)/double(nx), fy = double(y)/double(ny), fz = double(z)/double(nz), ft = double(t)/double(nt);
     double cx = fx-0.5, cy = fy-0.5, cz = fz-0.5;
-    // swirl in xy, plus z drift; time adds advection
     double ux = -cy + 0.2*std::sin(6.283*fx + ft) + 0.1*cz;
     double vy =  cx + 0.2*std::cos(6.283*fy + ft) + 0.1*cz;
     double wz =  0.15*std::sin(6.283*fz + ft) + 0.05*(cx+cy);
-    size_t id = idx(x,y,z,t);
-    u.f(id)=ux; v.f(id)=vy; w.f(id)=wz;
+    u.f(x,y,z,t)=ux; v.f(x,y,z,t)=vy; w.f(x,y,z,t)=wz;
   }
   return {{"u", std::move(u)}, {"v", std::move(v)}, {"w", std::move(w)}};
 }
