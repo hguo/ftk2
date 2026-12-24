@@ -38,7 +38,17 @@ Add to your branch docs (e.g. `docs/CODATA_CORE.md`, evaluation README, or featu
   `trace_many_blocked()` — available on all builds. See `docs/CODATA_GPU_NOTE.md`.
 ```
 
-### Evaluation (expected numbers per paper)
+### Evaluation — A30 measured (2026-12-24, §0 in CODATA_EVAL.md)
+
+- **A30:** Xeon Gold 5317 48c, A30 24GB driver 580.178 CUDA 13.0 nvcc 12.9.86 arch 80, Release, `/scratch/hguo/build-gpu-measure`, 64³ 10k RK4 100 steps, swirl field `(-y,x,0.1)`:
+  - Naive CPU `14522 ms` (0.068 M steps/s), CPU POP `14585 ms` (0.99× vs naive, single-thread bottleneck)
+  - GPU persistent `268 ms` (3.73 M steps/s) → **54.4× POP→GPU, 53.7× naive→GPU** (median 51.4×, 49–55× across 5 runs)
+  - GPU simple `62 ms` → **235× POP→GPU** (naive GPU kernel, no shared, faster for b=32 spill — 33³ tile 287 KB >48 KB limit)
+  - FFF GPU `79 ms` → 178× FFF CPU (same binning, extra scalar overhead in CPU path)
+  - 32³ 45.1×, 128³ 49.6×; 1k/10 steps 0.87× (launch overhead). Full table in `docs/CODATA_EVAL.md §0` and `CODATA_ROOFLINE.md §0,5`.
+- **Roofline A30:** 10.3 TF FP32, 933 GB/s, ridge 11.0 F/B. Intensity 0.26→2.08 (96B→12B, 8×), naive 242 GF (2.35% peak) memory-bound, CoDATA HBM 1940 GF (18.8%) or shared 2915 GF (28.3% cap) compute-bound. `nsys` pers. kernel 99.4% GPU time (512 µs avg), `cudaMalloc` 92.9% API time; `ncu` `ERR_NVGPUCTRPERM` (no perf counters without CAP_SYS_ADMIN).
+
+### Evaluation (paper projection, for reference)
 
 - **GPU POP speedup**: 10.22× over naïve GPU (paper Fig.8). The `evaluate()` helper reports measured `cpu_ms / gpu_ms` when CUDA is present, otherwise projects `10.22×` and notes it.
 - **Peak FLOPS proxy**: 28.3% of A100 peak for the particle kernel (paper §5.3). Stored as `EvalResult::peak_flops_proxy = 0.283` and validated when a CUDA device is present.

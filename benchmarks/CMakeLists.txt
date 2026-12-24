@@ -37,6 +37,24 @@ if(FTK_ENABLE_BENCHMARKS)
     message(STATUS "Benchmark bench_codata_gpu enabled (CoDATA GPU 10.22x)")
   endif()
 
+  # CoDATA roofline: POP vs CoDATA intensity/speedup (arXiv:2612.18765)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/roofline_codata.cpp")
+    add_executable(roofline_codata roofline_codata.cpp)
+    target_link_libraries(roofline_codata PRIVATE ftk2_particle ftk2)
+    target_include_directories(roofline_codata PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+    set_target_properties(roofline_codata PROPERTIES CXX_STANDARD 17)
+    message(STATUS "Benchmark roofline_codata enabled")
+  endif()
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_naive_vs_codata.cpp")
+    add_executable(bench_naive_vs_codata bench_naive_vs_codata.cpp)
+    target_link_libraries(bench_naive_vs_codata PRIVATE ftk2_particle ftk2)
+    target_include_directories(bench_naive_vs_codata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+    set_target_properties(bench_naive_vs_codata PROPERTIES CXX_STANDARD 17)
+    message(STATUS "Benchmark bench_naive_vs_codata enabled")
+  endif()
+
   # Future benchmarks (placeholders, gated same way):
   # - bench_mpi_weak_scaling.cpp (64^3 per rank P=1..16)
   # - bench_streaming_memory.cpp (ITER 57k*16 / W7-X 48M streaming vs bulk)
