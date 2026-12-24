@@ -28,6 +28,19 @@ if(FTK_ENABLE_BENCHMARKS)
     message(STATUS "Benchmark bench_fff_scaling enabled")
   endif()
 
+  # CoDATA FFF: POP vs CoDATA binning (paper 2612.18765 Sec 4)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_codata_fff.cpp")
+    add_executable(bench_codata_fff bench_codata_fff.cpp)
+    target_link_libraries(bench_codata_fff PRIVATE ftk2 ftk2_particle)
+    target_include_directories(bench_codata_fff PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+    set_target_properties(bench_codata_fff PROPERTIES CXX_STANDARD 17)
+    if(OpenMP_CXX_FOUND)
+      target_link_libraries(bench_codata_fff PRIVATE OpenMP::OpenMP_CXX)
+    endif()
+    message(STATUS "Benchmark bench_codata_fff enabled")
+  endif()
+
   # Future benchmarks (placeholders, gated same way):
   # - bench_gpu_speedup.cpp (regular 128^3x100 CPU vs CUDA)
   # - bench_mpi_weak_scaling.cpp (64^3 per rank P=1..16)
