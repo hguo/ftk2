@@ -63,6 +63,7 @@
 #include <ftk2/core/sos.hpp>
 #include <ftk2/core/zero_crossing.hpp>
 #include <ftk2/core/feature.hpp>
+#include <ftk2/core/complex.hpp>
 #include <ftk2/numeric/gradient.hpp>
 #include <ftk2/numeric/eigen3x3.hpp>
 #include <ndarray/ndarray.hh>
@@ -94,7 +95,7 @@ struct CriticalLinePredicate : public Predicate<2, T> {
     // Hessian-based classification (hardened): delegates to Jacobi eigensolver.
     // H_voigt = [Hxx,Hyy,Hzz,Hxy,Hxz,Hyz] (Voigt, matches gradient.hpp hess layout).
     // Returns -1 ridge, +1 valley, 0 saddle/mixed.  See eigen3x3.hpp for Eberly
-    // justification; strict sign, no ad-hoc tolerance.
+    // justification and Hessian magnitude / epsilon-band gate.
     static int classify_from_hessian(const T H[6]) {
         return classify_hessian_eigen(H);
     }
