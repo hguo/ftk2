@@ -133,7 +133,7 @@ void test_codata_rk1() {
     ParticleTracer pop(*mesh, vel, {"u","v","w"}, IntegratorType::RK1, 0.1, 20);
     CoDataConfig cfg; cfg.block_size=8.0; cfg.use_openmp=false;
     CoDataTracer codata(*mesh, vel, {"u","v","w"}, IntegratorType::RK1, 0.1, 20, cfg);
-    std::vector<ParticleSeed> seeds{{{{1.0,5.0,5.0},0}}, {{{2.0,3.0,3.0},1}}};
+    std::vector<ParticleSeed> seeds = {ParticleSeed{{1.0,5.0,5.0},0}, ParticleSeed{{2.0,3.0,3.0},1}};
     auto a = pop.trace_many(seeds);
     auto b = codata.trace_many(seeds);
     for (size_t i=0;i<a.size();++i)
