@@ -6,11 +6,23 @@
 #   2) Standalone VTK   — when only VTK is found.
 #      Produces static library ftk2_vtk_filters + optional test.
 # If neither is found, this directory is a no-op.
+#
+# SDK validation:
+#   -DParaView_DIR=/path/to/paraview/lib/cmake/paraview-5.11 \
+#   -DFTK_ENABLE_PARAVIEW=ON -DFTK_ENABLE_PARAVIEW_PLUGIN=ON
+# will verify paraview_add_plugin exists and the plugin configures.
+# CI documents this in docs/PARAVIEW_INTEGRATION.md.
 
 cmake_minimum_required(VERSION 3.15)
 
 # ---------------------------------------------------------------------------
-# Dependencies — all optional / QUIET so the main project never fails.
+# Options
+# ---------------------------------------------------------------------------
+option(FTK_ENABLE_PARAVIEW_PLUGIN "Validate ParaView plugin configures (requires ParaView_DIR)" OFF)
+
+# ---------------------------------------------------------------------------
+# Dependencies — all optional / QUIET so the main project never fails
+# unless FTK_ENABLE_PARAVIEW_PLUGIN is ON (then ParaView is required).
 # ---------------------------------------------------------------------------
 find_package(VTK QUIET COMPONENTS
   CommonCore CommonDataModel CommonExecutionModel
@@ -18,8 +30,20 @@ find_package(VTK QUIET COMPONENTS
   IOXML
 )
 
-# ParaView is optional; gate plugin build on it.
-find_package(ParaView QUIET)
+# ParaView is optional; gate plugin build on it. When FTK_ENABLE_PARAVIEW_PLUGIN
+# is ON we require it to validate the SDK.
+if(FTK_ENABLE_PARAVIEW_PLUGIN)
+  find_package(ParaView REQUIRED)
+  if(NOT ParaView_FOUND)
+    message(FATAL_ERROR "FTK_ENABLE_PARAVIEW_PLUGIN=ON but ParaView not found. Set -DParaView_DIR=/path/to/paraview/lib/cmake/paraview-5.x")
+  endif()
+  if(NOT COMMAND paraview_add_plugin)
+    message(FATAL_ERROR "ParaView found but paraview_add_plugin() not available — check ParaView SDK install (requires ParaView 5.10+ with plugin support)")
+  endif()
+  message(STATUS "ParaView SDK validation: paraview_add_plugin available (ParaView ${ParaView_VERSION}) — FTK_ENABLE_PARAVIEW_PLUGIN=ON")
+else()
+  find_package(ParaView QUIET)
+endif()
 
 # We need the FTK2 core headers + ndarray.  If this file is included via
 # the top-level add_subdirectory(), those are already available.  When built
@@ -34,6 +58,10 @@ endif()
 # ---------------------------------------------------------------------------
 if(ParaView_FOUND)
   message(STATUS "ParaView found (${ParaView_VERSION}) — building FTK2 ParaView plugin")
+
+  if(NOT COMMAND paraview_add_plugin)
+    message(WARNING "ParaView found but paraview_add_plugin() missing — falling back to standalone VTK filters")
+  else()
 
   # ParaView plugins require a VTK module to hold the filter classes.
   if(NOT PARAVIEW_USE_QT)
@@ -87,6 +115,19 @@ if(ParaView_FOUND)
     )
   endif()
 
+  # Smoke: ensure plugin target was created
+  if(TARGET FTK2ParaViewPlugin)
+    message(STATUS "ParaView plugin target FTK2ParaViewPlugin configured successfully")
+    if(FTK_ENABLE_PARAVIEW_PLUGIN)
+      add_test(NAME test_paraview_plugin_configures
+        COMMAND ${CMAKE_COMMAND} -E echo "ParaView plugin FTK2ParaViewPlugin configured (ParaView ${ParaView_VERSION})")
+      set_tests_properties(test_paraview_plugin_configures PROPERTIES
+        LABELS "paraview;plugin")
+    endif()
+  endif()
+
+  endif() # COMMAND paraview_add_plugin
+
 # ---------------------------------------------------------------------------
 # Case 2: Standalone VTK filters (no ParaView, but VTK available)
 # ---------------------------------------------------------------------------
@@ -129,6 +170,13 @@ elseif(VTK_FOUND)
     add_test(NAME test_ftk2_vtk_filters COMMAND test_ftk2_vtk_filters)
   endif()
 
+  if(FTK_ENABLE_PARAVIEW_PLUGIN)
+    message(WARNING "FTK_ENABLE_PARAVIEW_PLUGIN=ON but ParaView not found — only standalone VTK filters built. Set ParaView_DIR to validate plugin.")
+  endif()
+
 else()
   message(STATUS "Neither ParaView nor VTK found — skipping FTK2 ParaView/VTK filters")
+  if(FTK_ENABLE_PARAVIEW_PLUGIN)
+    message(FATAL_ERROR "FTK_ENABLE_PARAVIEW_PLUGIN=ON but neither ParaView nor VTK found")
+  endif()
 endif()

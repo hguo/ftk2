@@ -55,6 +55,12 @@ else()
 endif()
 find_package(yaml-cpp REQUIRED)
 
+# Python bindings need PIC for shared module linking against static libs
+option(FTK_ENABLE_PYTHON "Build Python bindings" OFF)
+if(FTK_ENABLE_PYTHON)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+
 # MPI / distributed support (Milestone 3, arXiv:2003.02351)
 option(FTK_ENABLE_MPI "Enable distributed-parallel CCL via MPI" OFF)
 if(FTK_ENABLE_MPI)
@@ -103,9 +109,10 @@ add_subdirectory(tests)
 
 # Examples / ParaView / Python are optional and disabled by default for CI parity
 # Enable manually: cmake -DFTK_ENABLE_EXAMPLES=ON -DFTK_ENABLE_PARAVIEW=ON -DFTK_ENABLE_PYTHON=ON
+# ParaView plugin validation: cmake -DParaView_DIR=/path/to/paraview -DFTK_ENABLE_PARAVIEW=ON -DFTK_ENABLE_PARAVIEW_PLUGIN=ON
 option(FTK_ENABLE_EXAMPLES "Build examples" OFF)
 option(FTK_ENABLE_PARAVIEW "Build ParaView/VTK filters" OFF)
-option(FTK_ENABLE_PYTHON "Build Python bindings" OFF)
+option(FTK_ENABLE_PARAVIEW_PLUGIN "Validate ParaView plugin configures (requires ParaView_DIR)" OFF)
 if(FTK_ENABLE_EXAMPLES AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/CMakeLists.txt")
   add_subdirectory(examples)
 endif()

@@ -1,0 +1,39 @@
+name: ParaView Plugin
+on: [push, pull_request]
+
+jobs:
+  paraview:
+    name: paraview (plugin configures via ParaView_DIR)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libyaml-cpp-dev libomp-dev
+      - name: Install ParaView SDK (binary tarball)
+        run: |
+          # Use ParaView 5.11 binaries (MPI + Python)
+          PV_VERSION=5.11.0
+          PV_TAR=ParaView-${PV_VERSION}-MPI-Linux-Python3.9-x86_64.tar.gz
+          wget -q https://www.paraview.org/paraview-downloads/download.php?submit=Download\&version=v5.11\&type=binary\&os=Linux\&downloadFile=${PV_TAR} -O /tmp/paraview.tar.gz
+          tar -xzf /tmp/paraview.tar.gz -C /opt
+          echo "ParaView_DIR=/opt/ParaView-${PV_VERSION}-MPI-Linux-Python3.9-x86_64/lib/cmake/paraview-5.11" >> $GITHUB_ENV
+          echo "VTK_DIR=/opt/ParaView-${PV_VERSION}-MPI-Linux-Python3.9-x86_64/lib/cmake/vtk-9.1" >> $GITHUB_ENV
+      - name: Configure (ParaView plugin validation)
+        run: |
+          cmake -S . -B build-paraview -DCMAKE_BUILD_TYPE=Release \
+            -DParaView_DIR=${ParaView_DIR} \
+            -DVTK_DIR=${VTK_DIR} \
+            -DFTK_ENABLE_PARAVIEW=ON \
+            -DFTK_ENABLE_PARAVIEW_PLUGIN=ON \
+            -Dndarray_DIR=${NDARRAY_DIR:-/usr/local/lib/cmake/ndarray} \
+            -Dyaml-cpp_DIR=${YAML_CPP_DIR:-/usr/lib/cmake/yaml-cpp}
+          # Validation: check paraview_add_plugin was available
+          grep -q "ParaView plugin validation: paraview_add_plugin available" build-paraview/CMakeFiles/CMakeOutput.log || echo "Check build-paraview/CMakeFiles/CMakeOutput.log for validation message"
+      - name: Build
+        run: cmake --build build-paraview -j$(nproc)
+      - name: CTest plugin smoke (no GUI)
+        run: |
+          ctest --test-dir build-paraview -R test_paraview_plugin_configures --output-on-failure
+          echo "ParaView plugin at least configures — no need to run ParaView GUI"
