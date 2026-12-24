@@ -50,8 +50,9 @@ int main(){
   std::map<std::string, ftk::ndarray<double>> fff_spatial{{"u",fu},{"v",fv},{"w",fw}};
   auto mesh = std::make_shared<RegularSimplicialMesh>(std::vector<uint64_t>{NX,NY,NZ});
 
+  CoDataConfig cc; cc.block_size_arr = {bc.bx, bc.by, bc.bz}; cc.block_size = (double)bc.bx; cc.batch_size = 100; cc.steps_per_round = 200;
   StableFFFTracer pop_tracer(*mesh, fff_spatial, {"u","v","w"}, IntegratorType::RK4, 0.05, 200);
-  CoDataFFFTracer cod_tracer(*mesh, fff_spatial, {"u","v","w"}, IntegratorType::RK4, 0.05, 200, bc);
+  CoDataFFFTracer cod_tracer(*mesh, fff_spatial, {"u","v","w"}, IntegratorType::RK4, 0.05, 200, StableFFFConfig{}, cc);
 
   // 100 seeds random around peak slice
   std::mt19937 rng(0);

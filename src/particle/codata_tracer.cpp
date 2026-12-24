@@ -224,10 +224,12 @@ std::vector<ParticleTrajectory> CoDataTracer::trace_many(const std::vector<Parti
         else { auto ob=point_to_block(a.state.x); if(ob){ a.bid=*ob; a.has_bid=true; } }
         active.push_back(std::move(a));
     }
-    size_t total_steps=0;
+    size_t iter_steps=0;
     size_t total_reuses=0;
     size_t num_blocks_accum=0;
-    while(total_steps < max_steps_){
+    const size_t max_iters = max_steps_ * 4 + 10;
+    size_t iter=0;
+    while(iter++ < max_iters){
         std::unordered_map<BlockId, std::vector<size_t>, BlockIdHash> bins;
         bool any=false;
         for(size_t i=0;i<active.size();++i) if(!active[i].done){ any=true;
@@ -265,10 +267,10 @@ std::vector<ParticleTrajectory> CoDataTracer::trace_many(const std::vector<Parti
         }
         // count reuses (approximation: if bin had >1 particle, we reused)
         for(auto &w: works) if(w.idxs.size()>1) total_reuses += w.idxs.size()-1;
-        total_steps += config_.steps_per_round;
+        iter_steps += config_.steps_per_round;
         bool all_done=true; for(auto &a: active) if(!a.done && a.traj.steps_taken < max_steps_) { all_done=false; break; }
         if(all_done) break;
-        if(total_steps > max_steps_*2) break;
+        (void)iter_steps;
     }
     std::vector<ParticleTrajectory> out; out.reserve(active.size());
     for(auto &a: active) out.push_back(a.traj);

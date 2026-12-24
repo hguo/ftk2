@@ -149,8 +149,9 @@ int main(int argc, char** argv) {
   for (int i=0;i<nseeds;++i) seeds.push_back(ParticleSeed{{ux(rng), uy(rng), uz(rng)}, (uint64_t)i});
 
   // Use same field for both tracers to isolate scheduling gain
+  CoDataConfig cc; cc.block_size_arr = {block,block,block}; cc.block_size = (double)block; cc.batch_size = (int)nseeds; cc.steps_per_round = (int)max_steps;
   StableFFFTracer pop_tracer(*mesh, fff_spatial, {"u","v","w"}, IntegratorType::RK4, dt, max_steps);
-  CoDataFFFTracer cod_tracer(*mesh, fff_spatial, {"u","v","w"}, IntegratorType::RK4, dt, max_steps, bc);
+  CoDataFFFTracer cod_tracer(*mesh, fff_spatial, {"u","v","w"}, IntegratorType::RK4, dt, max_steps, StableFFFConfig{}, cc);
 
   std::cout<<"  Tracing POP (trace_many) seeds="<<nseeds<<" ...\n";
   auto tr_pop = pop_tracer.trace_many(seeds); // warmup
