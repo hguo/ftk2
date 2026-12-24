@@ -2,9 +2,9 @@
 
 This document outlines the planned milestones and future features for the FTK2 project.
 
-**Last updated: December 23, 2026 — post-merge (main = 1be312d + integrate-m4a + integrate-m2-terrain)**
+**Last updated: Dec 23 2026 — main = 09c28c4 (all M2/M4 + M6 benchmarks/docs/perf/CI/notebook)**
 
-> **Post-merge assumption (Dec 23):** `main` now contains **1be312d** (M4 Deforming Spacetime Mesh 3-layer) **+ `integrate-m4a` (2984227)** (M4 Stable FFF + FixedPoint/Orientation) **+ `integrate-m2-terrain` (e94b28b)** (M2 Unstructured GPU Extrusion + Terrain PV). All M2/M4 checkboxes below are **[x]**. See `docs/INTEGRATION_PLAN.md` and `docs/RELEASE_NOTES_v2.1.0-rc1.md` for SHAs.
+> **Post-merge (Dec 23, main = 09c28c4):** `main` = **post-merge 09c28c4 (1be312d + 2984227 + e94b28b + 2956f27 + 02c7c52 + e54e254 + 1f68900 + d85a2bd)** — **1be312d** (M4 Deforming Spacetime Mesh 3-layer, 1609) **+ 2984227** (`integrate-m4a`: M4 Stable FFF 2900+ + FixedPoint 19/Orientation) **+ e94b28b** (`integrate-m2-terrain`: M2 GPU Extrusion 495 + Terrain PV D11) **+ 2956f27** (m6-docs-refresh: ROADMAP/RELEASE_NOTES/DESIGN 3-layer + FFF) **+ 02c7c52** (m6-benchmarks: bench_deforming 745k/12.7k tets/s + bench_fff 0.038 MV/s) **+ e54e254** (hardening-sheared: sheared 34×→591×, 11.7M tets/s, 2.04M tets/s linear, ITER 34 ms vs 390 s) **+ 1f68900** (ci-hardening: ci.yml matrix gate 27, test_odd_t 834 even) **+ d85a2bd** (deforming-notebook: XGC annulus ITER 200n/1080t, W7-X perturbed, validation 3/3). All M2/M4/M6 checkboxes below are **[x]**. See `docs/INTEGRATION_PLAN.md` and `docs/RELEASE_NOTES_v2.1.0-rc1.md` for SHAs.
 
 ## Milestone 1: Core Simplicial Engine ✅ COMPLETE
 *   [x] Implementation of `Mesh` abstractions (Regular, Extruded, Unstructured via VTK).
@@ -49,8 +49,8 @@ Integrate the distributed-parallel CCL algorithm from arXiv:2003.02351.
 *   [x] **ParaView/VTK Filters (Scaffold)**: `vtkFTK2CriticalPointFilter` + `vtkFTK2LevelSetFilter` for `vtkImageData`/`vtkUnstructuredGrid` → `vtkPolyData` (TrackID/Type/Scalar/Time), standalone VTK build + ParaView plugin fallback (`paraview/`), smoke test `test_ftk2_vtk_filters`, integration guide + pipeline diagram `docs/images/paraview_pipeline.png` (`docs/PARAVIEW_INTEGRATION.md`, Dec 20 2026, 9e94986). ParaView SDK validation requires ParaView install (see STRATEGIC_ROADMAP Phase 2).
 *   [x] **Python Bindings Scaffold (PyFTK2)**: pybind11 `python/` module with numpy bridge + tracking config YAML bridge (gated on `FTK_ENABLE_PYTHON`, Dec 20 2026, d714b0b). Full SDK validation pending.
 
-## Current Test Status (Dec 23, 2026 — post-merge: 1be312d + integrate-m4a + integrate-m2-terrain)
-*   **~26 ctests pass** (18 base + 3 deform + 3 FFF + 1 fixedpoint + 1 GPU extrusion + terrain): `zero_crossing`, `mesh`, `engine`, `sos`, `examples`, `unstructured`, `3d_cp`, `exactpv`, `pv_primitives`, `pv_2d_primitives`, `hardening`, `parity_stress`, `output_writer`, `streaming_parity`, `critical_line`, `distributed`, `particle_tracer`, `unstructured_cuda` (fallback 851/851) + `deformed_tet_generator` (659), `deforming_golden` (913), `deforming_unstructured` (37) + `stable_fff` (18), `fff_validation`, `fff_comprehensive` (2868) + `fixed_point_migration` (19) + `unstructured_gpu_extrusion` (495: contour 176/176 + streaming 123/123 + steady/tet smoke) + `pv_terrain`/terrain D11 (758e950). Baseline **18/18** pre-M4/M2 confirmed Dec 22 (`build1` OFF + `build3` MPI OFF-path, single-rank); **21/21** on `build-integrate-deforming`; **23/23** on `integrate-m4a` (`build1`/`build3`); **18/18 + 495** on `integrate-m2-terrain`. MPI `np=2/4/8/10` **6/6 per-rank** `test_distributed` pass; `np=12/16` SIGKILL = local OS memory limit (not code bug). Projected post-merge total **26 ctests** (see `RELEASE_NOTES_v2.1.0-rc1.md`).
+## Current Test Status (Dec 23, 2026 — main = 09c28c4, 27 ctests: 18 base + 3 deform + 3 FFF + 1 fixedpoint + 1 GPU + 1 odd_t + benchmarks)
+*   **27 ctests pass** (18 base + 3 deform + 3 FFF + 1 fixedpoint + 1 GPU + 1 odd_t + benchmarks): `zero_crossing`, `mesh`, `engine`, `sos`, `examples`, `unstructured`, `3d_cp`, `exactpv`, `pv_primitives`, `pv_2d_primitives`, `hardening`, `parity_stress`, `output_writer`, `streaming_parity`, `critical_line`, `distributed`, `particle_tracer`, `unstructured_cuda` (fallback 851/851) + `deformed_tet_generator` (659), `deforming_golden` (913), `deforming_unstructured` (37) + `stable_fff` (18), `fff_validation`, `fff_comprehensive` (2868) + `fixed_point_migration` (19) + `unstructured_gpu_extrusion` (495: contour 176/176 + streaming 123/123 + steady/tet smoke) + `test_odd_t` (834 even, `FeatureComplex::vertices` %2==0, woven 8³ + advisory 16×16×5) + benchmarks smoke (`bench_deforming_throughput`/`bench_fff_scaling`) + `pv_terrain`/terrain D11 (758e950). Baseline **18/18** pre-M4/M2 confirmed Dec 22 (`build1` OFF + `build3` MPI OFF-path, single-rank); **21/21** on `build-integrate-deforming`; **23/23** on `integrate-m4a` (`build1`/`build3`); **18/18 + 495** on `integrate-m2-terrain`; **27/27** on `main` 09c28c4. MPI `np=2/4/8/10` **6/6 per-rank** `test_distributed` pass; `np=12/16` SIGKILL = local OS memory limit (not code bug). Sheared now **2.04M tets/s linear** (e54e254: 34×→591×, 20×20 11.7M tets/s, 40×40 9.6M, 80×80 10M, ITER 57k-node slab 34 ms vs 390 s est, linear scaling fixed from 19× superlinear). **ci.yml gate** (`.github/workflows/ci.yml`): build/asan/cuda/mpi matrix (np=2/4/8), `ctest -E flaky` gate 27, `test_odd_t` even, `formal_check.yml` 0 sorries, flaky `parity/output_writer/streaming_parity` allow-failure with warning.
 *   **ExactPV**: 930 + 54 + 97 + 3 = 1084 dedicated tests green
 *   **Stable FFF**: `test_stable_fff` + `test_fff_validation` + `test_fff_comprehensive` — **2900+ checks** (analytic + engine + comparison, incl. invert2/3 singular/near-singular/ill-conditioned, stable vs classical `a=0 vs a>0`, rotating CP, 3D extrusion boundary, vector FFF tornado, FlowPredicate engine synthetic, M=3, RK1 vs RK4)
 *   **Deforming mesh**: **1609 checks** — `test_deformed_tet_generator` 659/659, `test_deforming_golden` 913/913 (5×5 ITER 96 tets ratio 3.0, golden 6 tets, C1–C3), `test_deforming_unstructured` 37/37; XGC 20×20 2166 tets/0.21 s; multislab 100 verts/280 tets/0.36 ms
@@ -62,7 +62,7 @@ Integrate the distributed-parallel CCL algorithm from arXiv:2003.02351.
 *   **Lean verification**: `formal/` and `lean/` both `lake build` **0 sorries** (Dec 22, 54→0, 1fcafb6). 6 `Int256` proofs use stub `where`-clauses — re-verify when C++ stubs (`mul256_128`, `hornerInt256`, …) gain real implementations
 *   **Build**: AppleClang + OpenMP (llvm `libomp`), path-agnostic `CMAKE_PREFIX_PATH` / `-Dndarray_DIR=`; isolated `build1`/`build3`/`build_cuda` per configuration; C++20 for `requires` (a5d6f26)
 
-## Integration Map (Dec 22–23, 2026)
+## Integration Map (Dec 22–23, 2026 — main = 09c28c4)
 
 | Source branch | Tip SHA | Merge commit | Content | Tests |
 |--------------|---------|--------------|---------|-------|
@@ -75,7 +75,12 @@ Integrate the distributed-parallel CCL algorithm from arXiv:2003.02351.
 | `integrate-deforming` | df6a317 | 1be312d | All three layers (3-layer complete) | 1609 |
 | `m2-unstructured-gpu` | 9b722f0 | bfae02f | GPU extrusion + diagonal fix + C++20 | 495 (176/176) |
 | `terrain-pv-v2` | 758e950 | e94b28b | Terrain PV adaptive QB + D11 + Gaussian | pv_2d |
-| `integrate-m2-terrain` | e94b28b | (merge) | Above two | 495+pv |
-| **main (post-merge)** | — | **1be312d + 2984227 + e94b28b** | **All M2/M4 features** | **~26 ctests** |
+| `integrate-m2-terrain` | e94b28b | 4ac3b1f | Above two (M2 GPU + terrain) | 495+pv |
+| `m6-docs-refresh` | 2956f27 | 760aa1e | ROADMAP post-merge [x], RELEASE_NOTES v2.1.0-rc1, DESIGN 3-layer+FFF | — |
+| `m6-benchmarks` | 02c7c52 | ea8a4f4 | bench_deforming 745k/12.7k tets/s, bench_fff 0.038 MV/s, CI_HARDENING | bench smoke |
+| `hardening-sheared` | e54e254 | ebefcc6 | sheared perf fix 34×→591× (11.7M tets/s, 2.04M tets/s linear, ITER 34 ms vs 390 s) | 1609 |
+| `ci-hardening` | 1f68900 | 6d8f9c2 | ci.yml matrix (build/asan/cuda/mpi gate 27), test_odd_t 834 even, CI_HARDENING | 27 |
+| `deforming-notebook` | d85a2bd | 09c28c4 | XGC annulus notebook (ITER 200n/1080t, W7-X perturbed, validation 3/3) | 3/3 |
+| **main (09c28c4)** | **09c28c4** | **09c28c4** | **All M2/M4/M6: deforming 1609, FFF 2900+, FixedPoint 19, GPU 495, terrain, sheared 2.04M tets/s linear, CI 27, benchmarks, notebook** | **27 ctests** |
 
 See `docs/RELEASE_NOTES_v2.1.0-rc1.md` for full changelog and `docs/INTEGRATION_PLAN.md` for merge sequencing.
