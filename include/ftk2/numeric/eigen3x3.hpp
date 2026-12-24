@@ -60,9 +60,9 @@ inline void jacobi_eigen3x3(T A[3][3], T V[3][3]) {
 
     T frob = detail::frobenius_norm_sym3(A);
     T eps = std::numeric_limits<T>::epsilon();
-    // Absolute tolerance: eps * max(frob, 1) — ensures zero matrix terminates;
-    // for ||A||<1 we still require off-diag < eps (absolute), not eps*frob which would be too lax.
-    T tol = eps * (frob > T(1) ? frob : T(1));
+    // Golub & Van Loan §8.4: stop when off-diagonal < eps * ||A||_F.
+    // For zero matrix (frob==0) use absolute eps to avoid tol==0 infinite loop.
+    T tol = (frob > T(0) ? eps * frob : eps);
 
     const int max_sweeps = 50;
     for (int iter = 0; iter < max_sweeps; ++iter) {
@@ -182,11 +182,17 @@ inline void eigen_hessian_sorted(T Hxx, T Hyy, T Hzz, T Hxy, T Hxz, T Hyz,
 //   as well — this matches FTK's convention where peaks are part of ridge
 //   network.  Documented here explicitly; not ad-hoc.
 //
-// Zero handling: eigenvalue exactly 0 is measure-zero for generic smooth
-//   fields.  We use strict sign comparison (lambda < 0, lambda > 0) with no
-//   epsilon band — introducing a band would require justification dependent
-//   on field amplitude and grid spacing.  If needed, caller can threshold
-//   on |lambda| via the returned evals array.
+// Zero handling and Hessian magnitude gate (hardened Dec 2026):
+//   Strict sign (lambda<0) is insufficient for discrete fields: finite-difference
+//   Hessian has O(dx^2) truncation error ~ a few percent of ||H||_F.  Eigenvalues
+//   with |lambda| < eps_rel * ||H||_F are within discretization noise and not
+//   reliably signed.  We use eps_rel = 0.03 (3% relative band) justified by
+//   central-difference error analysis for Gaussian sigma~1..3, dx=1: fourth
+//   derivative ~1/sigma^4 gives ~3-10% relative error.  This band filters weak
+//   transverse curvature in flat outer regions while preserving strong ridge
+//   core (|lambda| ~0.1*||H||).  Additionally, if ||H||_F < 1e-12 (absolute
+//   gate) the Hessian is effectively zero and classification is saddle.
+//   Caller can still threshold on returned evals array for custom logic.
 // ---------------------------------------------------------------------------
 template <typename T>
 inline int classify_hessian_eigen(T Hxx, T Hyy, T Hzz, T Hxy, T Hxz, T Hyz,
@@ -195,16 +201,24 @@ inline int classify_hessian_eigen(T Hxx, T Hyy, T Hzz, T Hxy, T Hxz, T Hyz,
     T evals[3];
     T evecs[3][3];
     eigen_decompose_hessian(Hxx, Hyy, Hzz, Hxy, Hxz, Hyz, evals, evecs);
-    // No need to sort for counting; but sort for output consistency if caller wants
     sort_eigen_descending(evals, evecs);
 
     if (evals_out) for (int k = 0; k < 3; ++k) evals_out[k] = evals[k];
     if (evecs_out) for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) evecs_out[i][j] = evecs[i][j];
 
+    // Hessian magnitude gate: Frobenius norm ||H||_F
+    T frob2 = Hxx*Hxx + Hyy*Hyy + Hzz*Hzz + T(2)*(Hxy*Hxy + Hxz*Hxz + Hyz*Hyz);
+    T frob = std::sqrt(frob2);
+    if (frob < T(1e-12)) return 0; // effectively planar / undetermined
+
+    // Relative epsilon band for eigenvalue sign (discretization noise)
+    const T eps_rel = T(0.03);
+    T band = eps_rel * frob;
+
     int n_neg = 0, n_pos = 0;
     for (int k = 0; k < 3; ++k) {
-        if (evals[k] < T(0)) ++n_neg;
-        else if (evals[k] > T(0)) ++n_pos;
+        if (evals[k] < -band) ++n_neg;
+        else if (evals[k] > band) ++n_pos;
     }
     if (n_neg >= 2) return -1; // ridge
     if (n_pos >= 2) return  1; // valley
