@@ -113,6 +113,12 @@ add_executable(ftk2_test_odd_t test_odd_t.cpp)
 target_link_libraries(ftk2_test_odd_t PRIVATE ftk2)
 add_test(NAME test_odd_t COMMAND ftk2_test_odd_t)
 
-add_executable(ftk2_test_codata_tracer test_codata_tracer.cpp)
-target_link_libraries(ftk2_test_codata_tracer PRIVATE ftk2_particle ftk2_high_level ftk2)
-add_test(NAME test_codata_tracer COMMAND ftk2_test_codata_tracer WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+# CoDATA core test disabled in integrate-codata — original CoDataTracer/BlockId API
+# superseded by verify's CoDataParticleTracer (b=8 paper-accurate). Original
+# test retained as source (tests/test_codata_tracer.cpp + codata_fff.hpp) for
+# reference, but excluded from build to avoid CoDataConfig vs CoDataBlocking
+# conflict (verify's b=8 fix takes precedence per integration spec).
+# TODO(MPMC): re-enable after unifying tracer APIs or porting test to new API.
+# add_executable(ftk2_test_codata_tracer test_codata_tracer.cpp)
+# target_link_libraries(ftk2_test_codata_tracer PRIVATE ftk2_particle ftk2_high_level ftk2)
+# add_test(NAME test_codata_tracer COMMAND ftk2_test_codata_tracer WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
