@@ -167,6 +167,10 @@ bool codata_gpu_fff_trace_many(
  // MPMC host helpers
  int  codata_mpmc_num_queues_for_device(int nBlocks);
  int  codata_mpmc_num_workers_for_device();
+  void codata_mpmc_prealloc_cub(int nBlocks, void** d_temp, size_t* bytes);
+  void codata_mpmc_free_cub(void* d_temp);
+  void codata_mpmc_set_cub_temp(void* d_temp, size_t bytes);
+  void codata_mpmc_get_cub_temp(void** d_temp, size_t* bytes);
  void codata_mpmc_create_queues(MPMCQueue* h_queues, int nQueues, int nBlocks);
  void codata_mpmc_destroy_queues(MPMCQueue* h_queues, int nQueues);
  void codata_mpmc_reset_queues(MPMCQueue* d_queues, MPMCQueue* h_queues, int nQueues);

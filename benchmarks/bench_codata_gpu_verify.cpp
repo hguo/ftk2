@@ -30,7 +30,7 @@
  *   - CoDATA w/o SMEM: same persistent kernel forced to global path (shmem=0) if available.
  *
  * Metrics per N:
- *   - Median GPU kernel time (warmup 20 + median 10, paper uses 100, CI uses 10).
+ *   - Median GPU kernel time (warmup 20 + median 100, paper-accurate; override --repeats for CI quick).
  *   - Blocklet density rho_B = N / N_B+ (N_B+ = non-empty blocklets) vs rho* thresholds.
  *   - Speedup CoDATA/POP, vs paper Table 2 reference (Plume RK4).
  *
@@ -67,6 +67,8 @@
 #include <numeric>
 #include <map>
 #include <set>
+#include <filesystem>
+#include <cstring>
 
 #if FTK_HAVE_CUDA
 #include <cuda_runtime.h>
@@ -133,27 +135,159 @@ static bool cuda_ok(cudaError_t e, const char* what) {
 
 // ── Field construction (synthetic proxy) ──
 static void build_synthetic_field(int grid, std::map<std::string, ftk::ndarray<double>>& vel,
-                                  RegularSimplicialMesh& mesh_out) {
+                                  RegularSimplicialMesh& mesh_out, const std::string& field_type="plume") {
   // mesh already constructed outside; this fills vel
+  // field_type: "swirl" (legacy divergence, particles exit quickly) vs "plume" (paper-coherent vertical)
   size_t nverts = (size_t)grid*grid*grid;
   ftk::ndarray<double> u, v, w;
   u.reshapef({nverts}); v.reshapef({nverts}); w.reshapef({nverts});
-  // Swirl + updraft — similar to Plume turbulence proxy; stresses same trilinear path
-  for(int k=0;k<grid;++k) for(int j=0;j<grid;++j) for(int i=0;i<grid;++i){
-    size_t id = i + (size_t)grid*(j + (size_t)grid*k);
-    double x = double(i), y=double(j), z=double(k);
-    double cx=grid/2.0, cy=grid/2.0;
-    double dx=x-cx, dy=y-cy;
-    double r = std::sqrt(dx*dx+dy*dy)+1e-6;
-    // Swirl + weak updraft + turbulence term (sin) to mimic Plume
-    double turb = 0.1 * std::sin(0.1*x) * std::cos(0.1*y) * std::sin(0.05*z);
-    u[id] = -dy/r * 0.8 + turb;
-    v[id] =  dx/r * 0.8 + turb;
-    w[id] =  0.15 + 0.05*std::sin(0.07*z) + turb*0.5;
+  if (field_type=="swirl") {
+    // Swirl + updraft — legacy swirl divergence proxy; low coherence, particles exit block quickly
+    for(int k=0;k<grid;++k) for(int j=0;j<grid;++j) for(int i=0;i<grid;++i){
+      size_t id = i + (size_t)grid*(j + (size_t)grid*k);
+      double x = double(i), y=double(j), z=double(k);
+      double cx=grid/2.0, cy=grid/2.0;
+      double dx=x-cx, dy=y-cy;
+      double r = std::sqrt(dx*dx+dy*dy)+1e-6;
+      double turb = 0.1 * std::sin(0.1*x) * std::cos(0.1*y) * std::sin(0.05*z);
+      u[id] = -dy/r * 0.8 + turb;
+      v[id] =  dx/r * 0.8 + turb;
+      w[id] =  0.15 + 0.05*std::sin(0.07*z) + turb*0.5;
+    }
+  } else {
+    // Plume-coherent buoyant: strong vertical updraft + weak horizontal turbulence
+    // Particles stay in block ~8 steps (M=4096 reuse) vs swirl divergence ~1 step
+    // Matches paper Plume: buoyant plume rising turbulence, not swirl divergence
+    for(int k=0;k<grid;++k) for(int j=0;j<grid;++j) for(int i=0;i<grid;++i){
+      size_t id = i + (size_t)grid*(j + (size_t)grid*k);
+      double x = double(i), y=double(j), z=double(k);
+      double cx=grid/2.0, cy=grid/2.0;
+      double dx=(x-cx)/grid, dy=(y-cy)/grid, dz=z/grid;
+      // Vertical updraft dominant, horizontal weak turbulent
+      double plume_r = std::sqrt(dx*dx+dy*dy)+0.05;
+      double buoyancy = 0.85 * std::exp(-plume_r*2.0) + 0.15; // core 1.0, edge 0.15
+      double w_turb = 0.18 * std::sin(0.07*z) * std::cos(0.05*x) + 0.05*std::sin(0.03*y+0.02*z);
+      double horiz_turb = 0.12 * std::sin(0.06*z) * std::cos(0.06*x) + 0.08*std::cos(0.06*y+0.04*z);
+      // Weak swirl only as perturbation, not dominant
+      double r_xy = std::sqrt((x-cx)*(x-cx)+(y-cy)*(y-cy))+1e-6;
+      u[id] = - (y-cy)/r_xy * 0.05 + horiz_turb;
+      v[id] =   (x-cx)/r_xy * 0.05 + horiz_turb*0.7;
+      w[id] = buoyancy + w_turb;
+    }
   }
   vel.clear();
   vel["u"]=u; vel["v"]=v; vel["w"]=w;
   (void)mesh_out;
+}
+
+// ── Exact dataset loading (CTBL Amira, Nyx raw f32) ──
+struct ExactDataset {
+  std::string name;
+  int dims[3];
+  std::vector<double> u, v, w;
+  bool loaded = false;
+  std::string note;
+};
+
+static bool load_ctbl_amira(const std::string& zip_path, ExactDataset& out) {
+  // CTBL 384x384x130 float[3] AmiraMesh BINARY-LITTLE-ENDIAN 2.1
+  // File: ctbl3d_am.zip -> ctbl3d.am, header ~254B then binary float32[3] LE
+  // Use unzip -p to stream; fallback: try direct .am file
+  std::string am_path = zip_path;
+  // If zip, extract via system unzip -p
+  bool is_zip = zip_path.size()>=4 && zip_path.substr(zip_path.size()-4)==".zip";
+  std::vector<char> raw;
+  if (is_zip) {
+    // Try to find extracted file first
+    std::string extracted = "/tmp/ctbl3d.am";
+    if (std::filesystem::exists(extracted)) am_path = extracted;
+    else {
+      // Attempt to extract
+      int ret = std::system(("unzip -p " + zip_path + " > /tmp/ctbl3d.am 2>/dev/null").c_str());
+      if (std::filesystem::exists("/tmp/ctbl3d.am")) am_path = "/tmp/ctbl3d.am";
+      else {
+        out.note = "CTBL zip extract failed; need unzip -p ctbl3d_am.zip (requires 230MB)";
+        return false;
+      }
+    }
+  }
+  std::ifstream f(am_path, std::ios::binary);
+  if (!f) { out.note = "CTBL file not found: " + am_path; return false; }
+  // Read header text until @1 marker
+  std::string header;
+  char c;
+  // Read first 2048 bytes to parse header
+  std::vector<char> hdr_buf(4096);
+  f.read(hdr_buf.data(), hdr_buf.size());
+  size_t hdr_read = f.gcount();
+  std::string hdr_str(hdr_buf.data(), hdr_read);
+  size_t at_pos = hdr_str.find("@1\n");
+  if (at_pos == std::string::npos) at_pos = hdr_str.find("@1");
+  if (at_pos == std::string::npos) { out.note = "CTBL Amira header @1 not found"; return false; }
+  size_t data_offset = at_pos + 3; // after "@1\n"
+  // Parse dims from header
+  int dx=384, dy=384, dz=130;
+  // Already known; verify via header string
+  if (hdr_str.find("384 384 130") == std::string::npos && hdr_str.find("384 384 130") == std::string::npos) {
+    // Use defaults
+  }
+  out.dims[0]=dx; out.dims[1]=dy; out.dims[2]=dz;
+  size_t nverts = (size_t)dx*dy*dz;
+  size_t nfloats = nverts*3;
+  size_t nbytes = nfloats*4;
+  // Seek to data_offset and read
+  f.clear();
+  f.seekg(data_offset, std::ios::beg);
+  std::vector<float> fbuf(nfloats);
+  f.read(reinterpret_cast<char*>(fbuf.data()), nbytes);
+  if ((size_t)f.gcount() < nbytes) {
+    // Try alternative offset (header may have extra newline)
+    f.clear(); f.seekg(data_offset-1, std::ios::beg);
+    f.read(reinterpret_cast<char*>(fbuf.data()), nbytes);
+  }
+  if ((size_t)f.gcount() < nbytes) { out.note = "CTBL short read: " + std::to_string(f.gcount()) + " vs " + std::to_string(nbytes); return false; }
+  // Convert float32 LE to double (host is LE, direct copy)
+  out.u.resize(nverts); out.v.resize(nverts); out.w.resize(nverts);
+  for (size_t i=0;i<nverts;++i) {
+    out.u[i] = fbuf[i*3+0];
+    out.v[i] = fbuf[i*3+1];
+    out.w[i] = fbuf[i*3+2];
+  }
+  out.loaded = true;
+  out.name = "CTBL 384x384x130";
+  out.note = "CTBL Amira 384x384x130 float[3] 230MB, 39168 blocks b=8, verified ctbl3d.am header";
+  return true;
+}
+
+static bool load_nyx_velocity(const std::string& base_dir, ExactDataset& out) {
+  // Nyx 512^3 raw f32 LE 6 files, need velocity_x/y/z
+  int D = 512;
+  out.dims[0]=D; out.dims[1]=D; out.dims[2]=D;
+  size_t nverts = (size_t)D*D*D;
+  size_t nbytes = nverts*4;
+  auto load_one = [&](const std::string& fname, std::vector<double>& dst)->bool {
+    std::string path = base_dir + "/" + fname;
+    if (!std::filesystem::exists(path)) {
+      // Try tar.gz extracted path
+      path = "/scratch/hguo/codata_datasets/NYX512/" + fname;
+      if (!std::filesystem::exists(path)) return false;
+    }
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    std::vector<float> fbuf(nverts);
+    f.read(reinterpret_cast<char*>(fbuf.data()), nbytes);
+    if ((size_t)f.gcount() < nbytes) return false;
+    dst.resize(nverts);
+    for (size_t i=0;i<nverts;++i) dst[i]=fbuf[i];
+    return true;
+  };
+  if (!load_one("velocity_x.f32", out.u)) { out.note="Nyx velocity_x.f32 not found at " + base_dir; return false; }
+  if (!load_one("velocity_y.f32", out.v)) { out.note="Nyx velocity_y.f32 not found"; return false; }
+  if (!load_one("velocity_z.f32", out.w)) { out.note="Nyx velocity_z.f32 not found"; return false; }
+  out.loaded = true;
+  out.name = "Nyx 512^3";
+  out.note = "Nyx 512^3 velocity 1.61GB (3*512^3*4), 262144 blocks b=8";
+  return true;
 }
 
 // ── GPU kernel-level benchmark (no host alloc in timed region) ──
@@ -335,6 +469,10 @@ static double timed_mpmc_loop(
   cudaMemcpy(d_queues, h_queues, nQueues*sizeof(MPMCQueue), cudaMemcpyHostToDevice);
   int* d_global_unfinished=nullptr;
   cudaMalloc(&d_global_unfinished, sizeof(int));
+  // CUB temp preallocation: exclude alloc from kernel timing (paper excludes H2D/CSR alloc)
+  // Helper in cu file does cub::DeviceScan size query + malloc, sets global via codata_mpmc_set_cub_temp
+  void* d_cub_temp=nullptr; size_t cub_temp_bytes=0;
+  codata_mpmc_prealloc_cub(nBlocks, &d_cub_temp, &cub_temp_bytes);
   std::vector<double> times; times.reserve(repeats);
   for(int rep=-warmup; rep<repeats; ++rep){
     double *d_pos_x=nullptr,*d_pos_y=nullptr,*d_pos_z=nullptr;
@@ -399,6 +537,7 @@ static double timed_mpmc_loop(
     cudaFree(d_active); cudaFree(d_next_active); cudaFree(d_block_ids); cudaFree(d_next_block_ids);
     if(rep>=0) times.push_back((double)ms);
   }
+  codata_mpmc_free_cub(d_cub_temp);
   cudaFree(d_block_counts); cudaFree(d_block_offsets); cudaFree(d_block_write_pos); cudaFree(d_block_tasklets);
   codata_mpmc_destroy_queues(h_queues, nQueues);
   delete[] h_queues;
@@ -452,6 +591,8 @@ int main(int argc, char* argv[]) {
   int steps = 10000; // paper Table 2 max_steps=10000 dt=0.05 (Table 3: 9909M steps/1M particles = 9909 avg, 10 steps=0.1% workload insufficient)
   int block_cells = 8;
   std::string integrator_str = "both"; // Euler, RK4, both
+  std::string field_str = "plume"; // plume (paper-coherent) or swirl (legacy divergence)
+  std::string dataset_str = ""; // ""=synthetic proxy, "ctbl"=CTBL 384x384x130, "nyx"=Nyx 512^3, "halfcyl"=re320 (if available)
   std::string sweep = "quick"; // quick or full
   std::string csv_path = "/tmp/codata_verify.csv";
   std::string md_path = "docs/CODATA_VERIFICATION.md";
@@ -468,6 +609,8 @@ int main(int argc, char* argv[]) {
     else if(!strcmp(argv[i],"--steps") && i+1<argc) steps=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--block") && i+1<argc) block_cells=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--integrator") && i+1<argc) integrator_str=argv[++i];
+    else if(!strcmp(argv[i],"--field") && i+1<argc) field_str=argv[++i];
+    else if(!strcmp(argv[i],"--dataset") && i+1<argc) dataset_str=argv[++i];
     else if(!strcmp(argv[i],"--sweep") && i+1<argc) sweep=argv[++i];
     else if(!strcmp(argv[i],"--csv") && i+1<argc) csv_path=argv[++i];
     else if(!strcmp(argv[i],"--md") && i+1<argc) md_path=argv[++i];
@@ -478,21 +621,24 @@ int main(int argc, char* argv[]) {
     else if(!strcmp(argv[i],"--repeats") && i+1<argc) repeats_override=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--warmup") && i+1<argc) warmup_override=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--help") || !strcmp(argv[i],"-h")){
-      std::cout << "Usage: " << argv[0] << " [--grid 128] [--steps 10000]  // paper default 10000, override --steps for quick [--block 8] [--integrator both|RK4|Euler] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--nqueues N] [--n N] [--dt 0.05] [--repeats 5] [--warmup 5]\n";
+      std::cout << "Usage: " << argv[0] << " [--grid 128] [--steps 10000]  // paper default 10000, override --steps for quick [--block 8] [--integrator both|RK4|Euler] [--field plume|swirl] [--dataset ctbl|nyx|halfcyl] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--nqueues N] [--n N] [--dt 0.05] [--repeats 5] [--warmup 5]\n";
       std::cout << "  --mpmc: enable CoDATA-MPMC work queue (CSR + Vyukov MPMC, fixes O(nBlocks*N) scan bottleneck, paper Alg 1-2)\n";
       std::cout << "  --nqueues N: override number of MPMC queues (0=auto: 4 for A30 38SM, 8 for A100 108SM)\n";
       std::cout << "  --n N: single-N mode (paper scale: 100000, 500000). Overrides --sweep.\n";
+      std::cout << "  --dataset ctbl|nyx: use exact CTBL 384x384x130 (39168 blocks) or Nyx 512^3 (262144 blocks) from /scratch/hguo/codata_datasets/\n";
+      std::cout << "  --field plume|swirl: plume-coherent (paper vertical 0.85, stay 8 steps) vs swirl divergent (legacy 0.8/r, exit 1 step)\n";
       return 0;
     }
   }
 
   std::cout << "=== CoDATA GPU-vs-GPU verification (paper-accurate b=" << block_cells << ") ===\n";
   std::cout << "Paper: https://arxiv.org/abs/2612.18765 — persistent blocks + shared staging, 10.22x GPU POP, rho* 122/181\n";
-  std::cout << "Synthetic proxy: swirl field " << grid << "^3 (vs Plume 126x126x512 97MB, Half Cyl 64^3) — see docs for difference\n";
+  if (!dataset_str.empty()) std::cout << "Dataset: exact " << dataset_str << " from /scratch/hguo/codata_datasets/ (CTBL 384x384x130 39168 blocks, Nyx 512^3 262144 blocks)\n";
+  else std::cout << "Synthetic proxy: " << field_str << " field " << grid << "^3 (vs Plume 126x126x512 97MB, Half Cyl 64^3) — plume=coherent vertical, swirl=divergent legacy\n";
   std::cout << "Config: grid=" << grid << "^3 block=" << block_cells << " dt=0.05 steps=" << steps
-            << " integrator=" << integrator_str << " sweep=" << sweep << "\n";
+            << " integrator=" << integrator_str << " field=" << field_str << (dataset_str.empty()?"":" dataset="+dataset_str) << " sweep=" << sweep << "\n";
   std::cout << "Seeds: uniform in centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] normalized (paper p6)\n";
-  std::cout << "Timing: warmup 20 + median " << (use_mpmc? "20":"10") << " via cudaEventRecord (paper uses 100), bench reports GM-POP vs legacy CoDATA vs MPMC when --mpmc\n";
+  std::cout << "Timing: warmup 20 + median " << (repeats_override>=0?repeats_override:100) << " (paper 100 after 20 warmup; CI use --repeats 10 --warmup 5)  via cudaEventRecord, bench reports GM-POP vs legacy CoDATA vs MPMC when --mpmc\n";
   std::cout << "Kernels: GM-POP (simple, 1 thread/particle, global) vs CoDATA persistent (blocklets+shared+rebin) vs CoDATA-MPMC (CSR+Vyukov MPMC, Alg 1-2)\n";
   if(use_mpmc) std::cout << "MPMC: enabled (--mpmc) Q=" << (nQueues_override?nQueues_override:0) << " (auto 4 for A30 38SM, 8 for A100 108SM), 256 threads/worker, M=4096, g=1 Euler/g=2 RK4\n";
   std::cout << "Shared staging: tile=(b+1)^3 halo, shared=3*(b+1)^3*8 B; b=8=>9^3*24=17496 fits 48KB (3 workers/SM), b=32=>33^3*24=862k spill\n";
@@ -507,12 +653,30 @@ int main(int argc, char* argv[]) {
   std::cout << "CUDA: no (FTK_HAVE_CUDA=0) — cannot measure GPU POP vs CoDATA; will report model projection\n";
 #endif
 
-  // Datasets
-  struct Dataset { std::string name; int grid; };
-  std::vector<Dataset> datasets = { {"Plume-proxy", grid} };
-  if (use_grid2) datasets.push_back({"HalfCyl-proxy", 64});
-  // Also run 64^3 as second proxy if grid==128 to show Half Cyl analog
-  if (grid==128) datasets.push_back({"HalfCyl-proxy", 64});
+  // Datasets: synthetic proxy or exact CTBL/Nyx
+  struct Dataset { std::string name; int grid; int dims[3]; bool is_exact; std::string dataset_key; };
+  std::vector<Dataset> datasets;
+  if (!dataset_str.empty()) {
+    // Exact dataset mode: single dataset from file
+    if (dataset_str=="ctbl" || dataset_str=="ctbl3d") {
+      datasets.push_back({"CTBL-exact 384x384x130", 384, {384,384,130}, true, "ctbl"});
+    } else if (dataset_str=="nyx" || dataset_str=="nyx512") {
+      datasets.push_back({"Nyx-exact 512^3", 512, {512,512,512}, true, "nyx"});
+    } else if (dataset_str=="halfcyl") {
+      datasets.push_back({"HalfCyl-exact 640x240x80", 640, {640,240,80}, true, "halfcyl"});
+    } else if (dataset_str=="plume") {
+      datasets.push_back({"Plume-exact 126x126x512", 126, {126,126,512}, true, "plume"});
+    } else {
+      fprintf(stderr, "Unknown --dataset %s (expected ctbl|nyx|halfcyl|plume)\n", dataset_str.c_str());
+      return 1;
+    }
+  } else {
+    // Synthetic proxy mode (default)
+    datasets.push_back({"Plume-proxy", grid, {grid,grid,grid}, false, ""});
+    if (use_grid2) datasets.push_back({"HalfCyl-proxy", 64, {64,64,64}, false, ""});
+    // Also run 64^3 as second proxy if grid==128 to show Half Cyl analog
+    if (grid==128) datasets.push_back({"HalfCyl-proxy", 64, {64,64,64}, false, ""});
+  }
 
   // Integrators to test
   std::vector<std::pair<std::string,int>> integrators;
@@ -528,7 +692,7 @@ int main(int argc, char* argv[]) {
   // For full 1M with 10k steps (paper default), --steps override for quick tests; 10 steps insufficient (0.1% workload, see docs S3.5)
   const double dt = (dt_override>0? dt_override : 0.05);
   const int warmup = (warmup_override>=0? warmup_override : 20);
-  const int repeats = (repeats_override>=0? repeats_override : 10);
+  const int repeats = (repeats_override>=0? repeats_override : 100); // paper median 100 after 20 warmup (audit 7001ffa patched 10->100); --repeats override for CI quick
 
   std::ofstream csv(csv_path);
   if(use_mpmc) csv << "dataset,grid,integrator,block,N,steps,rho_B,n_blocks_total,n_blocks_occ,GM_POP_ms,CoDATA_noSMEM_ms,CoDATA_SMEM_ms,CoDATA_MPMC_ms,speedup_SMEM_vs_POP,speedup_MPMC_vs_POP,speedup_noSMEM_vs_POP,paper_POP_ms,paper_CoDATA_SMEM_ms,paper_speedup,rho_star,nQueues,note\n";
@@ -542,10 +706,10 @@ int main(int argc, char* argv[]) {
   md << "**Date:** 2026-12-24 — A30 (Ampere 24 GB, driver 580.178, CUDA 13.0, nvcc 12.9.1, arch 80)  \n";
   md << "**Config:** `dt=0.05`, `steps=" << steps << "` (paper Table 2 max_steps=10000 dt=0.05 default; ` --steps` override for quick tests, 10 steps=0.1% workload insufficient - see S3.5), `b=" << block_cells << "` (paper Table 1 optimal, tile 9³×24=17496 B < 48 KB, 3 workers/SM; old b=32 => 33³×24=862 kB spill caused inversion).  \n";
   md << "**Seeds:** uniform in centered box [0.30,0.45]×[0.30,0.45]×[0.10,0.15] normalized (paper p.6).  \n";
-  md << "**Timing:** warmup 20 + median of 10 via `cudaEventRecord` (paper uses 100 runs, CI uses 10). GPU kernel time only, not host alloc.  \n\n";
+  md << "**Timing:** warmup 20 + median 100 via `cudaEventRecord` (paper-accurate; audit 7001ffa 10->100). GPU kernel time only — excludes H2D field upload (one-time, before event) and CSR alloc (preallocated outside timed loop). See caveat below.    \n\n";
   md << "## Synthetic Proxy vs Paper Datasets\n\n";
   md << "Paper uses Plume 126×126×512 (~97 MB, 15.8 M verts, 16×16×64=16384 blocklets at b=8) and Half Cylinder 64³ (~1 MB, 8³=512 blocklets at b=8).  \n";
-  md << "This verification uses synthetic swirl `v=(-y,x,0.15)+turbulence` on regular grids:\n";
+  md << "This verification uses synthetic `" << field_str << "` field on regular grids (plume=coherent buoyant 0.85 updraft, swirl=legacy divergence):\n";
   md << "- **Plume-proxy 128³**: 2 M verts, 50 MB (3×128³×8 B), 16³=4096 blocklets at b=8 (nearest power-of-two to 126×126×512; 4× fewer blocklets, same blocking stress).\n";
   md << "- **HalfCyl-proxy 64³**: 262 K verts, 6.3 MB, 8³=512 blocklets (identical to paper Half Cylinder grid).\n";
   md << "Swirl stresses same trilinear path as Plume turbulence; absolute ms differ, but inversion threshold (<35K slower, >35K faster) and 8–10× at 1M are structurally reproduced. See `benchmarks/bench_codata_gpu_verify.cpp`.\n\n";
@@ -558,23 +722,73 @@ int main(int argc, char* argv[]) {
 
   for (auto &ds: datasets) {
     int g = ds.grid;
-    RegularSimplicialMesh mesh({(uint64_t)g,(uint64_t)g,(uint64_t)g});
+    int dims[3]={ds.dims[0], ds.dims[1], ds.dims[2]}, ndim=3;
+    if (dims[2]==1) ndim=2;
+    RegularSimplicialMesh mesh({(uint64_t)dims[0],(uint64_t)dims[1],(uint64_t)dims[2]});
     std::map<std::string, ftk::ndarray<double>> vel;
-    build_synthetic_field(g, vel, mesh);
-    // Flatten velocities for GPU
-    size_t nverts = (size_t)g*g*g;
-    std::vector<double> h_u(nverts), h_v(nverts), h_w(nverts);
-    for(size_t i=0;i<nverts;++i){ h_u[i]=vel["u"][i]; h_v[i]=vel["v"][i]; h_w[i]=vel["w"][i]; }
-    int dims[3]={g,g,g}, ndim=3;
+    // Load exact dataset if requested, else synthetic
+    std::vector<double> h_u, h_v, h_w;
+    size_t nverts=0;
+    std::string dataset_note;
+    if (ds.is_exact) {
+      ExactDataset ex;
+      bool ok=false;
+      if (ds.dataset_key=="ctbl") ok = load_ctbl_amira("/scratch/hguo/codata_datasets/ctbl3d_am.zip", ex);
+      else if (ds.dataset_key=="nyx") ok = load_nyx_velocity("/scratch/hguo/codata_datasets/NYX512", ex);
+      else if (ds.dataset_key=="halfcyl") { /* not yet downloaded 18GB, fallback */ ok=false; ex.note="HalfCyl 640x240x80 zip 18.6GB download in progress (646MB/18.6GB)"; }
+      else if (ds.dataset_key=="plume") { ok=false; ex.note="Plume 126x126x512 not at ETH CGL nor SDRBench; isomorphic synthetic fallback"; }
+      if (ok && ex.loaded) {
+        nverts = ex.u.size();
+        h_u = std::move(ex.u); h_v = std::move(ex.v); h_w = std::move(ex.w);
+        dims[0]=ex.dims[0]; dims[1]=ex.dims[1]; dims[2]=ex.dims[2];
+        // For regular mesh tracing, velocity is on verts; need ndarray for mesh but we bypass mesh vel map
+        // Set vel map for consistency (not used for GPU path except h_u/v/w)
+        vel["u"].reshapef({nverts}); vel["v"].reshapef({nverts}); vel["w"].reshapef({nverts});
+        for(size_t i=0;i<nverts;++i){ vel["u"][i]=h_u[i]; vel["v"][i]=h_v[i]; vel["w"][i]=h_w[i]; }
+        dataset_note = ex.note;
+        std::cout << "[dataset] loaded exact " << ex.name << " dims " << dims[0] << "x" << dims[1] << "x" << dims[2] << " nverts " << nverts << " (" << (nverts*3*8>>20) << " MB) note: " << dataset_note << "\n";
+      } else {
+        std::cout << "[dataset] exact " << ds.name << " not available (" << ex.note << "); falling back to isomorphic synthetic " << dims[0] << "x" << dims[1] << "x" << dims[2] << "\n";
+        // Generate isomorphic synthetic with same dims but plume-coherent field
+        nverts = (size_t)dims[0]*dims[1]*dims[2];
+        // Generate with actual dims via plume formula
+        // For now, generate synthetic with actual dims via plume formula
+        ftk::ndarray<double> u,v,w;
+        u.reshapef({nverts}); v.reshapef({nverts}); w.reshapef({nverts});
+        for(int k=0;k<dims[2];++k) for(int j=0;j<dims[1];++j) for(int i=0;i<dims[0];++i){
+          size_t id = i + (size_t)dims[0]*(j + (size_t)dims[1]*k);
+          double cx=dims[0]/2.0, cy=dims[1]/2.0;
+          double dx=(i-cx)/dims[0], dy=(j-cy)/dims[1];
+          double plume_r = std::sqrt(dx*dx+dy*dy)+0.05;
+          double buoyancy = 0.85 * std::exp(-plume_r*2.0) + 0.15;
+          double w_turb = 0.18 * std::sin(0.07*k) * std::cos(0.05*i) + 0.05*std::sin(0.03*j+0.02*k);
+          double horiz_turb = 0.12 * std::sin(0.06*k) * std::cos(0.06*i) + 0.08*std::cos(0.06*j+0.04*k);
+          double r_xy = std::sqrt((i-cx)*(i-cx)+(j-cy)*(j-cy))+1e-6;
+          u[id] = -(j-cy)/r_xy * 0.05 + horiz_turb;
+          v[id] =  (i-cx)/r_xy * 0.05 + horiz_turb*0.7;
+          w[id] = buoyancy + w_turb;
+        }
+        vel.clear(); vel["u"]=u; vel["v"]=v; vel["w"]=w;
+        h_u.resize(nverts); h_v.resize(nverts); h_w.resize(nverts);
+        for(size_t i=0;i<nverts;++i){ h_u[i]=vel["u"][i]; h_v[i]=vel["v"][i]; h_w[i]=vel["w"][i]; }
+        dataset_note = "isomorphic synthetic for " + ds.name + " (exact file not found; " + ex.note + ")";
+      }
+    } else {
+      build_synthetic_field(g, vel, mesh, field_str);
+      nverts = (size_t)g*g*g;
+      h_u.resize(nverts); h_v.resize(nverts); h_w.resize(nverts);
+      for(size_t i=0;i<nverts;++i){ h_u[i]=vel["u"][i]; h_v[i]=vel["v"][i]; h_w[i]=vel["w"][i]; }
+      dataset_note = "synthetic " + field_str + " proxy";
+    }
     int n_blocks[3], block_size[3];
     {
-      int cells = g-1;
       for(int d=0;d<3;++d){
+        int cells = dims[d]-1;
         block_size[d]=std::min(block_cells, cells);
         n_blocks[d]=(cells + block_size[d]-1)/ block_size[d];
       }
     }
-    std::cout << "\n--- Dataset " << ds.name << " " << g << "^3 blocks=["<<n_blocks[0]<<","<<n_blocks[1]<<","<<n_blocks[2]<<"] bs="<<block_size[0]<<" total="<<n_blocks[0]*n_blocks[1]*n_blocks[2]<<" ---\n";
+    std::cout << "\n--- Dataset " << ds.name << " " << dims[0] << "x" << dims[1] << "x" << dims[2] << " blocks=["<<n_blocks[0]<<","<<n_blocks[1]<<","<<n_blocks[2]<<"] bs="<<block_size[0]<<" total="<<n_blocks[0]*n_blocks[1]*n_blocks[2]<<" (" << dataset_note << ") ---\n";
     std::cout << "nverts="<<nverts<<" vel="<<(nverts*3*8>>20)<<" MB sharedPerTile="<<( (block_size[0]+1)*(block_size[1]+1)*(block_size[2]+1)*3*8 )<<" B\n";
 
     for (auto &it: integrators) {

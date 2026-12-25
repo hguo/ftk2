@@ -852,6 +852,37 @@ void codata_mpmc_reset_queues(MPMCQueue* d_queues, MPMCQueue* h_queues, int nQue
   cudaMemcpy(d_queues, h_queues, nQueues*sizeof(MPMCQueue), cudaMemcpyHostToDevice);
   cudaDeviceSynchronize();
 }
+// External CUB temp buffer for kernel-only timing (excludes alloc from cudaEvent)
+// Bench preallocates d_cub_temp with cub_temp_bytes; if null, falls back to per-step alloc (legacy)
+static void* g_cub_temp = nullptr;
+static size_t g_cub_temp_bytes = 0;
+void codata_mpmc_set_cub_temp(void* d_temp, size_t bytes) { g_cub_temp = d_temp; g_cub_temp_bytes = bytes; }
+void codata_mpmc_get_cub_temp(void** d_temp, size_t* bytes) { *d_temp = g_cub_temp; *bytes = g_cub_temp_bytes; }
+
+
+void codata_mpmc_prealloc_cub(int nBlocks, void** d_temp, size_t* bytes){
+  // Use dummy pointers to query size (cub needs typed pointers but we use int arrays)
+  int* dummy_counts=nullptr; int* dummy_offsets=nullptr;
+  // Query size with null temp
+  void* tmp=nullptr; size_t tmp_bytes=0;
+  // We need actual device pointers for size query; use nBlocks to query
+  // Use stack arrays for type: just query with nulls - CUB will set tmp_bytes based on nBlocks
+  // Instead allocate minimal dummy device buffers for query
+  int *d_c=nullptr, *d_o=nullptr;
+  cudaMalloc(&d_c, nBlocks*sizeof(int));
+  cudaMalloc(&d_o, nBlocks*sizeof(int));
+  cub::DeviceScan::ExclusiveSum(tmp, tmp_bytes, d_c, d_o, nBlocks);
+  cudaFree(d_c); cudaFree(d_o);
+  *bytes = tmp_bytes;
+  if (tmp_bytes>0) cudaMalloc(d_temp, tmp_bytes);
+  else *d_temp=nullptr;
+  codata_mpmc_set_cub_temp(*d_temp, *bytes);
+}
+void codata_mpmc_free_cub(void* d_temp){
+  if(d_temp) cudaFree(d_temp);
+  codata_mpmc_set_cub_temp(nullptr,0);
+}
+
 int codata_gpu_step_mpmc(
     ParticleDeviceData& dd,
     double* d_next_x, double* d_next_y, double* d_next_z,
@@ -867,11 +898,16 @@ int codata_gpu_step_mpmc(
   cudaMemset(d_block_counts, 0, nBlocks*sizeof(int));
   int g = (dd.n_particles + tpb -1)/tpb;
   codata_histogram_kernel<<<g,tpb>>>(dd.block_ids, dd.active, dd.n_particles, d_block_counts, nBlocks);
-  void* d_temp=nullptr; size_t temp_bytes=0;
-  cub::DeviceScan::ExclusiveSum(d_temp, temp_bytes, d_block_counts, d_block_offsets, nBlocks);
-  cudaMalloc(&d_temp, temp_bytes);
-  cub::DeviceScan::ExclusiveSum(d_temp, temp_bytes, d_block_counts, d_block_offsets, nBlocks);
-  cudaFree(d_temp);
+  if (g_cub_temp && g_cub_temp_bytes > 0) {
+    // Use preallocated buffer (excluded from kernel timing; alloc done before cudaEvent)
+    cub::DeviceScan::ExclusiveSum(g_cub_temp, g_cub_temp_bytes, d_block_counts, d_block_offsets, nBlocks);
+  } else {
+    void* d_temp=nullptr; size_t temp_bytes=0;
+    cub::DeviceScan::ExclusiveSum(d_temp, temp_bytes, d_block_counts, d_block_offsets, nBlocks);
+    cudaMalloc(&d_temp, temp_bytes);
+    cub::DeviceScan::ExclusiveSum(d_temp, temp_bytes, d_block_counts, d_block_offsets, nBlocks);
+    cudaFree(d_temp);
+  }
   cudaMemcpy(d_block_write_pos, d_block_offsets, nBlocks*sizeof(int), cudaMemcpyDeviceToDevice);
   codata_scatter_kernel<<<g,tpb>>>(dd.block_ids, dd.active, dd.n_particles, d_block_offsets, d_block_write_pos, d_block_tasklets);
   int g2=(nBlocks+tpb-1)/tpb;

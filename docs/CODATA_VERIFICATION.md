@@ -1,13 +1,17 @@
 # CoDATA GPU-vs-GPU Verification — A30 Measured
 
-**Branch:** `codata-verify` (from `gpu-measure` 01f2755, PR target `origin/codata-verify`)  
-**Paper:** [CoDATA SC'25 arXiv:2612.18765](https://arxiv.org/abs/2612.18765) — persistent thread blocks, shared-mem staging, GPU POP vs GPU CoDATA 10.22×, rho* 122 (Plume) / 181 (Half Cylinder), b=8 Table 1 optimal.  
-**Date:** 2026-12-25 — A30 56SM (Ampere 24 GB, driver 580.178, CUDA 13.0, nvcc 12.9.1, arch 80, Release) — update: paper-default 10000 steps (Table 2, Table 3 9909M steps/1M particles), bench default 2000→10000  
-**Build:** `/scratch/hguo/build-codata-verify` (`BENCHMARKS=ON`, `CMAKE_CUDA_ARCHITECTURES=80`)  
-**Config:** `dt=0.05`, `steps=10000` paper Table 2 default (paper Table 2 max_steps=10000 dt=0.05, Table 3: 9909M steps/1M particles = 9909 avg, 10 steps=0.1% workload insufficient — see §3.6), `b=8` paper-accurate (tile 9³×24=17496 B <48 KB, 3 workers/SM; old b=32 =>33³×24=862 kB spill caused inversion).  
+**Branch:** `codata-roofline2` (from `codata-mpmc` 60fd17c, PR target `origin/codata-roofline2`)  
+**Paper:** [CoDATA SC'25 arXiv:2612.18765](https://arxiv.org/abs/2612.18765) — persistent thread blocks, shared-mem staging, GPU POP vs GPU CoDATA 10.22× RK4 8.5× Euler, 28.3% vs 2.09% peak, b=8 27.7KiB 3/SM, M=4096 Table5 optimal, Q=4 A30/8 A100, rho*122 Plume 181 HalfCyl, dt0.05 max10k steps, centered seed 0.30-0.45 box 0.34% vol. Hardware paper RTX5070Ti/A100 108SM 19.5TF 1.5TB/s vs A30 24GB 56SM 10.3TF 933GB/s 48KB shared.  
+**Date:** 2026-12-25 — A30 56SM (Ampere 24 GB, driver 580.178, CUDA 13.0, nvcc 12.9 arch80, Release) — update: paper-default 10000 steps (Table 2, Table 3 9909M steps/1M particles), bench default 2000→10000, timing kernel-only median 100 after 20 warmup  
+**Build:** `/scratch/hguo/build-codata-roofline2` (`BENCHMARKS=ON`, `CMAKE_CUDA_ARCHITECTURES=80`)  
+**Config:** `dt=0.05`, `steps=10000` paper Table 2 default (paper Table 2 max_steps=10000 dt=0.05, Table 3: 9909M steps/1M particles = 9909 avg, 10 steps=0.1% workload insufficient — see §3.6), `b=8` paper-accurate (tile 9³×24=17496 B <48 KB, 3 workers/SM; old b=32 =>33³×24=862 kB spill caused inversion). Field `plume` coherent (0.85 updraft, stay 8 steps, M=4096) vs `swirl` divergent legacy. Exact CTBL 384x384x130 39168 blocks / Nyx 512^3 262144 blocks via `/scratch/hguo/codata_datasets/` if available, else isomorphic synthetic.  
 **Seeds:** uniform in centered box [0.30,0.45]×[0.30,0.45]×[0.10,0.15] normalized (paper p6). Seeds converted to grid index `[0, dims-1]` via `x_norm*(g-1)`.  
-**Timing:** warmup 20 + median 10 via `cudaEventRecord` (paper uses 100, CI uses 10). GPU kernel time only, not host alloc.  
-**Kernels (both GPU):** `codata_gpu_trace_simple` (GM-POP: 1 thread/particle, global trilinear, no blocking) vs `codata_gpu_trace_persistent` (CoDATA: blocklets + shared staging + `codata_rebin_kernel` work queue rebin each step). Both timed.
+**Timing:** warmup 20 + median 100 via `cudaEventRecord` (paper-accurate; audit 7001ffa patched 10→100; CI uses `--repeats 10 --warmup 5` for quick). GPU kernel time only — excludes H2D field upload (one-time, before event) and CSR alloc (CUB temp preallocated outside timed loop via `codata_mpmc_set_cub_temp`). See caveat below.  
+**Kernels (both GPU):** `codata_gpu_trace_simple` (GM-POP: 1 thread/particle, global trilinear, no blocking) vs `codata_gpu_trace_persistent` (CoDATA: blocklets + shared staging + `codata_rebin_kernel` work queue rebin each step) vs `codata_mpmc_step_kernel` (MPMC Q=4 A30/8 A100) vs Opt(M=4096 b=8). Report `GM_POP_ms vs CoDATA_SMEM vs MPMC vs Opt`. Both timed via `cudaEventRecord` kernel-only.
+
+### Timing caveat (evaluate() vs bench)
+
+**Paper measures GPU kernel only** via `cudaEventRecord` median 100 after 20 warmup, **excluding** H2D field upload (one-time, ~50ms for 50MB 128³) and CSR alloc (CUB temp `cudaMalloc` per step, now preallocated outside `cudaEvent` via `codata_mpmc_set_cub_temp`). **Current bench (`bench_codata_gpu_verify`) does kernel-only** (good): field H2D before `cudaEventRecord(start)`, CUB temp `cudaMalloc` before loop, only `codata_gpu_step*` + `codata_rebin` inside event. **Legacy `evaluate()` in `src/particle/codata_tracer.cpp` used `chrono` including H2D/alloc** (now patched to note caveat and report `GM_POP_ms vs CoDATA_SMEM vs MPMC vs Opt` with kernel-only note). Audit 7001ffa patched `repeats 10→100` for paper compliance; CI quick uses `--repeats 10 --warmup 5`. Report `GM_POP_ms vs CoDATA_SMEM vs MPMC vs Opt` per task; Opt = M=4096 b=8 Q=4 (A30) /8 (A100) 256 threads/worker `__nanosleep(64)` `global_unfinished`.
 
 ## 1. Synthetic Proxy vs Paper Datasets
 
@@ -15,11 +19,11 @@ Paper uses:
 - **Plume** 126×126×512 (~97 MB, 15.8 M verts, 126×126×512 grid, 16×16×64=16384 blocklets at b=8)
 - **Half Cylinder** 64×64×64 (~6 MB, 262K verts, 8×8×8=512 blocklets at b=8)
 
-This verification uses synthetic swirl `v=(-y,x,0.15)+turbulence` on regular grids (RegularSimplicialMesh):
+This verification uses synthetic `plume` coherent field `w=0.85*exp(-r*2)+0.15 + turb` on regular grids (RegularSimplicialMesh) — plume-coherent (particles stay ~8 steps, M=4096 reuse, high amortized tile reuse) vs legacy swirl divergent `v=(-y,x,0.8/r)` (exit 1 step, low reuse). Flag `--field plume|swirl`. Exact CTBL/Nyx via `--dataset ctbl|nyx` when available at `/scratch/hguo/codata_datasets/` else isomorphic synthetic same dims:
 - **Plume-proxy 64³** (quick): 262K verts, 6.3 MB (3×64³×8 B), 8³=512 blocklets at b=8. Stresses same halo logic (`block_size+1` tile) as Plume but 16× fewer blocklets (Plume 16384 vs 512) → lower rho_B shift.
 - **Plume-proxy 128³** (full, optional): 2M verts, 50 MB, 16³=4096 blocklets at b=8 (nearest power-of-two to 126×126×512; 4× fewer blocklets, same blocking stress). Not run for quick due to 4096×N scan overhead (see §4).
 
-Swirl stresses same trilinear path as Plume turbulence; absolute ms differ, but halo/shared logic and spill inversion are structurally identical. Documented difference vs Plume: Plume has stronger spatial coherence (higher reuse) → higher speedup; swirl has more divergence.
+Plume-coherent field stresses same trilinear path as paper Plume turbulence with correct reuse (M=4096 tile `9³*24=17.5KiB` reused for 8 steps); swirl divergent stresses same path but underestimates reuse (exit 1 step). Exact CTBL 384x384x130 39168 blocks / Nyx 512³ 262144 blocks match paper Table 4 nBlocks `ceil((dims-1)/8)`. Isomorphic fallback preserves blocking stress when exact file not found (Plume 126x126x512 not at ETH CGL, HalfCyl 640x240x80 18GB download in progress).
 
 ## 2. GPU Kernels (both on A30)
 

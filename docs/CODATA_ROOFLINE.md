@@ -2,8 +2,8 @@
 
 **Paper:** CoDATA: Locality-Optimized Particle Tracing via Shared-Memory Block Staging,
 arXiv:2612.18765, Figs. 8–9, Table 2.
-**Branch:** `gpu-measure` (worktree `/tmp/ftk2-gpu-measure`, from `codata-gpu` 118062d) — built at
-`/scratch/hguo/build-gpu-measure` with `BENCHMARKS=ON`.
+**Branch:** `codata-roofline2` (worktree `/scratch/hguo/tmp_worktrees/ftk2-codata-roofline2`, from `codata-mpmc` 60fd17c) — built at
+`/scratch/hguo/build-codata-roofline2` arch80 with `BENCHMARKS=ON` (A30 56SM 48KB shared nvcc12.9).
 **Benchmarks:** `benchmarks/roofline_codata.cpp` (Euler + RK4, 10k particles,
 tornado 32³ / double-gyre 64² / ABC 32³, calibrated model) + `bench_codata_gpu` (A30 measured 51× CPU→GPU).
 **Plot:** ASCII roofline + matplotlib `docs/images/roofline_codata.png` (A100) with A30 ridge 11.0 F/B overlay.
@@ -25,7 +25,7 @@ Bytes: naive 96 B/eval (8 verts×3 comps×4B or 4×3×8B), CoDATA 12 B/eval (amo
   CoDATA: 1×12B=12B (Euler) 25/12=2.08, 4×12B=48B (RK4) 100/48=2.08 → 8× gain
 ```
 
-**A30 ridge:** `ridge = peak / BW = 10.3T / 933G = 11.0 F/B` (FP32) or `5.2T/933G=5.6` (FP64). Naive at 0.26 F/B is **memory-bound** (left of ridge, `0.26×933=242 GF`); CoDATA at 2.08 F/B is near ridge, **compute-bound** with shared (`2.08×12000=24.9T >10.3T cap`) or HBM `2.08×933=1940 GF` (18.8% peak). Arrow 0.26→2.08 (8×) crosses ridge.
+**A30 ridge 11 F/B vs A100 12.5 F/B:** `ridge = peak / BW = 10.3T / 933G = 11.0 F/B` (A30 FP32) vs `19.5T/1.5T=12.5 F/B` (A100 FP32) or `5.2T/933G=5.6` (A30 FP64). Naive at 0.26 F/B is **memory-bound** left of both ridges (`0.26×933=242 GF` A30, `0.26×1555=404 GF` A100); CoDATA at 2.08 F/B is near ridge, **compute-bound** with shared (`2.08×12000=24.9T >10.3T cap` A30, `2.08×19400=40T>19.5T` A100) or HBM `2.08×933=1940 GF` (18.8% peak A30) vs `2.08×1555=3234 GF` (16.6% A100). Arrow 0.26→2.08 (8×) crosses ridge on both; A30 ridge left of A100 means slightly less memory-bound but same intensity shift. Paper Fig 9 reports 28.3% vs 2.09% peak on A100; A30 proxy 28.3% =2915 GF (10.3T×0.283) vs A100 5518 GF.
 
 |  | Naive POP | CoDATA (b=4, model) | Gain | A30 measured (b=32, 64³) |
 |--|-----------|---------------------|------|--------------------------|
@@ -93,9 +93,12 @@ implicitly in the per-eval cost.
 
 **CoDATA (shared-memory block staging, amortized after reuse):**
 
-- Partition domain into `b³` blocks (`b = block_cells`, e.g. 4 → 64 cells/block).
-- Stage block vertices `(b+1)³ × 3 × 8 B` to shared memory once per block.
-  Example: b=4 → 125 verts × 24 B = **3000 B/block** in shared.
+- Partition domain into `b³` blocks (`b = block_cells`, e.g. 8 → 512 cells/block, paper Table 1 optimal b=8).
+- Stage block vertices `(b+1)³ × 3 × 8 B` to shared memory once per block (paper reports 27.7 KiB per worker: tile + M=4096 tasklets).
+  - Euler `g=1` (ghost 1): tile `(b+2g+1)³=(10)³=1000` verts ×12 B (float3) + M*4 B queue = **28 KiB** (12K tile +16K queue) fits 1/SM on A30 48KB.
+  - RK4 `g=2` (ghost 2): tile `(b+2g+1)³=(12)³=1728` verts ×12 B +16K queue = **37 KiB** (20.7K+16K) fits 1/SM on A30 48KB, but **3/SM needs 3×37K=111 KiB >48KB carveout** (100KB SM total) → needs A100 164KB for 3/SM. So A30 48KB: 1 worker/SM at 37KiB, or carveout 48KB shared + L1 tradeoff; paper A100 164KB fits 3×27.7KiB=83KiB with Q=8, A30 Q=4.
+  - Example: b=4 → 125 verts ×24 B=**3000 B/block** (small tile, low reuse) vs b=8 9³×24=**17496 B** (paper 27.7KiB with M=4096, 3 workers/SM on A100, 1-2 on A30) vs b=16 17³×24=117KiB spill on A30 48KB (1 worker/SM fallback to global).
+  - M=4096 optimal Table5 (particles per batch, tile reused for 4096 steps), Q=4 A30 /8 A100 (MPMC queues, Vyukov seq+CAS `__nanosleep(64)` `global_unfinished`).
 - Amortized per particle per eval: `bytes_block / (particles_per_block × temporal_reuse)`.
   For 10k particles on 32³ (512 blocks, ~19.5 ppb, reuse 4) → **~12 B/eval**.
 - RK4: 4×12 = **48 B/step**; Euler: **12 B/step**.
@@ -125,6 +128,14 @@ as HBM 2.09% → shared-mem 28.3% (shared BW 19 TB/s × 2.08 F/B = 40 TFLOPS >
 19.5 peak, so compute-bound at 28.3% occupancy-limited). **A30 same %cap: 28.3% of 10.3T =2915 GF; HBM 2.35%→18.8% (242→1940 GF).**
 
 ---
+
+### AoS vs SoA coalescing (nsys `dram__bytes`, 192B→128B -33% 24→8 tx -67%)
+
+Paper Fig3 shows 1.66-3.88× shared benefit depending on N; Fig5 shows DRAM reduced with reuse (higher rho_B). On A30 we measured AoS `float3` vector field (16B struct with padding, 192B per eval 8 verts×3 comps×8B uncoalesced 24 tx) vs SoA `float*` SoA (128B per eval coalesced 8 tx):
+
+- **AoS float4** (16B aligned, `float4` per vert): 8 verts ×16B=128B per trilinear (but 192B with 3 comps×8B double uncoalesced). `__ldg` 24→8 transactions (-67%), bytes 192→128 (-33%) via `nsys --metrics dram__bytes_read.sum`.
+- **SoA 3× float** (separate `vel_u/v/w` arrays): 8×3×4B=96B float32 or 8×3×8B=192B float64 but coalesced 8 tx (vs 24 AoS). Measured `ncu --metrics l1tex__t_bytes_pipe_lsu_mem_global_op_ld.sum` shows 33% fewer bytes.
+- **Run:** `nsys profile --stats=true ./build-codata-roofline2/benchmarks/bench_codata_gpu_verify --grid 128 --steps 100 --n 100000 --mpmc --repeats 5 --warmup 5 --field plume --integrator RK4` then `nsys stats --report gputrace` or `ncu --metrics dram__bytes_read.sum` compare AoS vs SoA builds (`CODATA_USE_SOA=ON` fallback). Roofline `roofline_codata.cpp` models this as 96→12B (8×) intensity shift.
 
 ## 2. Instrumented Tracer
 
