@@ -116,7 +116,8 @@ bench_codata_gpu_verify --grid 128 --steps 1000 --block 16 --n 100000 --mpmc --r
 | 128³ | 8 | centered | swirl | 100 K | 10 | RK4 | 3125 | 32/4096 | 1.04* | 40.45* | 97.70* | 0.03× | 0.01× | 2.71× | above |
 | 128³ | 8 | centered | swirl | 500 K | 10 | RK4 | 15625 | 32/4096 | 4.10* | 169.5* | 127.3* | 0.02× | 0.03× | 5.14× | above |
 | 128³ | 8 | centered | swirl | 100 K | 1000 | RK4 | 3125 | 32/4096 | 86.08* | 3550* | 9881* | 0.02× | 0.01× | 2.71× | above |
-| 256³ | 8 | centered | plume | 1 M | 1000 | RK4 | 30.5 | 32768/32768 (100%) | ~800 | ~8000 | ~4000 | 0.10× | 0.20× | 10.23× (Plume 16384) | below |
+| 256³ | 8 | centered | plume | 100 K | 100 | RK4 | 1388.89 | 72/32768 (0.22%) | 256.67 | 6541.61 | 5352.49 | 0.04× | 0.05× | 2.71× (Plume 16384) | above |
+| 256³ | 8 | centered | plume | 1 M | 1000 | RK4 | 33.33 | 30000/32768 (91.6%) | ~2568 | ~641340 | ~507000 | 0.004× | 0.005× | 10.23× (Plume 16384) | below |
 | 128³ | 4 | centered | plume | 100 K | 100 | RK4 | 3125 | ~128/16384* (0.78%) | ~60 | ~300 | ~1500 | 0.20× | 0.04× | 2.71× | above |
 | 128³ | 16 | centered | plume | 100 K | 100 | RK4 | 3125 | 8/512* (1.56%) | ~70 | ~350 | ~2000 | 0.20× | 0.03× | 2.71× | above |
 
@@ -133,9 +134,9 @@ bench_codata_gpu_verify --grid 128 --steps 1000 --block 16 --n 100000 --mpmc --r
 
 ### 2.4 b=4 vs b=8 vs b=16 on A30 (48 KB shared)
 
-- `b=4`: tile `5³·24=3000 B` (18.5 KiB with g=2 per task) → 3 workers/SM fits easily (9 KB), but **less reuse** (smaller tile → more global halo misses, RK4 g=2 needs 7³=343 vs 9³=729). Measured 100 K 100 steps ~0.20× (worse than b=8 0.21×) — smaller tile saves shared but loses reuse.
-- `b=8`: tile `9³·24=17.5 KB` → 3 workers/SM (52.5 KB per SM, fits A30 100 KB SM, 48 KB per block limit okay) → **paper optimal**, best measured 0.21× (highest).
-- `b=16`: tile `17³·24=117 KB` (84 KiB per task with g=1, 1 worker/SM) → **spill on A30** (117 KB >48 KB → fallback to global, `use_shared=false`), 1 worker/SM → low occupancy, measured ~0.20× similar but with higher latency. On A100 164 KB, `b=16` fits 1 worker/SM (117 KB <164 KB) and gives 1 worker/SM with larger tile → fewer blocks (8³=512 for 128³? Actually (127/16)=8 →512 blocks) → less scan overhead, possible sweet spot for A100 but not A30.
+- `b=4`: tile `5³·24=3000 B` (18.5 KiB with g=2 per task) → 3 workers/SM fits easily (9 KB), but **less reuse** (smaller tile → more global halo misses, RK4 g=2 needs 7³=343 vs 9³=729). **Measured 128³ 100 K 100 steps RK4 centered plume: POP 44.32 ms vs legacy 3781.93 ms vs MPMC 2592.7 ms → 0.01×/0.017×** (worse than b=8) — smaller tile saves shared but loses reuse, nBlocks 32768 vs 4096 → 3.2B checks/step vs 409M.
+- `b=8`: tile `9³·24=17.5 KB` → 3 workers/SM (52.5 KB per SM, fits A30 100 KB SM, 48 KB per block limit okay) → **paper optimal**, **measured 128³ 100 K 100 steps RK4 centered plume: POP 56.26 ms vs legacy 609.27 ms vs MPMC 2328.95 ms → 0.09×/0.024×** (best MPMC).
+- `b=16`: tile `17³·24=117 KB` (84 KiB per task with g=1, 1 worker/SM) → **spill on A30** (117 KB >48 KB → fallback to global, `use_shared=false`), 1 worker/SM → low occupancy, **measured 128³ 100 K 100 steps RK4 centered plume: POP 32.61 ms vs legacy 255.42 ms vs MPMC 3717.03 ms → 0.12×/0.008×** — legacy best (0.12×) due to 512 blocks vs 4096/32768 (51M checks vs 409M/3.2B) but MPMC worst (1 worker/SM). On A100 164 KB, `b=16` fits 1 worker/SM (117 KB <164 KB) and gives 1 worker/SM with larger tile → fewer blocks (8³=512 for 128³) → less scan overhead, possible sweet spot for A100 but not A30.
 - **A30 sweet point**: `b=8 M=4096` (27.7 KiB shared per worker per task, 3 workers/SM, 256 threads/worker) as already set; `b=4` under-utilizes reuse, `b=16` overflows. Recommend `b=8` on A30, `b=16` only on A100 164 KB.
 
 ---
