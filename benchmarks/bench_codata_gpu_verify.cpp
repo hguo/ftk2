@@ -205,12 +205,26 @@ static double timed_persistent_loop(
   }
 
   size_t nverts = (size_t)dims[0]*dims[1]*(ndim==3?dims[2]:1);
-  // Allocate device velocity once
+  // Allocate device velocity once — AoS float4 coalesced (default) vs SoA double (CODATA_USE_SOA)
+#ifdef CODATA_USE_SOA
   double *d_vel_u=nullptr,*d_vel_v=nullptr,*d_vel_w=nullptr;
   cudaMalloc(&d_vel_u, nverts*sizeof(double));
   cudaMemcpy(d_vel_u, h_vel_u, nverts*sizeof(double), cudaMemcpyHostToDevice);
   if(h_vel_v){ cudaMalloc(&d_vel_v, nverts*sizeof(double)); cudaMemcpy(d_vel_v, h_vel_v, nverts*sizeof(double), cudaMemcpyHostToDevice); }
   if(h_vel_w && ndim==3){ cudaMalloc(&d_vel_w, nverts*sizeof(double)); cudaMemcpy(d_vel_w, h_vel_w, nverts*sizeof(double), cudaMemcpyHostToDevice); }
+#else
+  // AoS: interleave SoA doubles into float4 (x=u,y=v,z=w,w=0) for 16B coalesced fetch
+  std::vector<float4> h_uvw(nverts);
+  for(size_t i=0;i<nverts;++i){
+    float4 v; v.x = h_vel_u ? (float)h_vel_u[i] : 0.f;
+    v.y = h_vel_v ? (float)h_vel_v[i] : 0.f;
+    v.z = (ndim==3 && h_vel_w) ? (float)h_vel_w[i] : 0.f; v.w=0.f;
+    h_uvw[i]=v;
+  }
+  float4 *d_vel_uvw=nullptr;
+  cudaMalloc(&d_vel_uvw, nverts*sizeof(float4));
+  cudaMemcpy(d_vel_uvw, h_uvw.data(), nverts*sizeof(float4), cudaMemcpyHostToDevice);
+#endif
 
   // Timing repeats: each repeat reallocates particle buffers and runs max_steps
   std::vector<double> times;
@@ -247,7 +261,11 @@ static double timed_persistent_loop(
     cudaMemcpy(d_active, h_active.data(), n_particles*sizeof(int), cudaMemcpyHostToDevice);
 
     ParticleDeviceData dd{};
+#ifdef CODATA_USE_SOA
     dd.vel_u=d_vel_u; dd.vel_v=d_vel_v; dd.vel_w=d_vel_w;
+#else
+    dd.vel_uvw=d_vel_uvw; dd.vel_is_double=0;
+#endif
     dd.pos_x=d_pos_x; dd.pos_y=d_pos_y; dd.pos_z=d_pos_z;
     dd.block_ids=d_block_ids; dd.active=d_active;
     dd.ndim=ndim; dd.dims[0]=dims[0]; dd.dims[1]=dims[1]; dd.dims[2]= (ndim==3?dims[2]:1);
@@ -283,7 +301,11 @@ static double timed_persistent_loop(
     if(rep>=0) times.push_back((double)ms);
   }
 
+#ifdef CODATA_USE_SOA
   cudaFree(d_vel_u); if(d_vel_v) cudaFree(d_vel_v); if(d_vel_w) cudaFree(d_vel_w);
+#else
+  cudaFree(d_vel_uvw);
+#endif
   return median(times);
 }
 
@@ -314,11 +336,24 @@ static double timed_mpmc_loop(
     out_rho_B = out_nocc>0? (double)n_particles / out_nocc : 0;
   }
   size_t nverts = (size_t)dims[0]*dims[1]*(ndim==3?dims[2]:1);
+#ifdef CODATA_USE_SOA
   double *d_vel_u=nullptr,*d_vel_v=nullptr,*d_vel_w=nullptr;
   cudaMalloc(&d_vel_u, nverts*sizeof(double));
   cudaMemcpy(d_vel_u, h_vel_u, nverts*sizeof(double), cudaMemcpyHostToDevice);
   if(h_vel_v){ cudaMalloc(&d_vel_v, nverts*sizeof(double)); cudaMemcpy(d_vel_v, h_vel_v, nverts*sizeof(double), cudaMemcpyHostToDevice); }
   if(h_vel_w && ndim==3){ cudaMalloc(&d_vel_w, nverts*sizeof(double)); cudaMemcpy(d_vel_w, h_vel_w, nverts*sizeof(double), cudaMemcpyHostToDevice); }
+#else
+  std::vector<float4> h_uvw(nverts);
+  for(size_t i=0;i<nverts;++i){
+    float4 v; v.x = h_vel_u ? (float)h_vel_u[i] : 0.f;
+    v.y = h_vel_v ? (float)h_vel_v[i] : 0.f;
+    v.z = (ndim==3 && h_vel_w) ? (float)h_vel_w[i] : 0.f; v.w=0.f;
+    h_uvw[i]=v;
+  }
+  float4 *d_vel_uvw=nullptr;
+  cudaMalloc(&d_vel_uvw, nverts*sizeof(float4));
+  cudaMemcpy(d_vel_uvw, h_uvw.data(), nverts*sizeof(float4), cudaMemcpyHostToDevice);
+#endif
   int nBlocks = n_blocks[0]*n_blocks[1]*(ndim==3?n_blocks[2]:1);
   int *d_block_counts=nullptr, *d_block_offsets=nullptr, *d_block_write_pos=nullptr, *d_block_tasklets=nullptr;
   cudaMalloc(&d_block_counts, nBlocks*sizeof(int));
@@ -368,7 +403,11 @@ static double timed_mpmc_loop(
     int init_unfinished = n_particles;
     cudaMemcpy(d_global_unfinished, &init_unfinished, sizeof(int), cudaMemcpyHostToDevice);
     ParticleDeviceData dd{};
+#ifdef CODATA_USE_SOA
     dd.vel_u=d_vel_u; dd.vel_v=d_vel_v; dd.vel_w=d_vel_w;
+#else
+    dd.vel_uvw=d_vel_uvw; dd.vel_is_double=0;
+#endif
     dd.pos_x=d_pos_x; dd.pos_y=d_pos_y; dd.pos_z=d_pos_z;
     dd.block_ids=d_block_ids; dd.active=d_active;
     dd.ndim=ndim; dd.dims[0]=dims[0]; dd.dims[1]=dims[1]; dd.dims[2]= (ndim==3?dims[2]:1);
@@ -404,7 +443,11 @@ static double timed_mpmc_loop(
   delete[] h_queues;
   cudaFree(d_queues);
   cudaFree(d_global_unfinished);
+#ifdef CODATA_USE_SOA
   cudaFree(d_vel_u); if(d_vel_v) cudaFree(d_vel_v); if(d_vel_w) cudaFree(d_vel_w);
+#else
+  cudaFree(d_vel_uvw);
+#endif
   return median(times);
 }
 
