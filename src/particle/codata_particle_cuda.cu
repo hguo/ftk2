@@ -650,26 +650,16 @@ __global__ void codata_mpmc_step_kernel(
   // Ghost for shared staging: Euler g=1, RK4 g=2 — paper Supplement uses 27.7 KiB for b=8 g=1
   // For single-step kernel we use b+1 tile without extra ghost (RK4 still correct via fallback to global for intermediate samples outside tile)
   // To match paper's M=4096 and 3 workers/SM, tile stays 9^3*24=17496 <48KB.
-  int empty_spins=0;
-  while (true) {
-    if (global_unfinished && atomicAdd(global_unfinished,0) <= 0) break;
+  // Paper-faithful termination: only exit on global_unfinished==0 after dequeue miss + nanosleep
+  while (atomicAdd(global_unfinished,0) > 0) {
     int bid = mpmc_dequeue_multi(queues, nQueues, wid*7919 + tid);
     if (bid==-1) {
+      if (atomicAdd(global_unfinished,0)==0) break;
 #if __CUDA_ARCH__ >= 700
       __nanosleep(64);
 #endif
-      if (++empty_spins > 200) {
-        if (global_unfinished && atomicAdd(global_unfinished,0) <=0) break;
-        // If all queues appear empty, exit (host will relaunch next step if needed)
-        // Probe once more after backoff
-        bool all_empty=true;
-        for(int q=0;q<nQueues;++q){ if(atomicAdd(queues[q].enq_pos,0) != atomicAdd(queues[q].deq_pos,0)) { all_empty=false; break; } }
-        if(all_empty) break;
-        empty_spins=0;
-      }
       continue;
     }
-    empty_spins=0;
     int bx = bid % dd.n_blocks[0];
     int by = (bid / dd.n_blocks[0]) % dd.n_blocks[1];
     int bz = 0;

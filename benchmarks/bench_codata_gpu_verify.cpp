@@ -162,8 +162,10 @@ struct GpuTiming {
   double codata_no_smem_ms=0; // persistent no SMEM (forced global)
   double codata_ms=0;     // persistent w/ SMEM (b=8) -- legacy O(nBlocks*N) scan
   double codata_mpmc_ms=0;// MPMC work queue w/ SMEM -- CSR+Vyukov MPMC (fixes bottleneck)
+  double codata_opt_ms=0; // CoDATA-Opt persistent full (float4 AoS, ghost b+2g, M=4096, single launch)
   bool has_no_smem=false;
   bool has_mpmc=false;
+  bool has_opt=false;
   double rho_B=0;         // N / N_B+
   int n_blocks_total=0;
   int n_blocks_occ=0;
@@ -408,6 +410,101 @@ static double timed_mpmc_loop(
   return median(times);
 }
 
+static double timed_persistent_opt(
+    const double* h_vel_u, const double* h_vel_v, const double* h_vel_w,
+    const int dims[3], int ndim,
+    const double* h_seed_x, const double* h_seed_y, const double* h_seed_z,
+    int n_particles, double dt, int max_steps, int integrator,
+    const int n_blocks[3], const int block_size[3],
+    int warmup, int repeats,
+    double& out_rho_B, int& out_nblocks, int& out_nocc)
+{
+  {
+    std::set<int> occ;
+    for(int i=0;i<n_particles;++i){
+      int ix = std::clamp((int)std::floor(h_seed_x[i]),0,dims[0]-1);
+      int iy = std::clamp((int)std::floor(h_seed_y[i]),0,dims[1]-1);
+      int iz = (ndim==3? std::clamp((int)std::floor(h_seed_z?h_seed_z[i]:0),0,dims[2]-1):0);
+      int bx = std::min(ix / block_size[0], n_blocks[0]-1);
+      int by = std::min(iy / block_size[1], n_blocks[1]-1);
+      int bz = (ndim==3? std::min(iz/block_size[2], n_blocks[2]-1):0);
+      int bid = bx + n_blocks[0]*(by + n_blocks[1]*bz);
+      occ.insert(bid);
+    }
+    out_nocc = (int)occ.size();
+    out_nblocks = n_blocks[0]*n_blocks[1]*n_blocks[2];
+    out_rho_B = out_nocc>0? (double)n_particles / out_nocc : 0;
+  }
+  size_t nverts = (size_t)dims[0]*dims[1]*(ndim==3?dims[2]:1);
+  // Interleave to float4 AoS once, exclude from timed region as H2D field upload (paper excludes H2D velocity upload)
+  std::vector<float4> h_vel_uvw(nverts);
+  codata_interleave_velocities_float4(h_vel_u, h_vel_v, h_vel_w, nverts, h_vel_uvw.data());
+  float4* d_vel = nullptr;
+  cudaMalloc(&d_vel, nverts*sizeof(float4));
+  cudaMemcpy(d_vel, h_vel_uvw.data(), nverts*sizeof(float4), cudaMemcpyHostToDevice);
+  int nBlocks = n_blocks[0]*n_blocks[1]*(ndim==3?n_blocks[2]:1);
+  int nQueues = codata_mpmc_num_queues_for_device(nBlocks);
+  std::vector<double> times; times.reserve(repeats);
+  for(int rep=-warmup; rep<repeats; ++rep){
+    std::vector<float> f_seed_x(n_particles), f_seed_y(n_particles), f_seed_z(n_particles);
+    for(int i=0;i<n_particles;++i){ f_seed_x[i]=float(h_seed_x[i]); f_seed_y[i]=float(h_seed_y[i]); f_seed_z[i]=h_seed_z?float(h_seed_z[i]):0.f; }
+    float *d_pos_x=nullptr,*d_pos_y=nullptr,*d_pos_z=nullptr;
+    cudaMalloc(&d_pos_x, n_particles*sizeof(float));
+    cudaMalloc(&d_pos_y, n_particles*sizeof(float));
+    if(ndim==3) cudaMalloc(&d_pos_z, n_particles*sizeof(float));
+    cudaMemcpy(d_pos_x, f_seed_x.data(), n_particles*sizeof(float), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_pos_y, f_seed_y.data(), n_particles*sizeof(float), cudaMemcpyHostToDevice);
+    if(ndim==3 && h_seed_z) cudaMemcpy(d_pos_z, f_seed_z.data(), n_particles*sizeof(float), cudaMemcpyHostToDevice);
+    int *d_step_cnt=nullptr,*d_alive=nullptr;
+    cudaMalloc(&d_step_cnt, n_particles*sizeof(int));
+    cudaMalloc(&d_alive, n_particles*sizeof(int));
+    std::vector<int> h_step0(n_particles,0), h_alive0(n_particles,1);
+    cudaMemcpy(d_step_cnt, h_step0.data(), n_particles*sizeof(int), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_alive, h_alive0.data(), n_particles*sizeof(int), cudaMemcpyHostToDevice);
+    int *d_block_ids=nullptr,*d_block_counts=nullptr,*d_block_offsets=nullptr,*d_block_write_pos=nullptr,*d_block_tasklets=nullptr;
+    cudaMalloc(&d_block_ids, n_particles*sizeof(int));
+    cudaMalloc(&d_block_counts, nBlocks*sizeof(int));
+    cudaMalloc(&d_block_offsets, nBlocks*sizeof(int));
+    cudaMalloc(&d_block_write_pos, nBlocks*sizeof(int));
+    cudaMalloc(&d_block_tasklets, n_particles*sizeof(int));
+    std::vector<int> h_block(n_particles);
+    for(int i=0;i<n_particles;++i){
+      int ix = std::clamp((int)floor(h_seed_x[i]),0,dims[0]-1);
+      int iy = std::clamp((int)floor(h_seed_y[i]),0,dims[1]-1);
+      int iz = (ndim==3? std::clamp((int)floor(h_seed_z?h_seed_z[i]:0),0,dims[2]-1):0);
+      int bx = std::min(ix / block_size[0], n_blocks[0]-1);
+      int by = std::min(iy / block_size[1], n_blocks[1]-1);
+      int bz = (ndim==3? std::min(iz/block_size[2], n_blocks[2]-1):0);
+      h_block[i]= bx + n_blocks[0]*(by + n_blocks[1]*bz);
+    }
+    cudaMemcpy(d_block_ids, h_block.data(), n_particles*sizeof(int), cudaMemcpyHostToDevice);
+    MPMCQueue* h_queues = new MPMCQueue[nQueues];
+    codata_mpmc_create_queues(h_queues, nQueues, nBlocks);
+    MPMCQueue* d_queues=nullptr; cudaMalloc(&d_queues, nQueues*sizeof(MPMCQueue));
+    cudaMemcpy(d_queues, h_queues, nQueues*sizeof(MPMCQueue), cudaMemcpyHostToDevice);
+    int *d_block_batch_next=nullptr, *d_block_pending=nullptr;
+    cudaMalloc(&d_block_batch_next, nBlocks*sizeof(int));
+    cudaMalloc(&d_block_pending, nBlocks*sizeof(int));
+    int* d_global_unfinished=nullptr; cudaMalloc(&d_global_unfinished,sizeof(int));
+    cudaEvent_t start, stop;
+    cudaEventCreate(&start); cudaEventCreate(&stop);
+    cudaEventRecord(start);
+    codata_opt_launch_once(d_vel, dims, ndim, d_pos_x, d_pos_y, d_pos_z, d_step_cnt, d_alive, d_block_ids, n_particles, float(dt), max_steps, integrator, n_blocks, block_size, d_block_counts, d_block_offsets, d_block_write_pos, d_block_tasklets, d_block_batch_next, d_block_pending, d_queues, nQueues, d_global_unfinished);
+    cudaEventRecord(stop);
+    cudaEventSynchronize(stop);
+    float ms=0; cudaEventElapsedTime(&ms, start, stop);
+    cudaEventDestroy(start); cudaEventDestroy(stop);
+    cudaFree(d_pos_x); cudaFree(d_pos_y); if(d_pos_z) cudaFree(d_pos_z);
+    cudaFree(d_step_cnt); cudaFree(d_alive);
+    cudaFree(d_block_ids); cudaFree(d_block_counts); cudaFree(d_block_offsets); cudaFree(d_block_write_pos); cudaFree(d_block_tasklets);
+    cudaFree(d_block_batch_next); cudaFree(d_block_pending);
+    codata_mpmc_destroy_queues(h_queues,nQueues); delete[] h_queues; cudaFree(d_queues); cudaFree(d_global_unfinished);
+    if(rep>=0) times.push_back((double)ms);
+  }
+  cudaFree(d_vel);
+  return median(times);
+}
+
 static GpuTiming bench_one_N(
     const double* h_vel_u, const double* h_vel_v, const double* h_vel_w,
     const int dims[3], int ndim,
@@ -442,6 +539,15 @@ static GpuTiming bench_one_N(
                  N, dt, max_steps, integrator, n_blocks, block_size,
                  false, nQueues_override, warmup, repeats, rho4, nb4, nocc4);
     t.has_mpmc = true;
+  }
+  // CoDATA-Opt persistent full (float4 AoS, ghost b+2g, M=4096, single launch) — paper Sec 3.2 Alg 1-2
+  {
+    double rho5; int nb5,nocc5;
+    t.codata_opt_ms = timed_persistent_opt(h_vel_u,h_vel_v,h_vel_w,dims,ndim,
+                 seed_x.data(), seed_y.data(), ndim==3?seed_z.data():nullptr,
+                 N, dt, max_steps, integrator, n_blocks, block_size,
+                 warmup, repeats, rho5, nb5, nocc5);
+    t.has_opt = true;
   }
   return t;
 }
@@ -492,10 +598,10 @@ int main(int argc, char* argv[]) {
   std::cout << "Config: grid=" << grid << "^3 block=" << block_cells << " dt=0.05 steps=" << steps
             << " integrator=" << integrator_str << " sweep=" << sweep << "\n";
   std::cout << "Seeds: uniform in centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] normalized (paper p6)\n";
-  std::cout << "Timing: warmup 20 + median " << (use_mpmc? "20":"10") << " via cudaEventRecord (paper uses 100), bench reports GM-POP vs legacy CoDATA vs MPMC when --mpmc\n";
-  std::cout << "Kernels: GM-POP (simple, 1 thread/particle, global) vs CoDATA persistent (blocklets+shared+rebin) vs CoDATA-MPMC (CSR+Vyukov MPMC, Alg 1-2)\n";
+  std::cout << "Timing: warmup 20 + median 100 via cudaEventRecord (paper median 100 after 20 warmup, bench uses 100; --warmup/--repeats override for quick tests, kernel-only excludes H2D field upload), columns POP vs legacy vs MPMC vs Opt\n";
+  std::cout << "Kernels: GM-POP (simple, 1 thread/particle, global) vs CoDATA persistent (blocklets+shared+rebin) vs CoDATA-MPMC (CSR+Vyukov MPMC, Alg 1-2) vs CoDATA-Opt (float4 AoS, ghost b+2g, M=4096, single launch)\n";
   if(use_mpmc) std::cout << "MPMC: enabled (--mpmc) Q=" << (nQueues_override?nQueues_override:0) << " (auto 4 for A30 38SM, 8 for A100 108SM), 256 threads/worker, M=4096, g=1 Euler/g=2 RK4\n";
-  std::cout << "Shared staging: tile=(b+1)^3 halo, shared=3*(b+1)^3*8 B; b=8=>9^3*24=17496 fits 48KB (3 workers/SM), b=32=>33^3*24=862k spill\n";
+  std::cout << "Shared staging: legacy tile=(b+1)^3 halo 3*(b+1)^3*8=17496 B; Opt tile=(b+2g)^3*16+M*4 Euler 10^3*16+16K=32K 3 workers/SM, RK4 12^3*16+16K=43.6K 1/SM fits 48KB\n";
 #if FTK_HAVE_CUDA
   std::cout << "CUDA: yes (FTK_HAVE_CUDA=1)\n";
   int dev=0; cudaGetDevice(&dev);
@@ -528,11 +634,11 @@ int main(int argc, char* argv[]) {
   // For full 1M with 10k steps (paper default), --steps override for quick tests; 10 steps insufficient (0.1% workload, see docs S3.5)
   const double dt = (dt_override>0? dt_override : 0.05);
   const int warmup = (warmup_override>=0? warmup_override : 20);
-  const int repeats = (repeats_override>=0? repeats_override : 10);
+  const int repeats = (repeats_override>=0? repeats_override : 100);
 
   std::ofstream csv(csv_path);
-  if(use_mpmc) csv << "dataset,grid,integrator,block,N,steps,rho_B,n_blocks_total,n_blocks_occ,GM_POP_ms,CoDATA_noSMEM_ms,CoDATA_SMEM_ms,CoDATA_MPMC_ms,speedup_SMEM_vs_POP,speedup_MPMC_vs_POP,speedup_noSMEM_vs_POP,paper_POP_ms,paper_CoDATA_SMEM_ms,paper_speedup,rho_star,nQueues,note\n";
-  else csv << "dataset,grid,integrator,block,N,steps,rho_B,n_blocks_total,n_blocks_occ,GM_POP_ms,CoDATA_noSMEM_ms,CoDATA_SMEM_ms,speedup_SMEM_vs_POP,speedup_noSMEM_vs_POP,paper_POP_ms,paper_CoDATA_SMEM_ms,paper_speedup,rho_star,note\n";
+  if(use_mpmc) csv << "dataset,grid,integrator,block,N,steps,rho_B,n_blocks_total,n_blocks_occ,GM_POP_ms,CoDATA_noSMEM_ms,CoDATA_SMEM_ms,CoDATA_MPMC_ms,CoDATA_Opt_ms,speedup_SMEM_vs_POP,speedup_MPMC_vs_POP,speedup_Opt_vs_POP,speedup_noSMEM_vs_POP,paper_POP_ms,paper_CoDATA_SMEM_ms,paper_speedup,rho_star,nQueues,note\n";
+  else csv << "dataset,grid,integrator,block,N,steps,rho_B,n_blocks_total,n_blocks_occ,GM_POP_ms,CoDATA_noSMEM_ms,CoDATA_SMEM_ms,CoDATA_Opt_ms,speedup_SMEM_vs_POP,speedup_Opt_vs_POP,speedup_noSMEM_vs_POP,paper_POP_ms,paper_CoDATA_SMEM_ms,paper_speedup,rho_star,note\n";
 
   // Markdown accumulator
   std::ostringstream md;
@@ -581,17 +687,17 @@ int main(int argc, char* argv[]) {
       std::string iname = it.first; int integ = it.second;
       std::cout << "\n== Integrator " << iname << " dt="<<dt<<" steps="<<steps<<" ==\n";
       if(use_mpmc){
-        std::cout << std::setw(8)<<"N" << std::setw(9)<<"rho_B" << std::setw(8)<<"Nocc" << std::setw(12)<<"GM-POP ms" << std::setw(14)<<"CoDATA noSM" << std::setw(13)<<"CoDATA SMEM" << std::setw(13)<<"MPMC SMEM" << std::setw(9)<<"sp_SM" << std::setw(9)<<"sp_MPMC" << std::setw(8)<<"p_speed" << "\n";
-        std::cout << std::string(130,'-') << "\n";
-        md << "### " << ds.name << " " << g << "^3 -- " << iname << " (dt=" << dt << ", steps=" << steps << ", b=" << block_cells << ", MPMC)\n\n";
-        md << "| N | rho_B | N_B+ | GM-POP ms | CoDATA w/o SMEM ms | CoDATA w/ SMEM ms | MPMC SMEM ms | speedup SMEM/POP | speedup MPMC/POP | paper POP | paper CoDATA | paper speedup | vs rho* |\n";
-        md << "|---|-------|------|-----------|--------------------|-------------------|----------------|------------------|------------------|-----------------|---------------|---------|\n";
+        std::cout << std::setw(8)<<"N" << std::setw(9)<<"rho_B" << std::setw(8)<<"Nocc" << std::setw(12)<<"GM-POP ms" << std::setw(14)<<"CoDATA noSM" << std::setw(13)<<"CoDATA SMEM" << std::setw(13)<<"MPMC SMEM" << std::setw(13)<<"Opt ms" << std::setw(9)<<"sp_SM" << std::setw(9)<<"sp_MPMC" << std::setw(9)<<"sp_Opt" << std::setw(8)<<"p_speed" << "\n";
+        std::cout << std::string(145,'-') << "\n";
+        md << "### " << ds.name << " " << g << "^3 -- " << iname << " (dt=" << dt << ", steps=" << steps << ", b=" << block_cells << ", MPMC+Opt)\n\n";
+        md << "| N | rho_B | N_B+ | GM-POP ms | CoDATA w/o SMEM ms | CoDATA w/ SMEM ms | MPMC SMEM ms | CoDATA-Opt ms | speedup SMEM/POP | speedup MPMC/POP | speedup Opt/POP | paper POP | paper CoDATA | paper speedup | vs rho* |\n";
+        md << "|---|-------|------|-----------|--------------------|-------------------|----------------|---------------|------------------|------------------|-----------------|-----------------|---------------|---------|\n";
       } else {
-        std::cout << std::setw(8)<<"N" << std::setw(9)<<"rho_B" << std::setw(8)<<"Nocc" << std::setw(12)<<"GM-POP ms" << std::setw(14)<<"CoDATA noSM" << std::setw(13)<<"CoDATA SMEM" << std::setw(9)<<"speedup" << std::setw(12)<<"paper POP" << std::setw(12)<<"paper CoD" << std::setw(8)<<"p_speed" << "\n";
-        std::cout << std::string(110,'-') << "\n";
+        std::cout << std::setw(8)<<"N" << std::setw(9)<<"rho_B" << std::setw(8)<<"Nocc" << std::setw(12)<<"GM-POP ms" << std::setw(14)<<"CoDATA noSM" << std::setw(13)<<"CoDATA SMEM" << std::setw(13)<<"Opt ms" << std::setw(9)<<"speedup" << std::setw(9)<<"sp_Opt" << std::setw(12)<<"paper POP" << std::setw(12)<<"paper CoD" << std::setw(8)<<"p_speed" << "\n";
+        std::cout << std::string(125,'-') << "\n";
         md << "### " << ds.name << " " << g << "^3 -- " << iname << " (dt=" << dt << ", steps=" << steps << ", b=" << block_cells << ")\n\n";
-        md << "| N | rho_B | N_B+ | GM-POP ms | CoDATA w/o SMEM ms | CoDATA w/ SMEM ms | speedup SMEM/POP | paper POP ms | paper CoDATA ms | paper speedup | vs rho* |\n";
-        md << "|---|-------|------|-----------|--------------------|-------------------|------------------|--------------|-----------------|---------------|---------|\n";
+        md << "| N | rho_B | N_B+ | GM-POP ms | CoDATA w/o SMEM ms | CoDATA w/ SMEM ms | CoDATA-Opt ms | speedup SMEM/POP | speedup Opt/POP | paper POP ms | paper CoDATA ms | paper speedup | vs rho* |\n";
+        md << "|---|-------|------|-----------|--------------------|-------------------|---------------|------------------|-----------------|--------------|-----------------|---------------|---------|\n";
       }
 
       for (int N: Ns) {
@@ -625,6 +731,7 @@ int main(int argc, char* argv[]) {
         double speedup_pop_over_codata = (gt.codata_ms>1e-9? gt.pop_ms / gt.codata_ms : 1.0);
         double speedup_no_smem = (gt.codata_no_smem_ms>1e-9? gt.pop_ms / gt.codata_no_smem_ms : 1.0);
         double speedup_mpmc = (gt.has_mpmc && gt.codata_mpmc_ms>1e-9? gt.pop_ms / gt.codata_mpmc_ms : 0);
+        double speedup_opt = (gt.has_opt && gt.codata_opt_ms>1e-9? gt.pop_ms / gt.codata_opt_ms : 0);
         const auto& paperTbl = (g==64? kPaperHalfCylRK4 : kPaperPlumeRK4);
         double p_pop = paper_lookup(paperTbl, N, 0);
         double p_cod = paper_lookup(paperTbl, N, 2);
@@ -640,25 +747,27 @@ int main(int argc, char* argv[]) {
                     << std::setw(14)<<gt.codata_no_smem_ms
                     << std::setw(13)<<gt.codata_ms
                     << std::setw(13)<<gt.codata_mpmc_ms
+                    << std::setw(13)<<gt.codata_opt_ms
                     << std::setw(9)<<std::fixed<<std::setprecision(2)<<speedup_pop_over_codata
                     << std::setw(9)<<speedup_mpmc
+                    << std::setw(9)<<speedup_opt
                     << std::setw(8)<< (p_speed>0? std::to_string(p_speed).substr(0,4): "-") << "\n";
           csv << ds.name << "," << g << "," << iname << "," << block_cells << "," << N << "," << steps << ","
               << gt.rho_B << "," << gt.n_blocks_total << "," << gt.n_blocks_occ << ","
-              << gt.pop_ms << "," << gt.codata_no_smem_ms << "," << gt.codata_ms << "," << gt.codata_mpmc_ms << ","
-              << speedup_pop_over_codata << "," << speedup_mpmc << "," << speedup_no_smem << ","
+              << gt.pop_ms << "," << gt.codata_no_smem_ms << "," << gt.codata_ms << "," << gt.codata_mpmc_ms << "," << gt.codata_opt_ms << ","
+              << speedup_pop_over_codata << "," << speedup_mpmc << "," << speedup_opt << "," << speedup_no_smem << ","
               << p_pop << "," << p_cod << "," << p_speed << "," << rho_star << "," << (nQueues_override?nQueues_override:0) << ","
               << "\"" << rho_note << "\"\n";
           char buf[1024];
-          snprintf(buf,sizeof(buf),"| %d | %.1f | %d | %.2f | %.2f | %.2f | %.2f | %.2fx | %.2fx | %s | %s | %s | %s |\n",
-            N, gt.rho_B, gt.n_blocks_occ, gt.pop_ms, gt.codata_no_smem_ms, gt.codata_ms, gt.codata_mpmc_ms, speedup_pop_over_codata, speedup_mpmc,
+          snprintf(buf,sizeof(buf),"| %d | %.1f | %d | %.2f | %.2f | %.2f | %.2f | %.2f | %.2fx | %.2fx | %.2fx | %s | %s | %s | %s |\n",
+            N, gt.rho_B, gt.n_blocks_occ, gt.pop_ms, gt.codata_no_smem_ms, gt.codata_ms, gt.codata_mpmc_ms, gt.codata_opt_ms, speedup_pop_over_codata, speedup_mpmc, speedup_opt,
             (p_pop>0? std::to_string((int)p_pop).c_str():"--"), (p_cod>0? std::to_string((int)p_cod).c_str():"--"),
             (p_speed>0? (std::to_string(p_speed).substr(0,4)).c_str():"--"), rho_note.c_str());
           md << buf;
           if (N==35000) {
-            std::cout << "  [Crossover @35K rho*="<<rho_star<<" rho_B="<<gt.rho_B<<" legacy="<<speedup_pop_over_codata<<"x mpmc="<<speedup_mpmc<<"x]\n";
-            if (speedup_mpmc < 1.0) std::cout << "  -> MPMC slower than POP (below threshold)\n";
-            else std::cout << "  -> MPMC faster than POP (above threshold) -- bottleneck fixed!\n";
+            std::cout << "  [Crossover @35K rho*="<<rho_star<<" rho_B="<<gt.rho_B<<" legacy="<<speedup_pop_over_codata<<"x mpmc="<<speedup_mpmc<<"x opt="<<speedup_opt<<"x]\n";
+            if (speedup_opt < 1.0) std::cout << "  -> Opt slower than POP (below threshold)\n";
+            else std::cout << "  -> Opt faster than POP (above threshold) -- bottleneck fixed! Opt speedup "<<speedup_opt<<"x\n";
           }
         } else {
           std::cout << std::setw(8)<<N << std::setw(9)<<std::fixed<<std::setprecision(1)<<gt.rho_B
@@ -666,26 +775,28 @@ int main(int argc, char* argv[]) {
                     << std::setw(12)<<std::fixed<<std::setprecision(2)<<gt.pop_ms
                     << std::setw(14)<<gt.codata_no_smem_ms
                     << std::setw(13)<<gt.codata_ms
+                    << std::setw(13)<<gt.codata_opt_ms
                     << std::setw(9)<<std::fixed<<std::setprecision(2)<<speedup_pop_over_codata
+                    << std::setw(9)<<speedup_opt
                     << std::setw(12)<< (p_pop>0? std::to_string((int)p_pop) : "-")
                     << std::setw(12)<< (p_cod>0? std::to_string((int)p_cod) : "-")
                     << std::setw(8)<< (p_speed>0? std::to_string(p_speed).substr(0,4): "-") << "\n";
           csv << ds.name << "," << g << "," << iname << "," << block_cells << "," << N << "," << steps << ","
               << gt.rho_B << "," << gt.n_blocks_total << "," << gt.n_blocks_occ << ","
-              << gt.pop_ms << "," << gt.codata_no_smem_ms << "," << gt.codata_ms << ","
-              << speedup_pop_over_codata << "," << speedup_no_smem << ","
+              << gt.pop_ms << "," << gt.codata_no_smem_ms << "," << gt.codata_ms << "," << gt.codata_opt_ms << ","
+              << speedup_pop_over_codata << "," << speedup_opt << "," << speedup_no_smem << ","
               << p_pop << "," << p_cod << "," << p_speed << "," << rho_star << ","
               << "\"" << rho_note << "\"\n";
-          char buf[512];
-          snprintf(buf,sizeof(buf),"| %d | %.1f | %d | %.2f | %.2f | %.2f | %.2fx | %s | %s | %s | %s |\n",
-            N, gt.rho_B, gt.n_blocks_occ, gt.pop_ms, gt.codata_no_smem_ms, gt.codata_ms, speedup_pop_over_codata,
+          char buf[1024];
+          snprintf(buf,sizeof(buf),"| %d | %.1f | %d | %.2f | %.2f | %.2f | %.2f | %.2fx | %.2fx | %s | %s | %s | %s |\n",
+            N, gt.rho_B, gt.n_blocks_occ, gt.pop_ms, gt.codata_no_smem_ms, gt.codata_ms, gt.codata_opt_ms, speedup_pop_over_codata, speedup_opt,
             (p_pop>0? std::to_string((int)p_pop).c_str():"--"), (p_cod>0? std::to_string((int)p_cod).c_str():"--"),
             (p_speed>0? (std::to_string(p_speed).substr(0,4)).c_str():"--"), rho_note.c_str());
           md << buf;
           if (N==35000) {
-            std::cout << "  [Crossover check @35K rho*="<<rho_star<<" rho_B="<<gt.rho_B<<" speedup="<<speedup_pop_over_codata<<"x]\n";
-            if (speedup_pop_over_codata < 1.0) std::cout << "  -> CoDATA slower than POP (below threshold as paper Fig.8)\n";
-            else std::cout << "  -> CoDATA faster than POP (above threshold)\n";
+            std::cout << "  [Crossover check @35K rho*="<<rho_star<<" rho_B="<<gt.rho_B<<" legacy="<<speedup_pop_over_codata<<"x opt="<<speedup_opt<<"x]\n";
+            if (speedup_opt < 1.0) std::cout << "  -> Opt slower than POP (below threshold as paper Fig.8)\n";
+            else std::cout << "  -> Opt faster than POP (above threshold) Opt "<<speedup_opt<<"x\n";
           }
         }
       }

@@ -220,4 +220,17 @@ bool codata_gpu_trace_many_opt(
     bool use_smem=true, int nQueues_override=0);
 void codata_interleave_velocities_float4(const double* h_u, const double* h_v, const double* h_w, size_t nverts, float4* out_uvw);
 void codata_interleave_velocities_float4_f(const float* h_u, const float* h_v, const float* h_w, size_t nverts, float4* out_uvw);
+// Single-launch persistent opt step (host CSR + single kernel) for bench timing (kernel-only, excludes H2D field upload)
+int codata_opt_launch_once(
+    const float4* d_vel_uvw,
+    const int dims[3], int ndim,
+    float* d_pos_x, float* d_pos_y, float* d_pos_z,
+    int* d_step_cnt, int* d_alive,
+    int* d_block_ids,
+    int n_particles, float dt, int max_steps, int integrator,
+    const int n_blocks[3], const int block_size[3],
+    int* d_block_counts, int* d_block_offsets, int* d_block_write_pos, int* d_block_tasklets,
+    int* d_block_batch_next, int* d_block_pending,
+    MPMCQueue* d_queues, int nQueues,
+    int* d_global_unfinished);
 } // namespace ftk2
