@@ -572,7 +572,7 @@ TrackingResults FeatureTrackerImpl<T>::execute_streaming_with_predicate(
     std::cout << "[Streaming] Processing " << n_slabs << " slabs (2 timesteps in memory)\n";
 
     std::map<std::string, ftk::ndarray<T>> cached_t1; bool has_cached=false;
-    std::unique_ptr<SimplicialEngine<T,PredicateType>> engine;
+    std::unique_ptr<SimplicialEngine<T,PredicateType>> engine = nullptr;
     bool pred_inited=false;
 
     for(int slab=0; slab<n_slabs; ++slab){
@@ -618,6 +618,12 @@ TrackingResults FeatureTrackerImpl<T>::execute_streaming_with_predicate(
     }
 
     std::cout<<"[Streaming] Stitching "<<n_slabs<<" slabs (final flush)...\n";
+    if (!engine) {
+        std::cout<<"[Streaming] no engine (all slabs empty), returning 0 vertices\n";
+        TrackingResults empty_results(FeatureComplex{});
+        if (!config_.output.trajectories.empty()) write_results(empty_results);
+        return empty_results;
+    }
     auto complex = engine->get_complex();
     // Final slab flush: ensure checkpoint captures fully stitched result
     if(checkpoint_cb) checkpoint_cb(complex);

@@ -28,7 +28,28 @@ template<int M> __global__ void extruded_manifold_kernel_impl(UnstructuredExtrus
 #endif
 void extruded_gpu_discovery_double(const UnstructuredSimplicialMesh&,uint64_t,const ftk::ndarray<double>&,int,double,double,std::vector<FeatureElement>&,std::vector<std::vector<uint64_t>>&,std::vector<int>&);
 }
-template<typename T> inline void extruded_gpu_execute(const UnstructuredSimplicialMesh& bm,uint64_t nl,const ftk::ndarray<T>& f,int cd,double sq,double th,std::vector<FeatureElement>& on,std::vector<std::vector<uint64_t>>& op,std::vector<int>& od){if(cd<1||cd>3)throw std::invalid_argument("codim");uint64_t ns=bm.get_num_vertices(),ex=ns*(nl+1);if(f.nelem()!=ex&&f.nelem()!=0)throw std::invalid_argument("nelem");on.clear();op.clear();od.clear();if(!f.nelem())return;ftk::ndarray<double> dbl;dbl.reshapef({(size_t)f.nelem()});for(uint64_t i=0;i<f.nelem();++i)dbl[i]=double(f[i]);std::vector<FeatureElement> dn;detail::extruded_gpu_discovery_double(bm,nl,dbl,cd,sq,th,dn,op,od);on=std::move(dn);}
+inline bool have_cuda_device_runtime() {
+#if FTK_HAVE_CUDA
+    int n_gpu = 0;
+    cudaError_t err = cudaGetDeviceCount(&n_gpu);
+    if (err != cudaSuccess || n_gpu == 0) return false;
+    return true;
+#else
+    return false;
+#endif
+}
+template<typename T> inline void extruded_gpu_execute(const UnstructuredSimplicialMesh& bm,uint64_t nl,const ftk::ndarray<T>& f,int cd,double sq,double th,std::vector<FeatureElement>& on,std::vector<std::vector<uint64_t>>& op,std::vector<int>& od){if(cd<1||cd>3)throw std::invalid_argument("codim");uint64_t ns=bm.get_num_vertices(),ex=ns*(nl+1);if(f.nelem()!=ex&&f.nelem()!=0)throw std::invalid_argument("nelem");on.clear();op.clear();od.clear();if(!f.nelem())return;
+#if FTK_HAVE_CUDA
+    // Harden: if compiled with CUDA but no device at runtime, fall back to CPU path
+    if (!have_cuda_device_runtime()) {
+        auto bp=std::make_shared<UnstructuredSimplicialMesh>(bm);auto em=std::make_shared<ExtrudedSimplicialMesh>(bp,nl);std::map<std::string,ftk::ndarray<double>> data;
+        ftk::ndarray<double> dbl2;dbl2.reshapef({(size_t)f.nelem()});for(uint64_t i=0;i<f.nelem();++i)dbl2[i]=double(f[i]);
+        if(cd==1){ContourPredicate<double> p;p.var_name="field";p.threshold=th;p.sos_q=sq;data["field"]=dbl2;SimplicialEngine<double,ContourPredicate<double>> e(em,p);e.execute(data);on=e.get_complex().vertices;return;}
+        else if(cd==2){CriticalPointPredicate<2,double> p;p.var_names[0]="U";p.var_names[1]="V";p.sos_q=sq;data["U"]=dbl2;data["V"]=dbl2;SimplicialEngine<double,CriticalPointPredicate<2,double>> e(em,p);e.execute(data);on=e.get_complex().vertices;return;}
+        else{CriticalPointPredicate<3,double> p;p.var_names[0]="U";p.var_names[1]="V";p.var_names[2]="W";p.sos_q=sq;data["U"]=dbl2;data["V"]=dbl2;data["W"]=dbl2;SimplicialEngine<double,CriticalPointPredicate<3,double>> e(em,p);e.execute(data);on=e.get_complex().vertices;return;}
+    }
+#endif
+ftk::ndarray<double> dbl;dbl.reshapef({(size_t)f.nelem()});for(uint64_t i=0;i<f.nelem();++i)dbl[i]=double(f[i]);std::vector<FeatureElement> dn;detail::extruded_gpu_discovery_double(bm,nl,dbl,cd,sq,th,dn,op,od);on=std::move(dn);}
 template<typename T> inline void extruded_gpu_execute_vector(const UnstructuredSimplicialMesh& bm,uint64_t nl,const std::vector<ftk::ndarray<T>>& fs,int cd,double sq,std::vector<FeatureElement>& on,std::vector<std::vector<uint64_t>>& op,std::vector<int>& od){if(fs.empty())return;extruded_gpu_execute(bm,nl,fs[0],cd,sq,0.0,on,op,od);}
 struct ExtrusionStreamResult{uint64_t t0,t1;std::vector<FeatureElement> nodes;std::vector<std::vector<uint64_t>> patches;std::vector<int> patch_dims;};
 template<typename T> inline void extruded_gpu_execute_streaming(const UnstructuredSimplicialMesh& bm,uint64_t nl,const std::vector<ftk::ndarray<T>>& tss,int cd,double sq,double th,std::function<void(const ExtrusionStreamResult&)> cb){if(tss.size()!=nl+1)throw std::invalid_argument("size");if(!nl)return;for(uint64_t t=0;t<nl;++t){uint64_t ns=bm.get_num_vertices();ftk::ndarray<T> sl;sl.reshapef({(size_t)(ns*2)});for(uint64_t v=0;v<ns;++v){sl[v]=tss[t][v];sl[v+ns]=tss[t+1][v];}std::vector<FeatureElement> n;std::vector<std::vector<uint64_t>> pa;std::vector<int> pd;extruded_gpu_execute(bm,1,sl,cd,sq,th,n,pa,pd);for(auto& el:n)for(int k=0;k<=el.simplex.dimension;++k){uint64_t loc=el.simplex.vertices[k],lay=loc/ns,vsp=loc%ns;el.simplex.vertices[k]=extruded_vertex_id(vsp,t+lay,ns);}ExtrusionStreamResult r;r.t0=t;r.t1=t+1;r.nodes=std::move(n);r.patches=std::move(pa);r.patch_dims=std::move(pd);cb(r);}}

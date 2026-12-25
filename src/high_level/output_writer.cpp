@@ -3,11 +3,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <cstdio>
+#include <thread>
 
 #if __has_include(<vtkXMLPolyDataWriter.h>)
 #define FTK_HAVE_VTK 1
@@ -104,7 +107,22 @@ void OutputWriter::write_vtp(const FeatureComplex& complex,
                              const std::string& filename,
                              const TrackingConfig& /*config*/) {
 #ifdef FTK_HAVE_VTK
+    // Harden: ensure parent directory exists before VTK writer (race in parallel ctest)
+    try {
+        auto parent = std::filesystem::path(filename).parent_path();
+        if (!parent.empty()) std::filesystem::create_directories(parent);
+    } catch (...) {}
+    // File open check: if file exists from parallel writer, wait briefly
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        std::ofstream probe(filename, std::ios::app);
+        if (probe) { probe.close(); break; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
     write_complex_to_vtp(complex, mesh, filename);
+    // Verify file was created
+    if (!std::filesystem::exists(filename)) {
+        std::cerr << "  Warning: VTP writer did not create " << filename << " (check permissions)" << std::endl;
+    }
     std::cout << "  Wrote VTP: " << filename << " (" << complex.vertices.size() << " vertices)" << std::endl;
 #else
     (void)mesh;
@@ -134,7 +152,17 @@ void OutputWriter::write_text(const FeatureComplex& complex,
                               const Mesh& mesh,
                               const std::string& filename,
                               const TrackingConfig& config) {
+    // Harden: ensure parent dir exists and retry on parallel race
+    try {
+        auto parent = std::filesystem::path(filename).parent_path();
+        if (!parent.empty()) std::filesystem::create_directories(parent);
+    } catch (...) {}
     std::ofstream fout(filename);
+    if (!fout) {
+        // retry once for NFS/parallel race
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        fout.open(filename);
+    }
     if (!fout) throw std::runtime_error("Cannot open output file: " + filename);
 
     fout << "# FTK2 Feature Complex\n";
@@ -183,7 +211,15 @@ void OutputWriter::write_json(const FeatureComplex& complex,
                               const Mesh& mesh,
                               const std::string& filename,
                               const TrackingConfig& config) {
+    try {
+        auto parent = std::filesystem::path(filename).parent_path();
+        if (!parent.empty()) std::filesystem::create_directories(parent);
+    } catch (...) {}
     std::ofstream fout(filename);
+    if (!fout) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        fout.open(filename);
+    }
     if (!fout) throw std::runtime_error("Cannot open output file: " + filename);
 
     fout << "{\n";
@@ -246,7 +282,15 @@ void OutputWriter::write_binary(const FeatureComplex& complex,
                                 const Mesh& mesh,
                                 const std::string& filename,
                                 const TrackingConfig& /*config*/) {
+    try {
+        auto parent = std::filesystem::path(filename).parent_path();
+        if (!parent.empty()) std::filesystem::create_directories(parent);
+    } catch (...) {}
     std::ofstream fout(filename, std::ios::binary);
+    if (!fout) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        fout.open(filename, std::ios::binary);
+    }
     if (!fout) throw std::runtime_error("Cannot open output file: " + filename);
 
     uint64_t nverts = complex.vertices.size();
@@ -390,7 +434,15 @@ void OutputWriter::write_statistics(const FeatureComplex& complex,
                                     const Mesh& mesh,
                                     const TrackingConfig& config,
                                     const std::string& statistics_path) {
+    try {
+        auto parent = std::filesystem::path(statistics_path).parent_path();
+        if (!parent.empty()) std::filesystem::create_directories(parent);
+    } catch (...) {}
     std::ofstream fout(statistics_path);
+    if (!fout) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        fout.open(statistics_path);
+    }
     if (!fout) throw std::runtime_error("Cannot open statistics file: " + statistics_path);
     fout << "{\n";
     fout << "  \"feature\": \"" << TrackingConfig::feature_type_to_string(config.feature) << "\",\n";

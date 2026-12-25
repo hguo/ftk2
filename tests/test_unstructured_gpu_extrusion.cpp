@@ -7,7 +7,15 @@
 #include <vector>
 #include <map>
 #include <set>
+#if FTK_HAVE_CUDA
+#include <cuda_runtime.h>
+#endif
 using namespace ftk2;
+#if FTK_HAVE_CUDA
+static bool have_cuda_dev() { int n=0; cudaError_t e=cudaGetDeviceCount(&n); return e==cudaSuccess && n>0; }
+#else
+static bool have_cuda_dev() { return false; }
+#endif
 static int tot=0,pass=0,fail=0;
 #define ASSERT_TRUE(c) do{++tot;if(c)++pass;else{++fail;std::cerr<<"FAILED: "<<#c<<" at "<<__FILE__<<":"<<__LINE__<<std::endl;}}while(0)
 #define ASSERT_EQ(a,b) do{++tot;if((a)==(b))++pass;else{++fail;std::cerr<<"FAILED: "<<#a<<"=="<<#b<<" got "<<(a)<<" vs "<<(b)<<" at "<<__FILE__<<":"<<__LINE__<<std::endl;}}while(0)
@@ -18,4 +26,8 @@ static void test_parity(){std::cout<<"  [extrusion] contour parity..."<<std::end
 static void test_stream(){std::cout<<"  [extrusion] streaming parity..."<<std::endl; auto base=make_tri(5,5); uint64_t ns=base->get_num_vertices(),nl=4; double th=0; std::vector<ftk::ndarray<double>> tss(nl+1); ftk::ndarray<double> bulk; bulk.reshapef({(size_t)(ns*(nl+1))}); for(uint64_t t=0;t<=nl;++t){tss[t].reshapef({(size_t)ns}); for(uint64_t v=0;v<ns;++v){auto c=base->get_vertex_coordinates(v); double s=c[0]+c[1]+(double)t*0.7-4.0; tss[t][v]=s; bulk[v+t*ns]=s;}} std::vector<FeatureElement> bn; std::vector<std::vector<uint64_t>> bp; std::vector<int> bd; extruded_gpu_execute(*base,nl,bulk,1,1e6,th,bn,bp,bd); std::set<Simplex> bs; for(auto&el:bn) bs.insert(el.simplex); std::set<Simplex> ss; extruded_gpu_execute_streaming<double>(*base,nl,tss,1,1e6,th,[&](const ExtrusionStreamResult& r){for(auto&el:r.nodes) ss.insert(el.simplex);}); ASSERT_EQ(ss.size(),bs.size()); for(auto&s:bs) ASSERT_TRUE(ss.count(s)==1); std::cout<<"    stream bulk="<<bs.size()<<" stream="<<ss.size()<<std::endl;}
 static void test_steady(){std::cout<<"  [extrusion] steady n_layers=0..."<<std::endl; auto b=make_tri(4,4); uint64_t ns=b->get_num_vertices(); ftk::ndarray<double> f; f.reshapef({(size_t)ns}); for(uint64_t v=0;v<ns;++v){auto c=b->get_vertex_coordinates(v); f[v]=c[0]+c[1]-2.5;} std::vector<FeatureElement> n; std::vector<std::vector<uint64_t>> pa; std::vector<int> pd; extruded_gpu_execute(*b,0,f,1,1e6,0.0,n,pa,pd); ASSERT_TRUE(n.size()>0); std::cout<<"    steady "<<n.size()<<" nodes"<<std::endl;}
 static void test_tet(){std::cout<<"  [extrusion] tet 3D->4D smoke..."<<std::endl; auto b=make_tet(4,4,4); uint64_t ns=b->get_num_vertices(),nl=2; ftk::ndarray<double> f; f.reshapef({(size_t)(ns*(nl+1))}); for(uint64_t i=0;i<f.nelem();++i){uint64_t v=i%ns; auto c=b->get_vertex_coordinates(v); double dx=c[0]-1.5,dy=c[1]-1.5,dz=c[2]-1.5; f[i]=sqrt(dx*dx+dy*dy+dz*dz)-1.0;} std::vector<FeatureElement> n; std::vector<std::vector<uint64_t>> pa; std::vector<int> pd; extruded_gpu_execute(*b,nl,f,1,1e6,0.0,n,pa,pd); ASSERT_TRUE(n.size()>0); std::cout<<"    tet "<<n.size()<<" nodes"<<std::endl;}
-int main(){std::cout<<"Running Unstructured GPU Extrusion tests (CPU fallback when no CUDA)...\n"; test_pod(); test_parity(); test_stream(); test_steady(); test_tet(); std::cout<<"Summary: "<<pass<<"/"<<tot<<" passed"; if(fail) std::cout<<" ("<<fail<<" FAILED)"; std::cout<<".\n"; return fail==0?0:1;}
+int main(){std::cout<<"Running Unstructured GPU Extrusion tests (CPU fallback when no CUDA)...\n";
+#if FTK_HAVE_CUDA
+    if (!have_cuda_dev()) std::cout<<"  [note] FTK_HAVE_CUDA but no device — GPU tests use CPU fallback guard\n";
+#endif
+    test_pod(); test_parity(); test_stream(); test_steady(); test_tet(); std::cout<<"Summary: "<<pass<<"/"<<tot<<" passed"; if(fail) std::cout<<" ("<<fail<<" FAILED)"; std::cout<<".\n"; return fail==0?0:1;}
