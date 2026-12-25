@@ -458,6 +458,10 @@ int main(int argc, char* argv[]) {
   bool use_grid2 = false; // second dataset 64^3
   bool use_mpmc = false;
   int nQueues_override = 0; // --nqueues N (0=auto)
+  int single_n = 0; // --n N: single-N mode (overrides sweep)
+  double dt_override = 0.05;
+  int warmup_override = -1;
+  int repeats_override = -1;
 
   for(int i=1;i<argc;++i){
     if(!strcmp(argv[i],"--grid") && i+1<argc) grid=atoi(argv[++i]);
@@ -469,10 +473,15 @@ int main(int argc, char* argv[]) {
     else if(!strcmp(argv[i],"--md") && i+1<argc) md_path=argv[++i];
     else if(!strcmp(argv[i],"--mpmc")) use_mpmc = true;
     else if(!strcmp(argv[i],"--nqueues") && i+1<argc) nQueues_override=atoi(argv[++i]);
+    else if((!strcmp(argv[i],"--n") || !strcmp(argv[i],"--particles")) && i+1<argc) single_n=atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--dt") && i+1<argc) dt_override=atof(argv[++i]);
+    else if(!strcmp(argv[i],"--repeats") && i+1<argc) repeats_override=atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--warmup") && i+1<argc) warmup_override=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--help") || !strcmp(argv[i],"-h")){
-      std::cout << "Usage: " << argv[0] << " [--grid 128] [--steps 2000] [--block 8] [--integrator both|RK4|Euler] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--nqueues N]\n";
+      std::cout << "Usage: " << argv[0] << " [--grid 128] [--steps 2000] [--block 8] [--integrator both|RK4|Euler] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--nqueues N] [--n N] [--dt 0.05] [--repeats 5] [--warmup 5]\n";
       std::cout << "  --mpmc: enable CoDATA-MPMC work queue (CSR + Vyukov MPMC, fixes O(nBlocks*N) scan bottleneck, paper Alg 1-2)\n";
       std::cout << "  --nqueues N: override number of MPMC queues (0=auto: 4 for A30 38SM, 8 for A100 108SM)\n";
+      std::cout << "  --n N: single-N mode (paper scale: 100000, 500000). Overrides --sweep.\n";
       return 0;
     }
   }
@@ -515,10 +524,11 @@ int main(int argc, char* argv[]) {
   std::vector<int> Ns_quick = {100,1000,5000,20000,35000,50000,80000,100000};
   std::vector<int> Ns_full  = {100,1000,5000,20000,35000,50000,80000,100000,500000,1000000};
   std::vector<int> Ns = (sweep=="full" ? Ns_full : Ns_quick);
+  if (single_n > 0) Ns = {single_n};
   // For full 1M with 10k steps, need extra time — user can set --steps 10000
-  const double dt = 0.05;
-  const int warmup = 20;
-  const int repeats = 10;
+  const double dt = (dt_override>0? dt_override : 0.05);
+  const int warmup = (warmup_override>=0? warmup_override : 20);
+  const int repeats = (repeats_override>=0? repeats_override : 10);
 
   std::ofstream csv(csv_path);
   if(use_mpmc) csv << "dataset,grid,integrator,block,N,steps,rho_B,n_blocks_total,n_blocks_occ,GM_POP_ms,CoDATA_noSMEM_ms,CoDATA_SMEM_ms,CoDATA_MPMC_ms,speedup_SMEM_vs_POP,speedup_MPMC_vs_POP,speedup_noSMEM_vs_POP,paper_POP_ms,paper_CoDATA_SMEM_ms,paper_speedup,rho_star,nQueues,note\n";
