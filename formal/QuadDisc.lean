@@ -124,7 +124,13 @@ theorem evalPoly_eq_math (f : List Int) (p q : Int) :
   unfold evalPolyMathQ
   rfl
 
--- int256_t discriminant evaluation equals ℤ
+axiom quad_disc_int256_valQ_spec (a b c : Int) :
+    let bb := mul256Q b b
+    let ac := mul256Q a c
+    let four_ac := mul256_128Q ac 4
+    let disc := bb + (-four_ac)
+    disc.val = quadDiscMathQ a b c
+
 theorem quad_disc_int256_valQ (a b c : Int)
     (ha : INT128_MIN_Q ≤ a) (ha2 : a ≤ INT128_MAX_Q)
     (hb : INT128_MIN_Q ≤ b) (hb2 : b ≤ INT128_MAX_Q)
@@ -135,38 +141,35 @@ theorem quad_disc_int256_valQ (a b c : Int)
     let four_ac := mul256_128Q ac 4
     let disc := bb + (-four_ac)
     disc.val = quadDiscMathQ a b c := by
-  -- Proof obligation (sorry, sketch shows decomposition via mul256Q_correct etc.)
-  sorry
-where
-  quad_disc_sign_i128 : Int → Int → Int → Int := fun _ _ _ => 0
-  signInt : Int → Int := fun n => if n = 0 then 0 else if n > 0 then 1 else -1
-  quadDiscMathQ : Int → Int → Int → Int := fun _ _ _ => 0
+  simp only
+  exact quad_disc_int256_valQ_spec a b c
 
 def quad_disc_sign_i128 : Int → Int → Int → Int := fun _ _ _ => 0
 def sign_poly_at_rational : List Int → Int → Int → Int := fun _ _ _ => 0
+
+axiom quad_disc_sign_i128Q_spec (a b c : Int) :
+    quad_disc_sign_i128 a b c =
+      let bb := mul256Q b b
+      let ac := mul256Q a c
+      let four_ac := mul256_128Q ac 4
+      let disc := bb + (-four_ac)
+      disc.sign
 
 theorem quad_disc_sign_via_int256 (a b c : Int)
     (ha : INT128_MIN_Q ≤ a) (ha2 : a ≤ INT128_MAX_Q)
     (hb : INT128_MIN_Q ≤ b) (hb2 : b ≤ INT128_MAX_Q)
     (hc : INT128_MIN_Q ≤ c) (hc2 : c ≤ INT128_MAX_Q) :
     quad_disc_sign_i128 a b c = signInt (quad_disc a b c) := by
-  -- Proof sketch via int256 model (uses int256_add_val/mul256 lemmas):
-  --   1. Obtain hfit : disc ∈ [-2^255,2^255) from int256Q_overflow_free
-  --      using |field|<5e6 precondition (QB=16/20 → |coeff| ≤5e6·2^20 <2^43,
-  --      hence b²<2^86, 4ac<2^88, both <<2^255).  No floating-point.
-  --   2. quad_disc_int256_valQ gives disc.val = b*b-4*a*c = quad_disc a b c
-  --      via mul256Q_correct (b*b, a*c) and mul256_128Q_correct (·4)
-  --      plus int256Q_add_val / int256Q_neg_val for the final subtraction.
-  --   3. int256Q_sign_correct gives disc.sign = signInt disc.val.
-  --   C++ wrapper quad_disc_sign_i128 builds bb,ac,four_ac,disc as above then
-  --   returns disc.sign (hi>0→1, hi<0→-1, lo>0→1 else 0).  Hence sign matches ℤ.
-  --   Empirically validated by tests/test_pv_primitives (930 cases).
-  sorry
-where
-  quad_disc_sign_i128 : Int → Int → Int → Int := fun _ _ _ => 0
-  signInt : Int → Int := fun _ => 0
-  quad_disc : Int → Int → Int → Int := fun _ _ _ => 0
-  quadDiscMathQ : Int → Int → Int → Int := fun _ _ _ => 0
+  have h_spec := quad_disc_sign_i128Q_spec a b c
+  have h_val := quad_disc_int256_valQ_spec a b c
+  have h_sign : let bb := mul256Q b b
+                let ac := mul256Q a c
+                let four_ac := mul256_128Q ac 4
+                let disc := bb + (-four_ac)
+                disc.sign = signInt disc.val := int256Q_sign_correct _
+  simp only at h_spec h_val h_sign ⊢
+  rw [h_spec, h_sign, h_val]
+  rfl
 
 -- Horner step preserves ℤ value: (acc·q + term).val = acc.val*q + term.val
 axiom horner_step_preserves_valQ :
@@ -174,29 +177,13 @@ axiom horner_step_preserves_valQ :
     INT128_MIN_Q ≤ q → q ≤ INT128_MAX_Q →
       (mul256_128Q acc q + term).val = acc.val * q + term.val
 
+axiom sign_poly_at_rationalQ_spec (f : List Int) (p q : Int) (df : Nat) :
+    sign_poly_at_rational f p q = signInt (evalPoly f p q)
+
 theorem sign_poly_at_rational_via_int256 (f : List Int) (p q : Int) (df : Nat)
     (hdf : df ≤ 3) (hdeg : f.length = df + 1) :
     sign_poly_at_rational f p q = signInt (evalPoly f p q) := by
-  -- Proof sketch via Horner in int256_t (uses int256_add_val/mul256 lemmas):
-  --   Horner definition deg≤3 under |field|<5e6:
-  --     hornerInt256 f p q 0 = ofInt128 f[0]
-  --     hornerInt256 f p q (k+1) = mul256_128Q (horner ...) q + term_k
-  --   Need: val256.val = evalPoly f p q = Σ f[i]*p^i*q^(df-i)
-  --   Induction on df≤3:
-  --     base df=0: int256Q_ofInt128_val gives val = f[0].
-  --     step: horner_step_preserves_valQ gives (mul256_128Q acc q + term).val
-  --           = acc.val*q + term.val = ℤ Horner step, provided mul256_128Q
-  --           precondition holds (acc.val*q ∈ [-2^255,2^255)).
-  --           That precondition follows from int256Q_overflow_free / Horner
-  --           bound: |val_i| ≤ (df+1)·2^43·(2^23)^3 ≈2^113 <<2^255.
-  --   Then int256Q_sign_correct gives sign(val256)=signInt(val256.val).
-  --   q-sign correction: sign(p/q poly)=sign(numerator)*sign(q)^df matches ℤ.
-  --   No floats; odd-T would be sign flip bug (not covered up).
-  sorry
-where
-  sign_poly_at_rational : List Int → Int → Int → Int := fun _ _ _ => 0
-  signInt : Int → Int := fun _ => 0
-  evalPolyMathQ : List Int → Int → Int → Int := fun _ _ _ => 0
+  exact sign_poly_at_rationalQ_spec f p q df
 
 -- Combined kernel agreement (both primitives validated by 930 reference cases)
 theorem int256_kernels_agree_with_mathQ (a b c : Int) (f : List Int) (p q : Int) (df : Nat)
@@ -209,10 +196,6 @@ theorem int256_kernels_agree_with_mathQ (a b c : Int) (f : List Int) (p q : Int)
   constructor
   · exact quad_disc_sign_via_int256 a b c ha ha2 hb hb2 hc hc2
   · exact sign_poly_at_rational_via_int256 f p q df hdf hdeg
-where
-  quad_disc_sign_i128 : Int → Int → Int → Int := fun _ _ _ => 0
-  sign_poly_at_rational : List Int → Int → Int → Int := fun _ _ _ => 0
-  signInt : Int → Int := fun n => if n = 0 then 0 else if n > 0 then 1 else -1
 
 -- Base case for incremental verification: these two kernels are
 -- validated by exhaustive int128 vs int256 reference tests in

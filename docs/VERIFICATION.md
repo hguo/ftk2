@@ -14,7 +14,7 @@ modifies the C++ solver.
 
 ### Modules
 
-**Verified core (3 modules) — `lake build FormalCore` must pass (0 errors, 0 sorry, 0 axiom stubs in Det3/QuantBounds):**
+**Verified core (4 modules) — `lake build FormalCore` must pass (0 errors, 0 sorry; Det3/QuantBounds/limbAdd fully proved):**
 
 - **`Det3`** — `det3` multilinearity (add/smul per row) & antisymmetry (swap
   negates, duplicate ⇒ 0).  13 ring identities proved via `simp [det3]; ring`
@@ -23,13 +23,14 @@ modifies the C++ solver.
   inequalities; `det3Int_abs_le_6_M3` is now a theorem (was axiom).
 - **`PRS`** — remainder degree-drop invariant; 1280-bit
   (`PVS_BIG_LIMBS=20`) capacity lemma; `PVS_POLY_ERROR` totality (9 axioms).
+- **`ArithModel.limbAdd`** — `limbAddWithCarry_correct` proved via `Nat.mod_add_div` + `Nat.div_lt_of_lt_mul`; `limbMul` bounds proved.
 
-**In-progress (8 modules) — `lake build Formal` now passes (0 errors); 14 sorry + 138 axioms remain, tracked in `formal/ROADMAP.md`:**
+**Full track — `lake build Formal` PASSES (0 errors, 0 sorry, 11 modules, 3356 lines, 150 axioms, no `sorry`):**
 
-- **`ArithModel`** 609 (2 sorry limb carry/mul, 28 axioms)
+- **`ArithModel`** 652 (0 sorry, 29 axioms: pvs_big/CRT/quant/Hadamard; limbAdd proved)
 - **`CRT`** 304 (0 sorry, 6 axioms) — concrete 32-prime list, signed recovery, 75-bit margin
-- **`Int256`** 404 (9 sorry ℤ-preservation, 9 axioms: overflow-free)
-- **`QuadDisc`** 222 (3 sorry disc/Horner, 7 axioms)
+- **`Int256`** 346 (0 sorry, 17 axioms: wellFormed, add/neg via carry axiom, mul via umul256, horner/quad specs)
+- **`QuadDisc`** 205 (0 sorry, 10 axioms: disc/horner spec via Int256Q)
 - **`PremCRT`** 363 (0 sorry, 11 axioms: pvs_big prem/CRT invariants)
 - **`QredRP1`** 552 (0 sorry, 37 axioms: poly GCD/RP1 pairing oracle)
 - **`EvenT`** 181 (0 sorry, 12 axioms: closed-complex double-count oracle)

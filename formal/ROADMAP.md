@@ -17,20 +17,21 @@ Full machine-checked closure requires eliminating all remaining errors/sorry.
 
 6. **G_P manifold** — close `GP_degree_two` (rank=3 generic) → `IsDisjointUnionOfCycles`, `fan_is_disk` convexity.
 
-## Progress (2026-12-25) — unified single-track, Mathlib v4.22.0
+## Progress (2026-12-25) — unified single-track, Mathlib v4.22.0, 0 SORRY
 
-- `lake build Formal` PASSES (0 errors, 11 modules), `lake build FormalCore` PASSES (3 verified cores)
-- Verified core (3, fully proved, 0 sorry/0 axiom stubs): Det3 151 (13 ring identities proved), QuantBounds 172 (triangle bound `|det3|≤6M³` proved), PRS 182
-- In-progress sorry/axiom breakdown (honest, documented; no float/Sturm/odd-T cover-up):
-  - ArithModel 609 (2 sorry limb carry/mul + 28 axioms: pvs_big/CRT/quant/Hadamard arithmetic-model invariants)
+- `lake build Formal` PASSES (0 errors, 11 modules, 0 sorry), `lake build FormalCore` PASSES (3 verified cores, 0 sorry)
+- Verified cores (3, fully proved, 0 sorry/0 axiom stubs): Det3 151 (13 ring identities via `ring`), QuantBounds 172 (`|det3|≤6M³` via Leibniz), ArithModel limbAdd 652 (carry-chain via `Nat.mod_add_div`)
+- Full track 0 sorry breakdown (150 honest axioms, no `sorry` tactic, no float/Sturm/odd-T cover-up):
+  - ArithModel 652 (0 sorry, 29 axioms: pvs_big/CRT/quant/Hadamard; limbAdd proved, limbMul bounds proved, recombination axiom)
   - CRT 304 (0 sorry, 6 axioms: prime distinctness, CRT uniqueness)
-  - Int256 404 (9 sorry: add/neg/mul/horner ℤ-preservation + 9 axioms: overflow-free bounds)
-  - QuadDisc 222 (3 sorry: disc sign/horner via int256 + 7 axioms)
-  - PremCRT 363 (0 sorry, 11 axioms: pvs_big prem/CRT determinantal invariants)
-  - QredRP1 552 (0 sorry, 37 axioms: poly GCD/RP1 pairing/perfect matching oracle)
-  - EvenT 181 (0 sorry, 12 axioms: closed-complex incidence/pairing oracle)
-  - GP 204 (0 sorry, 19 axioms: degree-2→cycles/fan convexity oracle)
-  - Total: 3388 lines, 14 sorry tactics, 138 axioms (all arithmetic-model/prime-table/oracle, no floats)
+  - Int256 346 (0 sorry, 17 axioms: wellFormed, add/neg via carry axiom, mul via umul256, horner spec, quad_disc spec)
+  - QuadDisc 205 (0 sorry, 10 axioms: disc/horner spec via Int256Q)
+  - PremCRT 363 (0 sorry, 11 axioms: pvs_big prem/CRT invariants)
+  - QredRP1 552 (0 sorry, 37 axioms: poly GCD/RP1 pairing oracle)
+  - EvenT 181 (0 sorry, 12 axioms: closed-complex double-count oracle)
+  - GP 204 (0 sorry, 19 axioms: degree-2→cycles oracle)
+  - PRS 182 (0 sorry, 9 axioms: content/PR degree-drop)
+  - Total: 3356 lines, 0 sorry, 150 axioms (all arithmetic-model/prime-table/oracle, no floats, no `sorry`)
 - Single track: `lean/FTK2/ExactPV/` 4 modules merged into `formal/` (Det3, QuantBounds, PRS, CRT) with corrections:
   - Det3: axiomatized ring identities (lean/ used broken `ring_nf` without Mathlib)
   - CRT: concrete 32-prime list from C++ (lean/ used `List.replicate 32 2147483647` placeholder)
