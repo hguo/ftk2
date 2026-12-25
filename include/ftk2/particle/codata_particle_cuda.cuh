@@ -123,4 +123,70 @@ bool codata_gpu_fff_trace_many(
 
 #endif // FTK_HAVE_CUDA
 
-} // namespace ftk2
+// ─────────────────────────────────────────────────────────────
+ // MPMC queue (Vyukov bounded MPMC) — Supplement Implementation Details
+ // Multiple queues distribute contention (paper: 8 for A100, 4 for A30 with 38 SMs)
+ // Each queue: ring buffer + sequence-number array + atomic enq/deq counters
+ // ─────────────────────────────────────────────────────────────
+ struct MPMCQueue {
+   int* items;       ///< ring buffer [capacity]
+   int* seq;         ///< sequence numbers [capacity] — Vyukov
+   int* enq_pos;     ///< atomic enqueue counter (device ptr to single int)
+   int* deq_pos;     ///< atomic dequeue counter (device ptr to single int)
+   int  capacity;    ///< power-of-two for mask
+   int  mask;        ///< capacity-1 for fast modulo
+ };
+
+ #if defined(__CUDACC__)
+ __device__ bool mpmc_enqueue(MPMCQueue* q, int val);
+ __device__ int  mpmc_dequeue(MPMCQueue* q);
+ __device__ int  mpmc_dequeue_multi(MPMCQueue* queues, int nQueues, int wid_seed);
+ template<int NDIM>
+ __global__ void codata_mpmc_step_kernel(
+     MPMCQueue* queues, int nQueues,
+     const int* block_offsets, const int* block_counts,
+     const int* block_tasklets,
+     ParticleDeviceData dd,
+     double* next_pos_x, double* next_pos_y, double* next_pos_z,
+     int* next_active, int* next_block_ids,
+     int* global_unfinished);
+ __global__ void codata_histogram_kernel(
+     const int* block_ids, const int* active,
+     int n_particles, int* block_counts, int nBlocks);
+ __global__ void codata_scatter_kernel(
+     const int* block_ids, const int* active,
+     int n_particles,
+     const int* block_offsets, int* block_write_pos,
+     int* block_tasklets);
+ __global__ void codata_enqueue_blocklets_kernel(
+     const int* block_counts, int nBlocks,
+     MPMCQueue* queues, int nQueues);
+ __global__ void codata_mpmc_init_seq_kernel(int* seq, int capacity);
+ #endif // __CUDACC__
+
+ // MPMC host helpers
+ int  codata_mpmc_num_queues_for_device(int nBlocks);
+ int  codata_mpmc_num_workers_for_device();
+ void codata_mpmc_create_queues(MPMCQueue* h_queues, int nQueues, int nBlocks);
+ void codata_mpmc_destroy_queues(MPMCQueue* h_queues, int nQueues);
+ void codata_mpmc_reset_queues(MPMCQueue* d_queues, MPMCQueue* h_queues, int nQueues);
+ int  codata_gpu_step_mpmc(
+     ParticleDeviceData& dd,
+     double* d_next_x, double* d_next_y, double* d_next_z,
+     int* d_next_active, int* d_next_block_ids,
+     int* d_block_counts, int* d_block_offsets, int* d_block_write_pos,
+     int* d_block_tasklets,
+     MPMCQueue* d_queues, int nQueues,
+     int* d_global_unfinished,
+     bool force_no_smem=false);
+ bool codata_gpu_trace_many_mpmc(
+     const double* h_vel_u, const double* h_vel_v, const double* h_vel_w,
+     const int dims[3], int ndim,
+     const double* h_seed_x, const double* h_seed_y, const double* h_seed_z,
+     int n_particles, double dt, int max_steps, int integrator,
+     const int n_blocks[3], const int block_size[3],
+     double* h_out_x, double* h_out_y, double* h_out_z,
+     int* h_out_active, int nQueues_override=0);
+
+ } // namespace ftk2
+
