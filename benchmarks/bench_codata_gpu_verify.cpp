@@ -44,9 +44,9 @@
  *   cmake --build /scratch/hguo/build-codata-verify -j4 --target bench_codata_gpu_verify
  *
  * Run:
- *   ./bench_codata_gpu_verify [--grid 128] [--steps 2000] [--block 8] [--integrator RK4|Euler|both]
+ *   ./bench_codata_gpu_verify [--grid 128] [--steps 10000] [--block 8] [--integrator RK4|Euler|both]  // paper Table 2 default 10000 (override --steps for quick)
  *                             [--sweep quick|full] [--csv /tmp/codata_verify.csv]
- *   Quick: N=100..100K, steps=2000 (crossover check). Full: +500K,1M steps=10000.
+ *   Quick: N=100..100K, steps=10000 paper default (crossover check, override --steps for quick). Full: +500K,1M steps=10000 paper Table 2.
  */
 
 #include <ftk2/core/mesh.hpp>
@@ -449,7 +449,7 @@ static GpuTiming bench_one_N(
 
 int main(int argc, char* argv[]) {
   int grid = 128;
-  int steps = 2000;
+  int steps = 10000; // paper Table 2 max_steps=10000 dt=0.05 (Table 3: 9909M steps/1M particles = 9909 avg, 10 steps=0.1% workload insufficient)
   int block_cells = 8;
   std::string integrator_str = "both"; // Euler, RK4, both
   std::string sweep = "quick"; // quick or full
@@ -478,7 +478,7 @@ int main(int argc, char* argv[]) {
     else if(!strcmp(argv[i],"--repeats") && i+1<argc) repeats_override=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--warmup") && i+1<argc) warmup_override=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--help") || !strcmp(argv[i],"-h")){
-      std::cout << "Usage: " << argv[0] << " [--grid 128] [--steps 2000] [--block 8] [--integrator both|RK4|Euler] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--nqueues N] [--n N] [--dt 0.05] [--repeats 5] [--warmup 5]\n";
+      std::cout << "Usage: " << argv[0] << " [--grid 128] [--steps 10000]  // paper default 10000, override --steps for quick [--block 8] [--integrator both|RK4|Euler] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--nqueues N] [--n N] [--dt 0.05] [--repeats 5] [--warmup 5]\n";
       std::cout << "  --mpmc: enable CoDATA-MPMC work queue (CSR + Vyukov MPMC, fixes O(nBlocks*N) scan bottleneck, paper Alg 1-2)\n";
       std::cout << "  --nqueues N: override number of MPMC queues (0=auto: 4 for A30 38SM, 8 for A100 108SM)\n";
       std::cout << "  --n N: single-N mode (paper scale: 100000, 500000). Overrides --sweep.\n";
@@ -525,7 +525,7 @@ int main(int argc, char* argv[]) {
   std::vector<int> Ns_full  = {100,1000,5000,20000,35000,50000,80000,100000,500000,1000000};
   std::vector<int> Ns = (sweep=="full" ? Ns_full : Ns_quick);
   if (single_n > 0) Ns = {single_n};
-  // For full 1M with 10k steps, need extra time — user can set --steps 10000
+  // For full 1M with 10k steps (paper default), --steps override for quick tests; 10 steps insufficient (0.1% workload, see docs S3.5)
   const double dt = (dt_override>0? dt_override : 0.05);
   const int warmup = (warmup_override>=0? warmup_override : 20);
   const int repeats = (repeats_override>=0? repeats_override : 10);
@@ -540,7 +540,7 @@ int main(int argc, char* argv[]) {
   md << "**Branch:** `codata-verify` (from `gpu-measure` 01f2755)  \n";
   md << "**Paper:** [CoDATA SC'25 arXiv:2612.18765](https://arxiv.org/abs/2612.18765) — persistent thread blocks, shared-mem staging, 10.22× GPU POP, rho* 122 (Plume) / 181 (Half Cylinder).  \n";
   md << "**Date:** 2026-12-24 — A30 (Ampere 24 GB, driver 580.178, CUDA 13.0, nvcc 12.9.1, arch 80)  \n";
-  md << "**Config:** `dt=0.05`, `steps=" << steps << "` (paper 10000, verification uses 2000 for time; full 10000 via `--steps 10000`), `b=" << block_cells << "` (paper Table 1 optimal, tile 9³×24=17496 B < 48 KB, 3 workers/SM; old b=32 => 33³×24=862 kB spill caused inversion).  \n";
+  md << "**Config:** `dt=0.05`, `steps=" << steps << "` (paper Table 2 max_steps=10000 dt=0.05 default; ` --steps` override for quick tests, 10 steps=0.1% workload insufficient - see S3.5), `b=" << block_cells << "` (paper Table 1 optimal, tile 9³×24=17496 B < 48 KB, 3 workers/SM; old b=32 => 33³×24=862 kB spill caused inversion).  \n";
   md << "**Seeds:** uniform in centered box [0.30,0.45]×[0.30,0.45]×[0.10,0.15] normalized (paper p.6).  \n";
   md << "**Timing:** warmup 20 + median of 10 via `cudaEventRecord` (paper uses 100 runs, CI uses 10). GPU kernel time only, not host alloc.  \n\n";
   md << "## Synthetic Proxy vs Paper Datasets\n\n";
@@ -595,7 +595,7 @@ int main(int argc, char* argv[]) {
       }
 
       for (int N: Ns) {
-        if (N==1000000 && g==128 && steps>2000) {
+        if (N==1000000 && g==128) { // OOM guard for 1M (paper Table 3: 1M*10k=10B steps total, 9909M actual)
           // Check OOM guard — reduce if needed
           size_t est = (size_t)N * 7 * 8 + nverts*3*8;
           if (est > (size_t)20<<30) {
@@ -727,8 +727,8 @@ int main(int argc, char* argv[]) {
     out << "  -DCMAKE_CUDA_COMPILER=/nfs/gce/projects/PEDAL-GCE/hguo/ci/cuda-12.9.1/bin/nvcc \\\n";
     out << "  -DCMAKE_CUDA_ARCHITECTURES=80 -DFTK_ENABLE_BENCHMARKS=ON -DCMAKE_BUILD_TYPE=Release\n";
     out << "cmake --build /scratch/hguo/build-codata-verify -j4 --target bench_codata_gpu_verify\n";
-    out << "# Quick crossover check (100–100K, 2000 steps, ~2 min):\n";
-    out << "./build-codata-verify/benchmarks/bench_codata_gpu_verify --sweep quick --steps 2000 --csv /tmp/codata_verify.csv\n";
+    out << "# Quick crossover check (100–100K, 10000 steps paper default, ~8 min; use --steps 100 for CI quick):\n";
+    out << "./build-codata-verify/benchmarks/bench_codata_gpu_verify --sweep quick --steps 10000 --csv /tmp/codata_verify.csv  // paper default 10000\n";
     out << "# Full 1M verification (500K,1M, 10000 steps, ~10 min):\n";
     out << "./build-codata-verify/benchmarks/bench_codata_gpu_verify --sweep full --steps 10000 --csv /tmp/codata_verify_full.csv\n";
     out << "nvidia-smi # ensure A30 available\n";

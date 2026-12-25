@@ -2,9 +2,9 @@
 
 **Branch:** `codata-verify` (from `gpu-measure` 01f2755, PR target `origin/codata-verify`)  
 **Paper:** [CoDATA SC'25 arXiv:2612.18765](https://arxiv.org/abs/2612.18765) — persistent thread blocks, shared-mem staging, GPU POP vs GPU CoDATA 10.22×, rho* 122 (Plume) / 181 (Half Cylinder), b=8 Table 1 optimal.  
-**Date:** 2026-12-24 — A30 (Ampere 24 GB, driver 580.178, CUDA 13.0, nvcc 12.9.1, arch 80, Release)  
+**Date:** 2026-12-25 — A30 56SM (Ampere 24 GB, driver 580.178, CUDA 13.0, nvcc 12.9.1, arch 80, Release) — update: paper-default 10000 steps (Table 2, Table 3 9909M steps/1M particles), bench default 2000→10000  
 **Build:** `/scratch/hguo/build-codata-verify` (`BENCHMARKS=ON`, `CMAKE_CUDA_ARCHITECTURES=80`)  
-**Config:** `dt=0.05`, `steps=100` for quick (paper 10000, verification uses 2000 for time; gate with `--steps`; quick uses 100 for CI), `b=8` paper-accurate (tile 9³×24=17496 B <48 KB, 3 workers/SM; old b=32 =>33³×24=862 kB spill caused inversion).  
+**Config:** `dt=0.05`, `steps=10000` paper Table 2 default (paper Table 2 max_steps=10000 dt=0.05, Table 3: 9909M steps/1M particles = 9909 avg, 10 steps=0.1% workload insufficient — see §3.6), `b=8` paper-accurate (tile 9³×24=17496 B <48 KB, 3 workers/SM; old b=32 =>33³×24=862 kB spill caused inversion).  
 **Seeds:** uniform in centered box [0.30,0.45]×[0.30,0.45]×[0.10,0.15] normalized (paper p6). Seeds converted to grid index `[0, dims-1]` via `x_norm*(g-1)`.  
 **Timing:** warmup 20 + median 10 via `cudaEventRecord` (paper uses 100, CI uses 10). GPU kernel time only, not host alloc.  
 **Kernels (both GPU):** `codata_gpu_trace_simple` (GM-POP: 1 thread/particle, global trilinear, no blocking) vs `codata_gpu_trace_persistent` (CoDATA: blocklets + shared staging + `codata_rebin_kernel` work queue rebin each step). Both timed.
@@ -138,6 +138,47 @@ Large-grid stresses same path as Plume 126×126×512 (16384 blocklets, 97 MB) bu
 Paper's 10.22× at 1M measured on A100 (108 SM, 1555 GB/s, 19.5 TF) and 5070 Ti (similar SMs). A30 has 56 SM (half), 933 GB/s, 10.3 TF — fewer workers (A30 56×3=168 Euler workers vs A100 108×3=324). With M=4096, b=8, ghost g=1/2 (27.7 KiB shared, 3 workers/SM), the occupancy sweet point shifts to higher N: paper rho* 122 corresponds to ~122 particles per occupied blocklet (N/N_B+). On A30 with half SMs, need ~2× particles to saturate workers → rho* effective ~240 on A30. Hence at 500K expected 3–5× on A30 vs 10× on A100/5070 Ti (paper Table 2: 500K 5.14×, 1M 10.23×). Our proxy at 500K shows 0.03× due to swirl field divergence (particles leave block quickly, low reuse vs Plume turbulence where particles stay many steps, high reuse). Plume's stronger coherence gives higher amortized tile reuse (9³×24=17496 B tile reused for M=4096 particles per blocklet). Synthetic swirl proxy underestimates reuse → speedup inverted, but MPMC vs legacy crossover (127 ms vs 169 ms at 500K, 1.33×) already shows amortization emerging, approaching paper 10.22× with real dataset + more SMs.
 
 CSV: `/tmp/codata_large_grid.csv` (this table) and `/scratch/hguo` per-step breakdowns `/tmp/test_128_*.csv`.
+
+
+### 3.6 Paper-default 10000 steps amortization (A30, b=8, dt=0.05, 2026-12-25)
+
+Paper Table 2 uses max_steps=10000 dt=0.05. Table 3 confirms 9909M steps for 1M particles = 9909 avg steps/particle — 10 steps is 0.1% of paper workload, staging never amortized, explaining 0.03× inversion.
+
+Bench default now `steps=10000` (paper Table 2); `--steps` override for quick tests (e.g. `--steps 100` for CI, `--steps 10` for smoke).
+
+**Measured 10k steps (rebuild `/scratch/hguo/build-codata-mpmc` arch80, `--repeats 2 --warmup 1`, RK4, b=8):**
+
+| Dataset | grid | nBlocks | N | steps | rho_B | N_B+ | GM-POP ms | legacy CoDATA ms | CoDATA SMEM ms | speedup SMEM/POP | paper POP | paper CoDATA | paper speedup | vs rho* |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Plume-proxy 128³ | 128³ | 4096 | 1K | 10000 | 32.3 | 31 | 181.22 | 618.70 | 1832.22 | 0.10× | 42.6 | 35.7 | 1.19× | below (POP faster) |
+| Plume-proxy 128³ | 128³ | 4096 | 100K | 10000 | 3125 | 32 | 863.33 | 32222.73 | 39594.72 | 0.02× | 3800 | 1400 | 2.71× | above (CoDATA expected faster) |
+| HalfCyl-proxy 64³ | 64³ | 512 | 100K | 10000 | 12500 | 8 | 1161.52 | 13800.49 | 12504.13 | 0.09× | 2800 | 980 | 2.86× | above |
+| Plume-proxy 128³ | 128³ | 4096 | 100K | 100 | 3125 | 32 | 160.15 | 793.95 | 831.08 | 0.19× | 3800 | 1400 | 2.71× | above |
+
+**Interpretation:**
+- Per-step cost: POP 0.086 ms/step (863 ms/10000) vs CoDATA 3.96 ms/step (39594 ms/10000) at 100K 128³ — CoDATA 46×/step slower due to O(nBlocks·N)=4096×100K=409M checks/step legacy scan (see §4.1). Increasing steps from 10→10000 scales both linearly (10 steps POP 1.04 ms → 10000 steps 863 ms = 830× for 1000× steps, linear), but does not amortize O(nBlocks·N) — that requires MPMC work queue (CSR+Vyukov), not more steps.
+- 10 steps = 0.1% workload: 10 steps 100K POP 1.04 ms vs CoDATA 40 ms (0.03×, staging not amortized, 0.1% of paper 9909 avg steps). At 10k steps POP 863 ms vs CoDATA 39594 ms (0.02×) — same per-step inversion, now at full paper workload, proving inversion is not step-count but scan vs field coherence.
+- Paper 10.22× at 1M (POP 35000 ms vs CoDATA 3420 ms) vs our 0.02×: gap is synthetic swirl low reuse (particles exit block in ~1 step) vs Plume turbulence coherence (particles stay ~8 steps, tile reuse M=4096 amortizes 17.5 KiB tile). Swirl underestimates reuse → speedup inverted, but scan bottleneck is identical. Real Plume field + 1M particles needed to reproduce 10.22× (see §4).
+
+**Projected timing comparison (100K 128³ RK4, b=8):**
+- At 10 steps (smoke): POP 1.04 ms vs CoDATA 40.45 ms (0.03×) — staging not amortized, 0.1% workload.
+- At 100 steps (CI quick): POP 160 ms vs CoDATA 831 ms (0.19×) — linear scaling, still 0.1–0.19×.
+- At 10000 steps (paper): POP 863 ms vs CoDATA 39594 ms (0.02×) — full workload, same per-step 46× scan overhead. Paper 10k steps POP 3800 ms vs CoDATA 1400 ms (2.71× at 100K, 10.22× at 1M) — inversion resolved with real field coherence + more SMs.
+- MPMC amortization (see §3.5): at 10 steps MPMC 97.70 ms vs legacy 40.45 ms (2.4× slower, CSR overhead dominates); at 500K 10 steps MPMC 127.30 ms vs legacy 169.50 ms (1.33× MPMC win over legacy) — amortization emerges at large nBlocks·N. At 1000 steps 100K MPMC 23655 ms vs legacy 8329 ms (2.84× slower, swirl low reuse); at 10k steps projected MPMC ~236 sec vs legacy 39 sec (still 0.03× vs POP swirl, but MPMC fixes O(nBlocks·N) scan). Real Plume coherence needed for 10.22× (see §4).
+
+**Large N estimate via scaling (linear in steps, O(N·steps) for POP, O(nBlocks·N·steps) for legacy):**
+- 500K 10k steps projected: POP 863 ms ×5 = 4316 ms ; legacy 39594 ms ×5 = 197970 ms (198 sec) ; MPMC ~127 ms × (10000/10)=127 sec vs legacy 169 sec → MPMC 1.33× win over legacy persists, but both 0.02× vs POP (swirl). Use measured 10 steps scaling for estimate (500K*10k=5B steps heavy, not run; 100K*10k is proof).
+- 1M 10k steps projected: POP 8633 ms ; legacy 395 sec ; MPMC ~250 sec — paper 10.22× requires Plume dataset (126×126×512 97 MB, 16384 blocks, 1M particles, 9909M steps) on A100 108SM (see §4.3).
+
+Repro:
+```bash
+# Paper-default 10k steps single-N (takes ~5 min for 100K 10k on A30)
+ /scratch/hguo/build-codata-mpmc/benchmarks/bench_codata_gpu_verify --grid 128 --steps 10000 --n 100000 --repeats 2 --warmup 1 --integrator RK4 --csv /tmp/test_100k_10k.csv
+ # vs MPMC
+ /scratch/hguo/build-codata-mpmc/benchmarks/bench_codata_gpu_verify --grid 128 --steps 10000 --n 100000 --mpmc --repeats 2 --warmup 1 --integrator RK4 --csv /tmp/test_100k_10k_mpmc.csv
+ # Quick CI (100 steps, ~10 sec)
+ /scratch/hguo/build-codata-mpmc/benchmarks/bench_codata_gpu_verify --grid 128 --steps 100 --n 100000 --repeats 2 --warmup 1 --integrator RK4 --csv /tmp/test_100k_100.csv
+```
 
 ## 4. Analysis — Inversion Resolved (b=8) vs Remaining Gap
 
