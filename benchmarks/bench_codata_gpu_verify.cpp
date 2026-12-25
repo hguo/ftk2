@@ -52,6 +52,7 @@
 #include <ftk2/core/mesh.hpp>
 #include <ftk2/particle/codata_tracer.hpp>
 #include <ftk2/particle/codata_particle_cuda.cuh>
+#include <ftk2/particle/paper_datasets.hpp>
 #include <ndarray/ndarray.hh>
 
 #include <iostream>
@@ -462,6 +463,7 @@ int main(int argc, char* argv[]) {
   double dt_override = 0.05;
   int warmup_override = -1;
   int repeats_override = -1;
+  std::string dataset_flag = ""; // --dataset plume|halfcyl|ctbl|tangaroa|nyx
 
   for(int i=1;i<argc;++i){
     if(!strcmp(argv[i],"--grid") && i+1<argc) grid=atoi(argv[++i]);
@@ -477,20 +479,39 @@ int main(int argc, char* argv[]) {
     else if(!strcmp(argv[i],"--dt") && i+1<argc) dt_override=atof(argv[++i]);
     else if(!strcmp(argv[i],"--repeats") && i+1<argc) repeats_override=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--warmup") && i+1<argc) warmup_override=atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--dataset") && i+1<argc) dataset_flag=argv[++i];
+    else if(!strcmp(argv[i],"--list-datasets")){
+      std::cout << paper_datasets_describe(block_cells);
+      return 0;
+    }
     else if(!strcmp(argv[i],"--help") || !strcmp(argv[i],"-h")){
-      std::cout << "Usage: " << argv[0] << " [--grid 128] [--steps 2000] [--block 8] [--integrator both|RK4|Euler] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--nqueues N] [--n N] [--dt 0.05] [--repeats 5] [--warmup 5]\n";
+      std::cout << "Usage: " << argv[0] << " [--grid 128] [--steps 2000] [--block 8] [--integrator both|RK4|Euler] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--nqueues N] [--n N] [--dt 0.05] [--repeats 5] [--warmup 5] [--dataset plume|halfcyl|ctbl|tangaroa|nyx]\n";
       std::cout << "  --mpmc: enable CoDATA-MPMC work queue (CSR + Vyukov MPMC, fixes O(nBlocks*N) scan bottleneck, paper Alg 1-2)\n";
       std::cout << "  --nqueues N: override number of MPMC queues (0=auto: 4 for A30 38SM, 8 for A100 108SM)\n";
       std::cout << "  --n N: single-N mode (paper scale: 100000, 500000). Overrides --sweep.\n";
+      std::cout << "  --dataset NAME: use paper Table 4 dims instead of --grid (plume 126x126x512, halfcyl 640x240x80, ctbl 384x384x130, tangaroa 300x180x120, nyx 512^3)\n";
+      std::cout << "  --list-datasets: print Table 4 dims, sizeMB, nBlocks and exit\n";
       return 0;
     }
   }
 
   std::cout << "=== CoDATA GPU-vs-GPU verification (paper-accurate b=" << block_cells << ") ===\n";
   std::cout << "Paper: https://arxiv.org/abs/2612.18765 — persistent blocks + shared staging, 10.22x GPU POP, rho* 122/181\n";
-  std::cout << "Synthetic proxy: swirl field " << grid << "^3 (vs Plume 126x126x512 97MB, Half Cyl 64^3) — see docs for difference\n";
+  if (!dataset_flag.empty()){
+    auto *pd = paper_dataset_by_name(dataset_flag);
+    if (!pd){ std::cerr << "Unknown --dataset '"<<dataset_flag<<"' (try --list-datasets)\n"; return 1; }
+    auto nb=pd->nblocks(block_cells);
+    std::cout << "Dataset: " << pd->name << " " << pd->dims_str() << " " << pd->sizeMB << " MB float32 (double " << (pd->nverts*3*8/1e6) << " MB)  nverts="<<pd->nverts<<" nBlocks="<<nb[0]<<"x"<<nb[1]<<"x"<<nb[2]<<"="<<nb[0]*nb[1]*nb[2]<<" (b="<<block_cells<<")\n";
+    if (pd->name=="Nyx" && pd->nverts > (size_t)100*1024*1024) {
+      std::cout << "Note: Nyx 512^3 double velocity = 3.2 GB; float32 1.61GB paper Table 4 total 2.7GB incl. scalars. May OOM on 24GB with many particles.\n";
+    }
+  } else {
+    std::cout << "Synthetic proxy: swirl field " << grid << "^3 (vs Plume 126x126x512 97MB, Half Cyl 64^3) — see docs for difference\n";
+  }
   std::cout << "Config: grid=" << grid << "^3 block=" << block_cells << " dt=0.05 steps=" << steps
-            << " integrator=" << integrator_str << " sweep=" << sweep << "\n";
+            << " integrator=" << integrator_str << " sweep=" << sweep;
+  if(!dataset_flag.empty()) std::cout << " dataset="<<dataset_flag;
+  std::cout << "\n";
   std::cout << "Seeds: uniform in centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] normalized (paper p6)\n";
   std::cout << "Timing: warmup 20 + median " << (use_mpmc? "20":"10") << " via cudaEventRecord (paper uses 100), bench reports GM-POP vs legacy CoDATA vs MPMC when --mpmc\n";
   std::cout << "Kernels: GM-POP (simple, 1 thread/particle, global) vs CoDATA persistent (blocklets+shared+rebin) vs CoDATA-MPMC (CSR+Vyukov MPMC, Alg 1-2)\n";
@@ -507,12 +528,30 @@ int main(int argc, char* argv[]) {
   std::cout << "CUDA: no (FTK_HAVE_CUDA=0) — cannot measure GPU POP vs CoDATA; will report model projection\n";
 #endif
 
-  // Datasets
+  // Datasets — paper-isomorphic or proxy
+  struct DatasetExt { std::string name; std::array<int,3> dims; size_t nverts; double sizeMB; std::string data_type; };
+  std::vector<DatasetExt> datasets_ext;
+  if (!dataset_flag.empty()){
+    auto *pd = paper_dataset_by_name(dataset_flag);
+    datasets_ext.push_back({pd->name, pd->dims, pd->nverts, pd->sizeMB, pd->data_type});
+    // optional: also run paper table list if flag=="all"
+    if (dataset_flag=="all"){
+      datasets_ext.clear();
+      for(auto &d: paper_datasets_all()) datasets_ext.push_back({d.name, d.dims, d.nverts, d.sizeMB, d.data_type});
+    }
+  } else {
+    // legacy proxy mode: --grid
+    auto push_grid = [&](std::string n,int g){
+      datasets_ext.push_back({n, {g,g,g}, (size_t)g*g*g, (double)(size_t)g*g*g*3*4/1e6, "float32(proxy)"});
+    };
+    push_grid("Plume-proxy", grid);
+    if (use_grid2) push_grid("HalfCyl-proxy", 64);
+    if (grid==128) push_grid("HalfCyl-proxy", 64);
+  }
+  // For backward compat keep alias datasets vector but new loop uses datasets_ext
   struct Dataset { std::string name; int grid; };
-  std::vector<Dataset> datasets = { {"Plume-proxy", grid} };
-  if (use_grid2) datasets.push_back({"HalfCyl-proxy", 64});
-  // Also run 64^3 as second proxy if grid==128 to show Half Cyl analog
-  if (grid==128) datasets.push_back({"HalfCyl-proxy", 64});
+  std::vector<Dataset> datasets;
+  for(auto &de: datasets_ext) datasets.push_back({de.name, de.dims[0]}); // 1D approx for legacy md
 
   // Integrators to test
   std::vector<std::pair<std::string,int>> integrators;
@@ -556,46 +595,89 @@ int main(int argc, char* argv[]) {
   md << "- **Fix:** default `block_cells` 32 → 8 (paper Table 1 optimal, 27.7 KiB, 3 workers/SM); `CoDataBlocking::from_mesh` exposes param so bench can set b explicitly.\n";
   md << "- Shared check: `tile_n*3*8 <= 49152` with `tile=(b+1)³`; b=8 => 17496 B fits, 3 workers ok; b=32 => 862 kB spill (caused prior inversion where simple 62 ms < persistent 268 ms).\n\n";
 
-  for (auto &ds: datasets) {
-    int g = ds.grid;
-    RegularSimplicialMesh mesh({(uint64_t)g,(uint64_t)g,(uint64_t)g});
+  // --- Dataset Table 4 verification (paper-accurate sizes/nBlocks) — works without CUDA
+  {
+    std::cout << "\n=== Paper Table 4 verification (b="<<block_cells<<") ===\n";
+    std::cout << std::setw(14)<<"Dataset" << std::setw(16)<<"Dims" << std::setw(10)<<"nverts" << std::setw(10)<<"sizeMB" << std::setw(14)<<"nBlocks(b=8)" << std::setw(12)<<"double MB" << "\n";
+    std::cout << std::string(90,'-') << "\n";
+    for(auto &d: paper_datasets_all()){
+      auto nb=d.nblocks(block_cells);
+      std::cout << std::setw(14)<<d.name << std::setw(16)<<d.dims_str() << std::setw(10)<<d.nverts << std::setw(10)<<std::fixed<<std::setprecision(2)<<d.sizeMB
+                << std::setw(14)<<d.blocks_str(block_cells) << std::setw(12)<<std::fixed<<std::setprecision(1)<<(d.nverts*3*8/1e6) << "\n";
+    }
+    std::cout << "Note: Nyx 2.7GB paper total incl. density+temperature; velocity float32 1.61GB\n";
+    // Quick check vs spec
+    auto check = [&](std::string name, size_t exp_verts, double exp_mb, int exp_blocks){
+      auto *pd=paper_dataset_by_name(name); if(!pd) return;
+      bool ok_verts = pd->nverts==exp_verts;
+      bool ok_mb = std::abs(pd->sizeMB-exp_mb)<0.02;
+      bool ok_bl = pd->nblocks_total(block_cells)==exp_blocks;
+      std::cout << "  check "<<name<<": verts "<<pd->nverts<<(ok_verts?" PASS":" FAIL")<<"  MB "<<pd->sizeMB<<(ok_mb?" PASS":" FAIL")<<"  nBlocks="<<pd->nblocks_total(block_cells)<<(ok_bl?" PASS":" FAIL")<<"\n";
+    };
+    check("Plume", 126*126*512, 97.54, 16*16*64); // 16384
+    check("HalfCylinder", 640*240*80, 147.46, 80*30*10); // 640-1=639/8=80, 240-1=239/8=30, 80-1=79/8=10 =>24000
+    check("CTBL", 384*384*130, 230.03, 48*48*17); // 384-1=383/8=48, 130-1=129/8=17 =>39168
+    check("Tangaroa", 300*180*120, 77.76, 38*23*15); // 299/8=38,179/8=23,119/8=15 =>13110
+    check("Nyx", 512*512*512, 1610.61, 64*64*64); // 511/8=64 =>262144
+    std::cout << "Proxy 128^3: nBlocks=16*16*16=4096 vs Plume 16384 (4x fewer, same halo stress)\n";
+  }
+
+  for (auto &ds_ext: datasets_ext) {
+    // dims triple (supports non-cubic paper datasets)
+    int dims[3]={ds_ext.dims[0], ds_ext.dims[1], ds_ext.dims[2]}, ndim=3;
+    size_t nverts = ds_ext.nverts;
+    // allow override: if dataset_flag empty, g==grid proxy; else use paper dims
+    int g = dims[0]; // for legacy g-based branches (approx)
+    RegularSimplicialMesh mesh({(uint64_t)dims[0],(uint64_t)dims[1],(uint64_t)dims[2]});
     std::map<std::string, ftk::ndarray<double>> vel;
-    build_synthetic_field(g, vel, mesh);
-    // Flatten velocities for GPU
-    size_t nverts = (size_t)g*g*g;
+    if (!dataset_flag.empty()){
+      auto *pd = paper_dataset_by_name(ds_ext.name);
+      if (pd){
+        auto vm = make_paper_velocity(*pd);
+        vel = vm;
+        std::cout << "\n[Paper field] "<<pd->name<<" "<<pd->dims_str()<<" nverts="<<pd->nverts<<" gen via make_paper_field (omp)\n";
+      } else {
+        build_synthetic_field(dims[0], vel, mesh);
+      }
+    } else {
+      build_synthetic_field(g, vel, mesh);
+    }
+    // Flatten velocities for GPU (supports non-cubic)
     std::vector<double> h_u(nverts), h_v(nverts), h_w(nverts);
     for(size_t i=0;i<nverts;++i){ h_u[i]=vel["u"][i]; h_v[i]=vel["v"][i]; h_w[i]=vel["w"][i]; }
-    int dims[3]={g,g,g}, ndim=3;
     int n_blocks[3], block_size[3];
     {
-      int cells = g-1;
       for(int d=0;d<3;++d){
+        int cells = dims[d]-1;
         block_size[d]=std::min(block_cells, cells);
         n_blocks[d]=(cells + block_size[d]-1)/ block_size[d];
       }
     }
-    std::cout << "\n--- Dataset " << ds.name << " " << g << "^3 blocks=["<<n_blocks[0]<<","<<n_blocks[1]<<","<<n_blocks[2]<<"] bs="<<block_size[0]<<" total="<<n_blocks[0]*n_blocks[1]*n_blocks[2]<<" ---\n";
-    std::cout << "nverts="<<nverts<<" vel="<<(nverts*3*8>>20)<<" MB sharedPerTile="<<( (block_size[0]+1)*(block_size[1]+1)*(block_size[2]+1)*3*8 )<<" B\n";
+    std::cout << "\n--- Dataset " << ds_ext.name << " " << dims[0]<<"x"<<dims[1]<<"x"<<dims[2]
+              << " blocks=["<<n_blocks[0]<<","<<n_blocks[1]<<","<<n_blocks[2]<<"] bs="<<block_size[0]<<" total="<<n_blocks[0]*n_blocks[1]*n_blocks[2]<<" ---\n";
+    std::cout << "nverts="<<nverts<<" vel_float32="<<std::fixed<<std::setprecision(2)<<(nverts*3*4/1e6)<<" MB paper="<<ds_ext.sizeMB
+              <<" vel_double="<<(nverts*3*8>>20)<<" MB sharedPerTile="<<( (block_size[0]+1)*(block_size[1]+1)*(block_size[2]+1)*3*8 )<<" B\n";
 
     for (auto &it: integrators) {
       std::string iname = it.first; int integ = it.second;
       std::cout << "\n== Integrator " << iname << " dt="<<dt<<" steps="<<steps<<" ==\n";
+      std::string dims_label = std::to_string(dims[0])+"x"+std::to_string(dims[1])+"x"+std::to_string(dims[2]);
       if(use_mpmc){
         std::cout << std::setw(8)<<"N" << std::setw(9)<<"rho_B" << std::setw(8)<<"Nocc" << std::setw(12)<<"GM-POP ms" << std::setw(14)<<"CoDATA noSM" << std::setw(13)<<"CoDATA SMEM" << std::setw(13)<<"MPMC SMEM" << std::setw(9)<<"sp_SM" << std::setw(9)<<"sp_MPMC" << std::setw(8)<<"p_speed" << "\n";
         std::cout << std::string(130,'-') << "\n";
-        md << "### " << ds.name << " " << g << "^3 -- " << iname << " (dt=" << dt << ", steps=" << steps << ", b=" << block_cells << ", MPMC)\n\n";
+        md << "### " << ds_ext.name << " " << dims_label << " -- " << iname << " (dt=" << dt << ", steps=" << steps << ", b=" << block_cells << ", MPMC)\n\n";
         md << "| N | rho_B | N_B+ | GM-POP ms | CoDATA w/o SMEM ms | CoDATA w/ SMEM ms | MPMC SMEM ms | speedup SMEM/POP | speedup MPMC/POP | paper POP | paper CoDATA | paper speedup | vs rho* |\n";
         md << "|---|-------|------|-----------|--------------------|-------------------|----------------|------------------|------------------|-----------------|---------------|---------|\n";
       } else {
         std::cout << std::setw(8)<<"N" << std::setw(9)<<"rho_B" << std::setw(8)<<"Nocc" << std::setw(12)<<"GM-POP ms" << std::setw(14)<<"CoDATA noSM" << std::setw(13)<<"CoDATA SMEM" << std::setw(9)<<"speedup" << std::setw(12)<<"paper POP" << std::setw(12)<<"paper CoD" << std::setw(8)<<"p_speed" << "\n";
         std::cout << std::string(110,'-') << "\n";
-        md << "### " << ds.name << " " << g << "^3 -- " << iname << " (dt=" << dt << ", steps=" << steps << ", b=" << block_cells << ")\n\n";
+        md << "### " << ds_ext.name << " " << dims_label << " -- " << iname << " (dt=" << dt << ", steps=" << steps << ", b=" << block_cells << ")\n\n";
         md << "| N | rho_B | N_B+ | GM-POP ms | CoDATA w/o SMEM ms | CoDATA w/ SMEM ms | speedup SMEM/POP | paper POP ms | paper CoDATA ms | paper speedup | vs rho* |\n";
         md << "|---|-------|------|-----------|--------------------|-------------------|------------------|--------------|-----------------|---------------|---------|\n";
       }
 
       for (int N: Ns) {
-        if (N==1000000 && g==128 && steps>2000) {
+        if (N==1000000 && nverts > (size_t)2*1024*1024 && steps>2000) {
           // Check OOM guard — reduce if needed
           size_t est = (size_t)N * 7 * 8 + nverts*3*8;
           if (est > (size_t)20<<30) {
@@ -603,15 +685,15 @@ int main(int argc, char* argv[]) {
             continue;
           }
         }
-        // Generate seeds in centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] normalized -> grid index space
+        // Generate seeds in centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] normalized -> grid index space (per-axis)
         std::mt19937 rng(42 + N);
         std::uniform_real_distribution<double> dx(0.30,0.45), dy(0.30,0.45), dz(0.10,0.15);
         std::vector<double> sx(N), sy(N), sz(N);
         for(int i=0;i<N;++i){
           double nx = dx(rng), ny = dy(rng), nz = dz(rng);
-          sx[i] = nx * (g-1);
-          sy[i] = ny * (g-1);
-          sz[i] = nz * (g-1);
+          sx[i] = nx * (dims[0]-1);
+          sy[i] = ny * (dims[1]-1);
+          sz[i] = nz * (dims[2]-1);
         }
 
         GpuTiming gt{};
@@ -625,11 +707,12 @@ int main(int argc, char* argv[]) {
         double speedup_pop_over_codata = (gt.codata_ms>1e-9? gt.pop_ms / gt.codata_ms : 1.0);
         double speedup_no_smem = (gt.codata_no_smem_ms>1e-9? gt.pop_ms / gt.codata_no_smem_ms : 1.0);
         double speedup_mpmc = (gt.has_mpmc && gt.codata_mpmc_ms>1e-9? gt.pop_ms / gt.codata_mpmc_ms : 0);
-        const auto& paperTbl = (g==64? kPaperHalfCylRK4 : kPaperPlumeRK4);
+        bool isHalfCyl = (ds_ext.name.find("HalfCyl")!=std::string::npos || ds_ext.name.find("Half")!=std::string::npos);
+        const auto& paperTbl = (isHalfCyl? kPaperHalfCylRK4 : kPaperPlumeRK4);
         double p_pop = paper_lookup(paperTbl, N, 0);
         double p_cod = paper_lookup(paperTbl, N, 2);
         double p_speed = paper_lookup(paperTbl, N, 3);
-        double rho_star = (g==64? 181 : 122);
+        double rho_star = (isHalfCyl? 181 : 122);
         std::string rho_note = (gt.rho_B >= rho_star ? "above" : "below");
         if (gt.rho_B >= rho_star && p_speed>1.0) rho_note += " (CoDATA expected faster)";
         else if (gt.rho_B < rho_star) rho_note += " (POP expected faster)";
@@ -643,7 +726,7 @@ int main(int argc, char* argv[]) {
                     << std::setw(9)<<std::fixed<<std::setprecision(2)<<speedup_pop_over_codata
                     << std::setw(9)<<speedup_mpmc
                     << std::setw(8)<< (p_speed>0? std::to_string(p_speed).substr(0,4): "-") << "\n";
-          csv << ds.name << "," << g << "," << iname << "," << block_cells << "," << N << "," << steps << ","
+          csv << ds_ext.name << "," << dims_label << "," << iname << "," << block_cells << "," << N << "," << steps << ","
               << gt.rho_B << "," << gt.n_blocks_total << "," << gt.n_blocks_occ << ","
               << gt.pop_ms << "," << gt.codata_no_smem_ms << "," << gt.codata_ms << "," << gt.codata_mpmc_ms << ","
               << speedup_pop_over_codata << "," << speedup_mpmc << "," << speedup_no_smem << ","
@@ -670,7 +753,7 @@ int main(int argc, char* argv[]) {
                     << std::setw(12)<< (p_pop>0? std::to_string((int)p_pop) : "-")
                     << std::setw(12)<< (p_cod>0? std::to_string((int)p_cod) : "-")
                     << std::setw(8)<< (p_speed>0? std::to_string(p_speed).substr(0,4): "-") << "\n";
-          csv << ds.name << "," << g << "," << iname << "," << block_cells << "," << N << "," << steps << ","
+          csv << ds_ext.name << "," << dims_label << "," << iname << "," << block_cells << "," << N << "," << steps << ","
               << gt.rho_B << "," << gt.n_blocks_total << "," << gt.n_blocks_occ << ","
               << gt.pop_ms << "," << gt.codata_no_smem_ms << "," << gt.codata_ms << ","
               << speedup_pop_over_codata << "," << speedup_no_smem << ","
@@ -690,8 +773,9 @@ int main(int argc, char* argv[]) {
         }
       }
       md << "\n";
-      double rho_star = (g==64?181:122);
-      md << "- **rho_B** = N / N_B+ (paper Sec 4.1). Threshold rho*=" << rho_star << " (" << (g==64?"Half Cylinder":"Plume") << " Fig 8). "
+      bool isHalfCyl2 = (ds_ext.name.find("HalfCyl")!=std::string::npos || ds_ext.name.find("Half")!=std::string::npos);
+      double rho_star = (isHalfCyl2?181:122);
+      md << "- **rho_B** = N / N_B+ (paper Sec 4.1). Threshold rho*=" << rho_star << " (" << (isHalfCyl2?"Half Cylinder":"Plume") << " Fig 8). "
          << "Below rho* POP faster (low occupancy), above CoDATA wins (amortized shared). "
          << "Paper Plume RK4 at 1K: POP 42.6 ms, CoDATA_noSMEM 209.2 ms (slower), CoDATA_SMEM 35.7 ms — 1K CoDATA slower than POP below threshold, as expected.\n";
       md << "- **Speedup** = GM-POP ms / CoDATA_SMEM ms (paper 10.22× at 1M Plume RK4). Remaining gap vs synthetic proxy noted below.\n\n";
