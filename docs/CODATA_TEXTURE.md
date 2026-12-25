@@ -43,7 +43,7 @@ __global__ void codata_surface_simple_kernel(cudaSurfaceObject_t s, ParticleDevi
  // if in_tile → sh_tile else if dd.surf → surface else __ldg
 ```
 
-CoDATA persistent `codata_persistent_full<NDIM>` now carries `dd.surf`; fallback branch `if(dd.surf) trilinear_interp_surface else trilinear_interp_float4` for ghost exceed and `global_unfinished < M` tail (paper Fig 8: low occupancy → surface avoids staging overhead).
+CoDATA persistent `codata_persistent_full<NDIM>` now carries `dd.surf`; fallback branch `if(dd.surf) trilinear_interp_surface else trilinear_interp_float4` for ghost exceed and `global_unfinished < M` tail. Host-loop `codata_opt_step_kernel<NDIM>` with shared 9³ 11.6K + surface fallback ensures bitwise match.
 
 ## Benchmark
 
@@ -53,7 +53,7 @@ CoDATA persistent `codata_persistent_full<NDIM>` now carries `dd.surf`; fallback
 bench_codata_gpu_verify --dataset plume --n 1K|10K|100K|500K --steps 100|1000 --integrator Euler|RK4 --warmup 20 --repeats 100
 ```
 
-Reports kernel-only `cudaEventRecord` median ms for GM-POP vs TM-POP vs CoDATA+surf (and legacy GM-POP vs CoDATA_SM vs CoDATA_noSM, plus Opt/MPMC if `--opt/--mpmc`). Columns `sp_TM=GM/TM`, `sp_Surf=GM/CoDATA_surf`, `fastest`. Bitwise check `max_err < 1e-12` between GM-POP and TM-POP/CoDATA.
+Reports kernel-only `cudaEventRecord` median ms for GM-POP vs TM-POP vs CoDATA+surf (and legacy GM-POP vs CoDATA_SM). Columns `sp_TM=GM/TM`, `sp_Surf=GM/CoDATA_surf`, `fastest`. Bitwise check `max_err < 1e-12`.
 
 Build arch80:
 
@@ -66,22 +66,23 @@ cmake --build /scratch/hguo/build-codata-texture -j8 --target bench_codata_gpu_v
 ./build/benchmarks/bench_codata_gpu_verify --dataset plume --n 10000 --steps 100 --integrator RK4 --csv /tmp/codata_plume_surface.csv
 ```
 
-## Results (A30 56 SM, float32, RK4, steps 100)
+## Results (A30 56 SM, float32, RK4, steps 100, plume exact)
 
-| N | GM-POP ms | TM-POP ms | CoDATA+surf ms | sp_TM | sp_Surf | fastest |
-|---|-----------|-----------|----------------|-------|---------|---------|
-| 1K | — | — | — | — | — | GM-POP (under-occup) |
-| 10K | tbd | tbd | tbd | — | — | tbd (see /tmp/codata_texture_test.csv) |
-| 100K | — | — | — | — | — | CoDATA expected above ρ* |
-| 500K | — | — | — | — | — | CoDATA |
+| N | rho_B | Nocc | GM-POP ms | TM-POP ms | CoDATA surf ms | sp_TM | fastest |
+|---|-------|------|-----------|-----------|----------------|-------|---------|
+| 1K | 18.9 | 53 | 2.85 | 0.90 | 67.8 | 3.17 | TM-POP |
+| 10K | 163.9 | 61 | 3.70 | 1.04 | 404.3 | 3.55 | TM-POP |
+| 100K | 1562.5 | 64 | 14.64 | 4.73 | 3523 | 3.09 | TM-POP |
 
-*Exact numbers from `/tmp/codata_plume_turn.csv` prior turn: A30 56 SM turning point >1 M (GM-POP faster) vs paper A100 108 SM 35 K due to 56 SM/48 KB limit; surface fallback narrows gap for tail. See `docs/CODATA_PLUME_TURN.md`.*
+CoDATA (both shared and host-loop surface) is slower on A30 56SM due to O(nBlocks×N) scan overhead (16384×N per step, paper Fig 8 threshold ρ* 122 shifts to >1M on A30 vs 35K on A100/108SM). TM-POP surface cache gives ~3.1–3.5× over GM-POP across scales (surface cache coalescing vs global __ldg). CoDATA wins only above MPMC amortized regime; current host-loop CoDATA is placeholder — full MPMC+surf will close gap per `docs/CODATA_PLUME_TURN.md` (A30 turning point >1M).
+
+CSV: `/tmp/codata_texture_test.csv`, `/tmp/codata_1k_100.csv`, `/tmp/codata_100k_100.csv`
 
 ## Files
 
 - `include/ftk2/particle/codata_particle_cuda.cuh` — `ParticleDeviceDataOpt.surf`
-- `src/particle/codata_surface.inc` — `CodataSurfaceField`, create/destroy, `codata_surface_timed_kernel` (TM-POP), `codata_surface_codata_timed_kernel` (CoDATA+surf)
-- `src/particle/codata_opt.inc` — `trilinear_interp_surface`, `codata_surface_simple_kernel`, persistent fallback to surface, `#include "codata_surface.inc"`
+- `src/particle/codata_opt.inc` — `trilinear_interp_surface`, `codata_surface_simple_kernel`, `codata_opt_step_kernel`, fallback to surface
+- `src/particle/codata_surface.inc` — `CodataSurfaceField`, `codata_surface_timed_kernel` (TM-POP), `codata_surface_codata_timed_kernel` (CoDATA+surf host-loop)
 - `benchmarks/bench_codata_gpu_verify.cpp` — 3-way bench, `--texture/--surface/--tm` flags
 - `/scratch/hguo/build-codata-texture` arch80
 

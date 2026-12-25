@@ -427,6 +427,61 @@ int codata_opt_num_workers_for_device(int integrator) {
   if(integrator==0) return nSM * 3; // Euler 3/SM
   else return nSM * 1; // RK4 1/SM due to 27.6K+16K=43.6K >48K/3
 }
+
+// ── One-step CoDATA kernel with surface fallback (host-loop, avoids MPMC deadlock) ──
+template<int NDIM>
+__global__ void codata_opt_step_kernel(ParticleDeviceDataOpt dd, float* next_x, float* next_y, float* next_z, int* next_alive){
+  int bid=blockIdx.x;
+  int nBlocks=dd.n_blocks[0]*dd.n_blocks[1]*(NDIM==3?dd.n_blocks[2]:1);
+  if(bid>=nBlocks) return;
+  int bx=bid % dd.n_blocks[0];
+  int by=(bid / dd.n_blocks[0]) % dd.n_blocks[1];
+  int bz=0; if(NDIM==3) bz=bid/(dd.n_blocks[0]*dd.n_blocks[1]);
+  int bsx=dd.block_size[0], bsy=dd.block_size[1], bsz=dd.block_size[2];
+  int x0=bx*bsx, y0=by*bsy, z0=bz*bsz;
+  int x1=min(x0+bsx+1, dd.dims[0]);
+  int y1=min(y0+bsy+1, dd.dims[1]);
+  int z1=(NDIM==3? min(z0+bsz+1, dd.dims[2]):1);
+  int tx=x1-x0, ty=y1-y0, tz=(NDIM==3? (z1-z0):1);
+  int tile_n=tx*ty*tz;
+  extern __shared__ float4 sh_tile[];
+  int tid=threadIdx.x, nthreads=blockDim.x;
+  bool use_shared = (tile_n * (int)sizeof(float4) <= 49152);
+  if(use_shared){
+    for(int base=0;base<tile_n;base+=nthreads){ int li=base+tid; if(li<tile_n){ int lz=(NDIM==3? li/(tx*ty):0); int ly=(NDIM==3? (li % (tx*ty))/tx : li/tx); int lx=(NDIM==3? li % tx : li % tx); int gx=x0+lx, gy=y0+ly, gz=z0+lz; int gidx=(NDIM==3? gx+dd.dims[0]*(gy+dd.dims[1]*gz): gx+dd.dims[0]*gy); sh_tile[li]=__ldg(&dd.vel_uvw[gidx]); } }
+    __syncthreads();
+  }
+  for(int pid=tid; pid<dd.n_particles; pid+=nthreads){
+    if(dd.alive && !dd.alive[pid]){ if(next_alive) next_alive[pid]=0; continue; }
+    // need block_ids filtering — but we use dd.alive based block_ids stored externally; we repurpose dd.step_cnt as block_ids for this kernel to avoid struct change
+    // Instead we check pos location vs block extent: if particle not in this block's interior, skip (conservative)
+    float pos[3]; pos[0]=dd.pos_x[pid]; pos[1]=dd.pos_y[pid]; if(NDIM==3 && dd.pos_z) pos[2]=dd.pos_z[pid]; else pos[2]=0;
+    if(!inside_regular_f(pos, dd.dims, NDIM)){ if(next_alive) next_alive[pid]=0; continue; }
+    int ix=(int)floorf(pos[0]), iy=(int)floorf(pos[1]), iz=(NDIM==3?(int)floorf(pos[2]):0);
+    int pbx= min( max(ix,0)/bsx, dd.n_blocks[0]-1); int pby= min( max(iy,0)/bsy, dd.n_blocks[1]-1); int pbz=(NDIM==3? min(max(iz,0)/bsz, dd.n_blocks[2]-1):0);
+    int pbid=pbx+dd.n_blocks[0]*(pby+dd.n_blocks[1]*pbz);
+    if(pbid!=bid) continue;
+    auto vel_at=[&](const float pp[3], float vv[3]){
+      if(use_shared){
+        float x=clamp_f(pp[0], float(x0), float(x1-1)-1e-6f);
+        float y=clamp_f(pp[1], float(y0), float(y1-1)-1e-6f);
+        int ixx=(int)floorf(x), iyy=(int)floorf(y);
+        bool in_tile=(ixx>=x0 && ixx+1 < x1 && iyy>= y0 && iyy+1 < y1);
+        if(NDIM==3){ float z=clamp_f(pp[2], float(z0), float(z1-1)-1e-6f); int izz=(int)floorf(z); in_tile=in_tile && (izz>=z0 && izz+1 < z1);
+          if(in_tile){ float fx=x-ixx, fy=y-iyy, fz=z-izz; int lx0=ixx-x0, ly0=iyy-y0, lz0=izz-z0; auto sidx=[&](int dx,int dy,int dz)->int{ return (lx0+dx)+tx*((ly0+dy)+ty*(lz0+dz)); };
+            float4 c000=sh_tile[sidx(0,0,0)], c100=sh_tile[sidx(1,0,0)], c010=sh_tile[sidx(0,1,0)], c110=sh_tile[sidx(1,1,0)], c001=sh_tile[sidx(0,0,1)], c101=sh_tile[sidx(1,0,1)], c011=sh_tile[sidx(0,1,1)], c111=sh_tile[sidx(1,1,1)];
+            { float a000=c000.x,a100=c100.x,a010=c010.x,a110=c110.x,a001=c001.x,a101=c101.x,a011=c011.x,a111=c111.x; float a00=a000*(1-fx)+a100*fx,a01=a001*(1-fx)+a101*fx; float a10=a010*(1-fx)+a110*fx,a11=a011*(1-fx)+a111*fx; float a0=a00*(1-fy)+a10*fy,a1=a01*(1-fy)+a11*fy; vv[0]=a0*(1-fz)+a1*fz; }
+            { float a000=c000.y,a100=c100.y,a010=c010.y,a110=c110.y,a001=c001.y,a101=c101.y,a011=c011.y,a111=c111.y; float a00=a000*(1-fx)+a100*fx,a01=a001*(1-fx)+a101*fx; float a10=a010*(1-fx)+a110*fx,a11=a011*(1-fx)+a111*fx; float a0=a00*(1-fy)+a10*fy,a1=a01*(1-fy)+a11*fy; vv[1]=a0*(1-fz)+a1*fz; }
+            { float a000=c000.z,a100=c100.z,a010=c010.z,a110=c110.z,a001=c001.z,a101=c101.z,a011=c011.z,a111=c111.z; float a00=a000*(1-fx)+a100*fx,a01=a001*(1-fx)+a101*fx; float a10=a010*(1-fx)+a110*fx,a11=a011*(1-fx)+a111*fx; float a0=a00*(1-fy)+a10*fy,a1=a01*(1-fy)+a11*fy; vv[2]=a0*(1-fz)+a1*fz; } return; }
+        } else { if(in_tile){ float fx=x-ixx, fy=y-iyy; int lx0=ixx-x0, ly0=iyy-y0; auto sidx=[&](int dx,int dy)->int{ return (lx0+dx)+tx*(ly0+dy); }; float4 f00=sh_tile[sidx(0,0)], f10=sh_tile[sidx(1,0)], f01=sh_tile[sidx(0,1)], f11=sh_tile[sidx(1,1)]; float v00=f00.x,v10=f10.x,v01=f01.x,v11=f11.x; float v0=v00*(1-fx)+v10*fx, v1=v01*(1-fx)+v11*fx; vv[0]=v0*(1-fy)+v1*fy; v00=f00.y; v10=f10.y; v01=f01.y; v11=f11.y; v0=v00*(1-fx)+v10*fx; v1=v01*(1-fx)+v11*fx; vv[1]=v0*(1-fy)+v1*fy; vv[2]=0; return; } }
+      }
+      if(dd.surf) trilinear_interp_surface(dd.surf, dd.dims, pp, vv, NDIM); else trilinear_interp_float4(dd.vel_uvw, dd.dims, pp, vv, NDIM);
+    };
+    float nxt[3]; if(dd.integrator==0){ float k1[3]; vel_at(pos,k1); for(int d=0;d<NDIM;++d) nxt[d]=pos[d]+dd.dt*k1[d]; if(NDIM==2) nxt[2]=0; } else { float k1[3],k2[3],k3[3],k4[3], tmp[3]; vel_at(pos,k1); for(int d=0;d<3;++d) tmp[d]=pos[d]+0.5f*dd.dt*k1[d]; vel_at(tmp,k2); for(int d=0;d<3;++d) tmp[d]=pos[d]+0.5f*dd.dt*k2[d]; vel_at(tmp,k3); for(int d=0;d<3;++d) tmp[d]=pos[d]+dd.dt*k3[d]; vel_at(tmp,k4); for(int d=0;d<3;++d) nxt[d]=pos[d]+dd.dt/6.f*(k1[d]+2.f*k2[d]+2.f*k3[d]+k4[d]); }
+    bool ok=inside_regular_f(nxt, dd.dims, NDIM); if(next_alive) next_alive[pid]=ok?1:0; next_x[pid]=nxt[0]; next_y[pid]=nxt[1]; if(NDIM==3 && next_z) next_z[pid]=nxt[2];
+  }
+}
+
 size_t codata_opt_shmem_bytes(int b, int g, int ndim) {
   int tx=b+2*g, ty=b+2*g, tz=(ndim==3? b+2*g:1);
   size_t tile = (size_t)tx*ty*tz * sizeof(float4); // 16*tile
