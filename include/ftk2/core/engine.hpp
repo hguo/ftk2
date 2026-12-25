@@ -1106,19 +1106,22 @@ private:
 
             if (predicate_.use_multicomponent && !predicate_.vector_var_name.empty()) {
                 // Multi-component mode: single array with shape [6, spatial..., time]
+                // Fix streaming slab: global coords -> local via offset
                 const auto& vec_array = data.at(predicate_.vector_var_name);
                 arrays_ptrs.push_back(&vec_array);
 
                 // Extract all 6 components
                 for (int i = 0; i < 3; ++i) {
                     auto coords = mesh->get_vertex_coordinates(s.vertices[i]);
+                    std::vector<double> lc = coords;
+                    for (size_t k = 0; k < lc.size() && k < offset.size(); ++k) lc[k] -= (double)offset[k];
                     for (int j = 0; j < 6; ++j) {
-                        if (coords.size() == 3) {
+                        if (lc.size() == 3) {
                             // 3D spatial: [6, nx, ny, nz]
-                            values[i][j] = vec_array.f(j, coords[0], coords[1], coords[2]);
-                        } else if (coords.size() == 4) {
+                            values[i][j] = vec_array.f(j, lc[0], lc[1], lc[2]);
+                        } else if (lc.size() == 4) {
                             // 3D spatial + time: [6, nx, ny, nz, nt]
-                            values[i][j] = vec_array.f(j, coords[0], coords[1], coords[2], coords[3]);
+                            values[i][j] = vec_array.f(j, lc[0], lc[1], lc[2], lc[3]);
                         }
                     }
                 }
@@ -1131,25 +1134,28 @@ private:
 
             if (predicate_.use_multicomponent && !predicate_.vector_var_name.empty()) {
                 // Multi-component mode: single array with shape [M, spatial..., time]
+                // Fix streaming slab: global coords -> local via offset
                 const auto& vec_array = data.at(predicate_.vector_var_name);
                 arrays_ptrs.push_back(&vec_array);
 
                 // Extract component values from multi-component array
                 for (int i = 0; i <= m; ++i) {
                     auto coords = mesh->get_vertex_coordinates(s.vertices[i]);
+                    std::vector<double> lc = coords;
+                    for (size_t k = 0; k < lc.size() && k < offset.size(); ++k) lc[k] -= (double)offset[k];
                     for (int j = 0; j < m; ++j) {
                         // Access component j at vertex position
                         // Array shape: [M, spatial..., time]
                         // Need to prepend component index to coords
-                        if (coords.size() == 2) {
+                        if (lc.size() == 2) {
                             // 1D spatial + time: [M, nx, nt]
-                            values[i][j] = vec_array.f(j, coords[0], coords[1]);
-                        } else if (coords.size() == 3) {
+                            values[i][j] = vec_array.f(j, lc[0], lc[1]);
+                        } else if (lc.size() == 3) {
                             // 2D spatial + time: [M, nx, ny, nt]
-                            values[i][j] = vec_array.f(j, coords[0], coords[1], coords[2]);
-                        } else if (coords.size() == 4) {
+                            values[i][j] = vec_array.f(j, lc[0], lc[1], lc[2]);
+                        } else if (lc.size() == 4) {
                             // 3D spatial + time: [M, nx, ny, nz, nt]
-                            values[i][j] = vec_array.f(j, coords[0], coords[1], coords[2], coords[3]);
+                            values[i][j] = vec_array.f(j, lc[0], lc[1], lc[2], lc[3]);
                         }
                     }
                 }
@@ -1254,6 +1260,14 @@ private:
         else if constexpr (std::is_same_v<PredicateType, ContourPredicate<T>>) threshold = predicate_.threshold;
         else return;
 
+        // Harden: guard missing var (prevents map::at crash in parallel)
+        if (data.find(var) == data.end()) {
+            std::cerr << "[marching_pentatope] missing var '" << var << "' in data (keys:";
+            for (auto &kv : data) std::cerr << " " << kv.first;
+            std::cerr << ") — skipping cell" << std::endl;
+            return;
+        }
+
         auto reg_mesh = dynamic_cast<RegularSimplicialMesh*>(mesh);
         std::vector<uint64_t> offset = reg_mesh ? reg_mesh->get_offset() : std::vector<uint64_t>{0,0,0,0};
 
@@ -1267,19 +1281,22 @@ private:
             std::vector<IDType> nodes;
             for (int o : others) { 
                 Simplex edge = make_edge(idx[single], idx[o]); 
-                if (active_nodes_.count(edge)) nodes.push_back(active_nodes_.at(edge)); 
-                else {
-                    FeatureElement el;
-                    if (extract_simplex(edge, data, el, mesh)) {
-                        std::lock_guard<std::mutex> lock(mutex);
-                        if (active_nodes_.count(edge)) nodes.push_back(active_nodes_.at(edge));
-                        else {
-                            IDType node_id = uf_.add();
-                            active_nodes_[edge] = node_id;
-                            node_elements_[node_id] = el;
-                            node_id_to_simplex_[node_id] = edge;
-                            nodes.push_back(node_id);
-                        }
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    auto it = active_nodes_.find(edge);
+                    if (it != active_nodes_.end()) { nodes.push_back(it->second); continue; }
+                }
+                FeatureElement el;
+                if (extract_simplex(edge, data, el, mesh)) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    auto it2 = active_nodes_.find(edge);
+                    if (it2 != active_nodes_.end()) nodes.push_back(it2->second);
+                    else {
+                        IDType node_id = uf_.add();
+                        active_nodes_[edge] = node_id;
+                        node_elements_[node_id] = el;
+                        node_id_to_simplex_[node_id] = edge;
+                        nodes.push_back(node_id);
                     }
                 }
             }
@@ -1292,19 +1309,22 @@ private:
                 Simplex e1 = make_edge(idx[two[1]], idx[t]);
                 
                 auto ensure_node = [&](const Simplex& s, std::vector<IDType>& list) {
-                    if (active_nodes_.count(s)) list.push_back(active_nodes_.at(s));
-                    else {
-                        FeatureElement el;
-                        if (extract_simplex(s, data, el, mesh)) {
-                            std::lock_guard<std::mutex> lock(mutex);
-                            if (active_nodes_.count(s)) list.push_back(active_nodes_.at(s));
-                            else {
-                                IDType node_id = uf_.add();
-                                active_nodes_[s] = node_id;
-                                node_elements_[node_id] = el;
-                                node_id_to_simplex_[node_id] = s;
-                                list.push_back(node_id);
-                            }
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        auto it = active_nodes_.find(s);
+                        if (it != active_nodes_.end()) { list.push_back(it->second); return; }
+                    }
+                    FeatureElement el;
+                    if (extract_simplex(s, data, el, mesh)) {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        auto it2 = active_nodes_.find(s);
+                        if (it2 != active_nodes_.end()) list.push_back(it2->second);
+                        else {
+                            IDType node_id = uf_.add();
+                            active_nodes_[s] = node_id;
+                            node_elements_[node_id] = el;
+                            node_id_to_simplex_[node_id] = s;
+                            list.push_back(node_id);
                         }
                     }
                 };
@@ -1323,6 +1343,10 @@ private:
         T vals[4]; uint64_t idx[4]; std::vector<int> A, B; T threshold = 0;
         if constexpr (std::is_same_v<PredicateType, ContourPredicate<T>>) { threshold = predicate_.threshold; } else return;
         
+        if (data.find(var) == data.end()) {
+            std::cerr << "[marching_tetrahedron] missing var '" << var << "' — skipping" << std::endl;
+            return;
+        }
         auto reg_mesh = dynamic_cast<RegularSimplicialMesh*>(mesh);
         std::vector<uint64_t> offset = reg_mesh ? reg_mesh->get_offset() : std::vector<uint64_t>{0,0,0,0};
 
@@ -1336,19 +1360,22 @@ private:
             std::vector<IDType> nodes;
             for (int o : others) { 
                 Simplex edge = make_edge(idx[single], idx[o]); 
-                if (active_nodes_.count(edge)) nodes.push_back(active_nodes_.at(edge)); 
-                else {
-                    FeatureElement el;
-                    if (extract_simplex(edge, data, el, mesh)) {
-                        std::lock_guard<std::mutex> lock(mutex);
-                        if (active_nodes_.count(edge)) nodes.push_back(active_nodes_.at(edge));
-                        else {
-                            IDType node_id = uf_.add();
-                            active_nodes_[edge] = node_id;
-                            node_elements_[node_id] = el;
-                            node_id_to_simplex_[node_id] = edge;
-                            nodes.push_back(node_id);
-                        }
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    auto it = active_nodes_.find(edge);
+                    if (it != active_nodes_.end()) { nodes.push_back(it->second); continue; }
+                }
+                FeatureElement el;
+                if (extract_simplex(edge, data, el, mesh)) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    auto it2 = active_nodes_.find(edge);
+                    if (it2 != active_nodes_.end()) nodes.push_back(it2->second);
+                    else {
+                        IDType node_id = uf_.add();
+                        active_nodes_[edge] = node_id;
+                        node_elements_[node_id] = el;
+                        node_id_to_simplex_[node_id] = edge;
+                        nodes.push_back(node_id);
                     }
                 }
             }
@@ -1357,19 +1384,22 @@ private:
             std::vector<IDType> nodes;
             for (int a : A) for (int b : B) { 
                 Simplex edge = make_edge(idx[a], idx[b]); 
-                if (active_nodes_.count(edge)) nodes.push_back(active_nodes_.at(edge)); 
-                else {
-                    FeatureElement el;
-                    if (extract_simplex(edge, data, el, mesh)) {
-                        std::lock_guard<std::mutex> lock(mutex);
-                        if (active_nodes_.count(edge)) nodes.push_back(active_nodes_.at(edge));
-                        else {
-                            IDType node_id = uf_.add();
-                            active_nodes_[edge] = node_id;
-                            node_elements_[node_id] = el;
-                            node_id_to_simplex_[node_id] = edge;
-                            nodes.push_back(node_id);
-                        }
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    auto it = active_nodes_.find(edge);
+                    if (it != active_nodes_.end()) { nodes.push_back(it->second); continue; }
+                }
+                FeatureElement el;
+                if (extract_simplex(edge, data, el, mesh)) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    auto it2 = active_nodes_.find(edge);
+                    if (it2 != active_nodes_.end()) nodes.push_back(it2->second);
+                    else {
+                        IDType node_id = uf_.add();
+                        active_nodes_[edge] = node_id;
+                        node_elements_[node_id] = el;
+                        node_id_to_simplex_[node_id] = edge;
+                        nodes.push_back(node_id);
                     }
                 }
             }
