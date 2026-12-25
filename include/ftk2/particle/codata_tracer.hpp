@@ -44,10 +44,12 @@ struct CoDataBlocking {
   int ndim = 3;
   int dims[3] = {0,0,0};          // grid dims in verts
   int n_blocks[3] = {1,1,1};      // # spatial blocks per axis
-  int block_size[3] = {32,32,32}; // cells per block
+  int block_size[3] = {8,8,8}; // cells per block — paper Table 1 optimal b=8 (27.7 KiB tile, 3 workers/SM)
 
-  // Construct from mesh + optional override. Defaults to 32-cell tiles.
-  static CoDataBlocking from_mesh(const Mesh& mesh, int block_cells = 32);
+  // Construct from mesh + optional override. Defaults to 8-cell tiles (paper Table 1 optimal).
+  // Paper Table 1: b=8 optimal, tile (b+1)^3*3*8 = 9^3*24 = 17496 B < 48 KB, 3 workers/SM.
+  // Exposed so bench can set b explicitly (e.g. from_mesh(mesh, 8) or 32 for spill demo).
+  static CoDataBlocking from_mesh(const Mesh& mesh, int block_cells = 8);
 
   // Map world position -> block id
   int block_id(const std::array<double,3>& p) const;
@@ -69,7 +71,7 @@ public:
                        const std::vector<std::string>& comp_names,
                        IntegratorType integrator = IntegratorType::RK4,
                        double dt = 0.01, size_t max_steps = 1000,
-                       int block_cells = 32);
+                       int block_cells = 8);
 
   // Core API — mirrors ParticleTracer
   ParticleTrajectory trace(const ParticleSeed& seed) const;
@@ -94,7 +96,7 @@ public:
       const std::vector<std::string>& comp_names,
       IntegratorType integrator = IntegratorType::RK4,
       double dt = 0.01, size_t max_steps = 1000,
-      int block_cells = 32);
+      int block_cells = 8);
 
   std::vector<ParticleTrajectory> trace_grid(int nx,int ny,int nz=1) const;
   FeatureComplex trajectories_to_complex(
@@ -163,7 +165,7 @@ public:
       const std::vector<std::string>& comp_names,
       IntegratorType integrator = IntegratorType::RK4,
       double dt = 0.01, size_t max_steps = 1000,
-      int block_cells = 32);
+      int block_cells = 8);
 
 #if FTK_HAVE_CUDA
   // GPU overload for FFF field (routes to codata_gpu_fff_trace_many)

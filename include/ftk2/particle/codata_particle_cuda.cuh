@@ -41,15 +41,17 @@ struct ParticleDeviceData {
   int n_particles = 0;
 
   int n_blocks[3] = {1,1,1};       ///< spatial decomposition (# blocks per axis)
-  int block_size[3] = {32,32,32};  ///< block size in grid cells
+  int block_size[3] = {8,8,8};  ///< block size in grid cells — paper Table 1 optimal b=8
   int integrator = 1;              ///< 0=RK1/Euler, 1=RK4
+  int use_smem = 1;                ///< 1=allow shared staging if tile fits, 0=force global (for bench w/o SMEM)
 };
 
-// Default CoDATA GPU block tiling: 32^3 cells per spatial block (tunable).
+// Default CoDATA GPU block tiling: 8^3 cells per spatial block (paper Table 1 optimal).
+// b=8 => tile (b+1)^3*3*8 = 9^3*24 = 17496 B < 48 KB shared, 3 workers/SM.
 // Mirrors the paper's block granularity; adjust to match mesh dims.
 inline void codata_default_blocking(const int dims[3], int ndim,
                                     int n_blocks[3], int block_size[3]) {
-  int bs = 32;
+  int bs = 8;
   for (int d=0; d<3; ++d) {
     if (d < ndim) {
       block_size[d] = bs;
@@ -89,6 +91,11 @@ __global__ void codata_rebin_kernel(
 int  codata_gpu_step(ParticleDeviceData& dd,
                      double* d_next_x, double* d_next_y, double* d_next_z,
                      int* d_next_active, bool use_persistent=true);
+
+// Extended step with explicit SMEM control — force_no_smem=true forces global path even if tile fits
+int  codata_gpu_step_ex(ParticleDeviceData& dd,
+                        double* d_next_x, double* d_next_y, double* d_next_z,
+                        int* d_next_active, bool use_persistent=true, bool force_no_smem=false);
 
 void codata_gpu_rebin(double* d_pos_x, double* d_pos_y, double* d_pos_z,
                       int* d_block_ids, int* d_active,

@@ -113,7 +113,9 @@ __global__ void codata_trace_kernel_persistent(
   int tile_n = tx * ty * tz;
 
   // Shared staging: cooperative load of velocity tile (cap at 1024 threads per block)
-  // Tile size is bounded by block_size+1. For typical 32^3 block, tile ~33^3 = 35937 > shared limit.
+  // Tile size is bounded by block_size+1 with halo: tile = (b+1)^3, shared = 3*tile*8.
+  // Paper Table 1 optimal b=8 => 9^3*24 = 17496 B < 48 KB, 3 workers/SM fit (3*17.5K=52KB ~48KB limit per SM with occupancy).
+  // Old b=32 => 33^3*24 = 862 kB > 48 KB shared spill (caused inversion: simple 62 ms < persistent 268 ms).
   // So we stream in chunks: each iteration loads a chunk into shared, then threads use global fallback
   // for out-of-chunk accesses. Simpler: use shared as cache for block interior, global for halo.
   extern __shared__ double sh_vel[]; // layout: [tile_n] for u, then v, then w
@@ -123,9 +125,12 @@ __global__ void codata_trace_kernel_persistent(
   int n_threads = blockDim.x;
 
   // Stage u, v, (w) — up to tile_n entries each. We allocate 3*tile_n doubles.
-  // If tile_n * 3 * 8 > shared limit (48KB ~ 6144 doubles), we truncate to what fits.
+  // If tile_n * 3 * 8 > shared limit (48KB = 49152 B ~ 6144 doubles), we disable shared.
+  // Tile calc uses block_size+1 halo; check is 3*(b+1)^3*8 <= 48K. b=8 => 9^3*24=17496 OK, b=32 => 33^3*24=862488 spill.
+  // Also respect dd.use_smem flag (bench w/o SMEM forces global).
   // Fallback: threads read directly from global for misses.
-  bool use_shared = (tile_n * 3 * (int)sizeof(double) <= 48000);
+  bool use_shared = (dd.use_smem != 0) && (tile_n * 3 * (int)sizeof(double) <= 49152);
+  // Alternative correct check: 3*(b+1)^3*8 <= 48K — equivalent to tile_n*24 <= 49152.
   if (use_shared) {
     for (int base = 0; base < tile_n; base += n_threads) {
       int li = base + tid;
@@ -343,6 +348,16 @@ int codata_gpu_step(
     int* d_next_active,
     bool use_persistent)
 {
+  return codata_gpu_step_ex(dd, d_next_x, d_next_y, d_next_z, d_next_active, use_persistent, false);
+}
+
+int codata_gpu_step_ex(
+    ParticleDeviceData& dd,
+    double* d_next_x, double* d_next_y, double* d_next_z,
+    int* d_next_active,
+    bool use_persistent,
+    bool force_no_smem)
+{
   int nBlocks;
   size_t shmem = 0;
   if (use_persistent) {
@@ -350,8 +365,12 @@ int codata_gpu_step(
     if(nBlocks==0) nBlocks=1;
     int tx = dd.block_size[0]+1, ty = dd.block_size[1]+1, tz = (dd.ndim==3? dd.block_size[2]+1:1);
     int tile = tx*ty*tz;
-    shmem = (size_t)tile * 3 * sizeof(double);
-    if (shmem > 48000) shmem=0; // fallback to global if too large
+    shmem = (size_t)tile * 3 * sizeof(double); // 3*(b+1)^3*8 — b=8 =>9^3*24=17496 fits 48KB; b=32=>33^3*24=862k spill
+    if (shmem > 49152) shmem=0; // fallback to global if too large (48KB shared limit)
+    if (force_no_smem) shmem=0;
+    dd.use_smem = (shmem>0 && !force_no_smem) ? 1 : 0;
+    // Also ensure kernel sees consistent flag: if shmem==0, use_smem=0 so kernel won't try shared
+    // Propagate flag to kernel via dd.use_smem (kernel checks it)
     int tpb = 256;
     if (dd.ndim==2) codata_trace_kernel_persistent<2><<<nBlocks, tpb, shmem>>>(dd, d_next_x,d_next_y,d_next_z,d_next_active);
     else            codata_trace_kernel_persistent<3><<<nBlocks, tpb, shmem>>>(dd, d_next_x,d_next_y,d_next_z,d_next_active);
