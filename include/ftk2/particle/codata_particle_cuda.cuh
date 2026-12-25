@@ -189,7 +189,8 @@ bool codata_gpu_fff_trace_many(
      int* h_out_active, int nQueues_override=0);
 
  
-// ── CoDATA-Opt persistent full (float32 AoS, ghost b+2g, M=4096) ──
+// ── CoDATA-Opt persistent full (float32 AoS, fixed ghost g=1 (b+1)^3=9^3=729*16=11664B 3 workers/SM, fallback global) ──
+struct codata_float3 { float x, y, z; }; // 12B AoS original CoDATA (no pad), 1×32B tx per corner same as float4 16B
 struct ParticleDeviceDataOpt {
   const float4* vel_uvw = nullptr;
   float* pos_x = nullptr;
@@ -209,6 +210,7 @@ struct ParticleDeviceDataOpt {
 };
 int  codata_opt_num_workers_for_device(int integrator);
 size_t codata_opt_shmem_bytes(int b, int g, int ndim);
+size_t codata_opt_shmem_bytes_float3(int b, int ndim);
 bool codata_gpu_trace_many_opt(
     const float4* h_vel_uvw,
     const int dims[3], int ndim,
@@ -218,10 +220,30 @@ bool codata_gpu_trace_many_opt(
     float* h_out_x, float* h_out_y, float* h_out_z,
     int* h_out_step_cnt, int* h_out_alive,
     bool use_smem=true, int nQueues_override=0);
+bool codata_gpu_trace_many_opt_float3(
+    const codata_float3* h_vel_uvw,
+    const int dims[3], int ndim,
+    const float* h_seed_x, const float* h_seed_y, const float* h_seed_z,
+    int n_particles, float dt, int max_steps, int integrator,
+    const int n_blocks[3], const int block_size[3],
+    float* h_out_x, float* h_out_y, float* h_out_z,
+    int* h_out_step_cnt, int* h_out_alive,
+    bool use_smem=true, int nQueues_override=0);
 void codata_interleave_velocities_float4(const double* h_u, const double* h_v, const double* h_w, size_t nverts, float4* out_uvw);
 void codata_interleave_velocities_float4_f(const float* h_u, const float* h_v, const float* h_w, size_t nverts, float4* out_uvw);
+void codata_interleave_velocities_float3(const double* h_u, const double* h_v, const double* h_w, size_t nverts, codata_float3* out_uvw);
+void codata_interleave_velocities_float3_f(const float* h_u, const float* h_v, const float* h_w, size_t nverts, codata_float3* out_uvw);
 double codata_opt_timed_kernel(
     const float4* h_vel_uvw,
+    const int dims[3], int ndim,
+    const float* h_seed_x, const float* h_seed_y, const float* h_seed_z,
+    int n_particles, float dt, int max_steps, int integrator,
+    const int n_blocks[3], const int block_size[3],
+    bool use_smem, int nQueues_override,
+    int warmup, int repeats,
+    double& out_rho_B, int& out_nblocks, int& out_nocc);
+double codata_opt_timed_kernel_float3(
+    const codata_float3* h_vel_uvw,
     const int dims[3], int ndim,
     const float* h_seed_x, const float* h_seed_y, const float* h_seed_z,
     int n_particles, float dt, int max_steps, int integrator,

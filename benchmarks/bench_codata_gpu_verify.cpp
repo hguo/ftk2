@@ -461,7 +461,7 @@ int main(int argc, char* argv[]) {
   std::cout << "Seeds: uniform in centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] normalized (paper p6) scaled to dims-1\n";
   std::cout << "Timing: warmup 20 + median via cudaEventRecord (paper 100 runs, CI 10), kernel-only ms, coherence 30-50% BW gain vs swirl\n";
 #if FTK_HAVE_CUDA
-  std::cout << "CUDA: yes (FTK_HAVE_CUDA=1), AoS float4 16B coalesced __ldg vs SoA 24x4B, sh_tile[(b+2g)^3] 10^3/12^3\n";
+  std::cout << "CUDA: yes (FTK_HAVE_CUDA=1), AoS float4 16B coalesced __ldg vs SoA 24x4B, sh_tile[(b+1)^3]=9^3=729*16=11664B+M*4=16K=28048B<48K fixed ghost g=1 (RK4 32 queries/step=4*8, 8 steps/visit=256 samples)\n";
   int dev=0; cudaGetDevice(&dev);
   cudaDeviceProp prop{}; cudaGetDeviceProperties(&prop, dev);
   std::cout << "Device: " << prop.name << " CC " << prop.major << "." << prop.minor
@@ -699,7 +699,7 @@ int main(int argc, char* argv[]) {
     out << "## Inversion Threshold Check (exact dims)\n\n";
     out << "Paper Fig.8: CoDATA slower than POP for N < 35K (rho_B < rho*), faster after. Exact dims increase nBlocks 4-64x vs 128^3 proxy, so rho* shifts: Plume 16384 vs 4096 means same N gives lower rho_B (more blocks), threshold N moves higher. CTBL 39168 needs N~500K to amortize vs 100K proxy. Nyx 262k needs N>1M.\n\n";
     out << "## Block Size & Memory (b=8 paper Table 1 optimal)\n\n";
-    out << "- **Tile:** (b+2g)^3 float4: Euler g=1 =>10^3*16=16000 B + M*4=16384 =>32384 B; RK4 g=2 =>12^3*16=27648+16384=>44032 B fits 48K 1 worker/SM (Euler 3/SM needs carveout, kept 1/SM per codata_opt.inc).\n";
+    out << "- **Tile:** fixed ghost g=1 (b+1)^3=9^3*16=11664B+M*4=16K=28048B<48K 3 workers/SM for both Euler/RK4 (paper Table1 b=8 tile 9^3*3*8=17496B). Previous (b+2g) variable 10^3/12^3 enlarged per integrator is bug; fixed tile reads outside via __ldg global (RK4 4*8=32 queries/step, 8 steps/visit=256 samples reused).\n";
     out << "- **Field:** CTBL 230MB payload + 230MB float4 (pad 12->16) ~460MB double fallback -> use float4 only ~230MB fits A30 24GB; Nyx 1.6GB payload ->2.14GB float4 fits 24GB (8.9% headroom, no OOM with M=4096 batch). Coherence gives 30-50% BW gain.\n\n";
     out << "## Repro Commands\n\n";
     out << "```bash\n";

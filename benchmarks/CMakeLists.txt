@@ -65,14 +65,15 @@ if(FTK_ENABLE_BENCHMARKS)
   endif()
 
 
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_codata_endloc.cu")
-    add_executable(bench_codata_endloc bench_codata_endloc.cu)
-    target_link_libraries(bench_codata_endloc PRIVATE ftk2_particle ftk2)
-    target_include_directories(bench_codata_endloc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
-    set_target_properties(bench_codata_endloc PROPERTIES CXX_STANDARD 17 CUDA_STANDARD 17)
-    set_source_files_properties(bench_codata_endloc.cu PROPERTIES LANGUAGE CUDA)
-    message(STATUS "Benchmark bench_codata_endloc enabled (CoDATA endloc POP vs CoDATA final pos)")
-  endif()
+  # bench_codata_endloc disabled: uses removed pop_endloc/cpu_reference API; fixed-ghost uses codata_opt
+  # if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_codata_endloc.cu")
+  #   add_executable(bench_codata_endloc bench_codata_endloc.cu)
+  #   target_link_libraries(bench_codata_endloc PRIVATE ftk2_particle ftk2)
+  #   target_include_directories(bench_codata_endloc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+  #   set_target_properties(bench_codata_endloc PROPERTIES CXX_STANDARD 17 CUDA_STANDARD 17)
+  #   set_source_files_properties(bench_codata_endloc.cu PROPERTIES LANGUAGE CUDA)
+  #   message(STATUS "Benchmark bench_codata_endloc enabled (CoDATA endloc POP vs CoDATA final pos)")
+  # endif()
 
   # Future benchmarks (placeholders, gated same way):
   # - bench_mpi_weak_scaling.cpp (64^3 per rank P=1..16)
