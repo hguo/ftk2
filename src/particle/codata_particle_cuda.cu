@@ -976,6 +976,7 @@ bool codata_gpu_trace_many_mpmc(
   return true;
 }
 
+#include "codata_opt.inc"
 } // namespace ftk2
 
 #endif // FTK_HAVE_CUDA && __CUDACC__

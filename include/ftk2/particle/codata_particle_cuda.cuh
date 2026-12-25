@@ -188,5 +188,36 @@ bool codata_gpu_fff_trace_many(
      double* h_out_x, double* h_out_y, double* h_out_z,
      int* h_out_active, int nQueues_override=0);
 
- } // namespace ftk2
-
+ 
+// ── CoDATA-Opt persistent full (float32 AoS, ghost b+2g, M=4096) ──
+struct ParticleDeviceDataOpt {
+  const float4* vel_uvw = nullptr;
+  float* pos_x = nullptr;
+  float* pos_y = nullptr;
+  float* pos_z = nullptr;
+  int* step_cnt = nullptr;
+  int* alive = nullptr;
+  int ndim = 3;
+  int dims[3] = {0,0,0};
+  float dt = 0.05f;
+  int max_steps = 10000;
+  int n_particles = 0;
+  int n_blocks[3] = {1,1,1};
+  int block_size[3] = {8,8,8};
+  int integrator = 1;
+  int g = 1;
+};
+int  codata_opt_num_workers_for_device(int integrator);
+size_t codata_opt_shmem_bytes(int b, int g, int ndim);
+bool codata_gpu_trace_many_opt(
+    const float4* h_vel_uvw,
+    const int dims[3], int ndim,
+    const float* h_seed_x, const float* h_seed_y, const float* h_seed_z,
+    int n_particles, float dt, int max_steps, int integrator,
+    const int n_blocks[3], const int block_size[3],
+    float* h_out_x, float* h_out_y, float* h_out_z,
+    int* h_out_step_cnt, int* h_out_alive,
+    bool use_smem=true, int nQueues_override=0);
+void codata_interleave_velocities_float4(const double* h_u, const double* h_v, const double* h_w, size_t nverts, float4* out_uvw);
+void codata_interleave_velocities_float4_f(const float* h_u, const float* h_v, const float* h_w, size_t nverts, float4* out_uvw);
+} // namespace ftk2
