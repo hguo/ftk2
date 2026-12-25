@@ -138,6 +138,42 @@ __device__ inline void trilinear_interp_sh_float4(const float4* sh_tile, int tx,
   }
 }
 
+
+// ── Surface path device helpers (TM-POP, CoDATA fallback) — same 8-corner lerp, bitwise 1e-12 ──
+__device__ inline void trilinear_interp_surface(cudaSurfaceObject_t surf, const int dims[3], const float pos[3], float vout[3], int ndim) {
+  if(ndim==2){
+    int nx=dims[0], ny=dims[1];
+    float x=clamp_f(pos[0],0.f,float(nx-1)-1e-6f);
+    float y=clamp_f(pos[1],0.f,float(ny-1)-1e-6f);
+    int ix=(int)floorf(x), iy=(int)floorf(y);
+    ix=clamp_i(ix,0,nx-2); iy=clamp_i(iy,0,ny-2);
+    float fx=x-ix, fy=y-iy;
+    auto surf_at=[&](int dx,int dy)->float4{ float4 v; surf3Dread(&v, surf, (ix+dx)*int(sizeof(float4)), iy+dy, 0); return v; };
+    float4 f00=surf_at(0,0), f10=surf_at(1,0), f01=surf_at(0,1), f11=surf_at(1,1);
+    float v00=f00.x, v10=f10.x, v01=f01.x, v11=f11.x; float v0=v00*(1-fx)+v10*fx, v1=v01*(1-fx)+v11*fx; vout[0]=v0*(1-fy)+v1*fy;
+    v00=f00.y; v10=f10.y; v01=f01.y; v11=f11.y; v0=v00*(1-fx)+v10*fx; v1=v01*(1-fx)+v11*fx; vout[1]=v0*(1-fy)+v1*fy; vout[2]=0.f;
+  } else {
+    int nx=dims[0], ny=dims[1], nz=dims[2];
+    float x=clamp_f(pos[0],0.f,float(nx-1)-1e-6f); float y=clamp_f(pos[1],0.f,float(ny-1)-1e-6f); float z=clamp_f(pos[2],0.f,float(nz-1)-1e-6f);
+    int ix=(int)floorf(x), iy=(int)floorf(y), iz=(int)floorf(z); ix=clamp_i(ix,0,nx-2); iy=clamp_i(iy,0,ny-2); iz=clamp_i(iz,0,nz-2);
+    float fx=x-ix, fy=y-iy, fz=z-iz;
+    auto surf_at=[&](int dx,int dy,int dz)->float4{ float4 v; surf3Dread(&v, surf, (ix+dx)*int(sizeof(float4)), iy+dy, iz+dz); return v; };
+    float4 c000=surf_at(0,0,0), c100=surf_at(1,0,0), c010=surf_at(0,1,0), c110=surf_at(1,1,0), c001=surf_at(0,0,1), c101=surf_at(1,0,1), c011=surf_at(0,1,1), c111=surf_at(1,1,1);
+    { float a000=c000.x,a100=c100.x,a010=c010.x,a110=c110.x,a001=c001.x,a101=c101.x,a011=c011.x,a111=c111.x; float a00=a000*(1-fx)+a100*fx, a01=a001*(1-fx)+a101*fx; float a10=a010*(1-fx)+a110*fx, a11=a011*(1-fx)+a111*fx; float a0=a00*(1-fy)+a10*fy, a1=a01*(1-fy)+a11*fy; vout[0]=a0*(1-fz)+a1*fz; }
+    { float a000=c000.y,a100=c100.y,a010=c010.y,a110=c110.y,a001=c001.y,a101=c101.y,a011=c011.y,a111=c111.y; float a00=a000*(1-fx)+a100*fx, a01=a001*(1-fx)+a101*fx; float a10=a010*(1-fx)+a110*fx, a11=a011*(1-fx)+a111*fx; float a0=a00*(1-fy)+a10*fy, a1=a01*(1-fy)+a11*fy; vout[1]=a0*(1-fz)+a1*fz; }
+    { float a000=c000.z,a100=c100.z,a010=c010.z,a110=c110.z,a001=c001.z,a101=c101.z,a011=c011.z,a111=c111.z; float a00=a000*(1-fx)+a100*fx, a01=a001*(1-fx)+a101*fx; float a10=a010*(1-fx)+a110*fx, a11=a011*(1-fx)+a111*fx; float a0=a00*(1-fy)+a10*fy, a1=a01*(1-fy)+a11*fy; vout[2]=a0*(1-fz)+a1*fz; }
+  }
+}
+__global__ void codata_surface_simple_kernel(cudaSurfaceObject_t surf, ParticleDeviceDataOpt dd, float* next_x, float* next_y, float* next_z, int* next_alive) {
+  int pid=blockIdx.x*blockDim.x+threadIdx.x; if(pid>=dd.n_particles) return; if(!dd.alive[pid]){ if(next_alive) next_alive[pid]=0; return; }
+  float pos[3]={dd.pos_x[pid], dd.pos_y[pid], 0.f}; if(dd.ndim==3 && dd.pos_z) pos[2]=dd.pos_z[pid];
+  if(!inside_regular_f(pos, dd.dims, dd.ndim)){ if(next_alive) next_alive[pid]=0; return; }
+  auto vel_at=[&](const float p[3], float v[3]){ trilinear_interp_surface(surf, dd.dims, p, v, dd.ndim); };
+  float nxt[3]={pos[0],pos[1],pos[2]};
+  if(dd.integrator==0){ float k1[3]; vel_at(pos,k1); for(int d=0;d<dd.ndim;++d) nxt[d]=pos[d]+dd.dt*k1[d]; }
+  else { float k1[3],k2[3],k3[3],k4[3], tmp[3]; vel_at(pos,k1); for(int d=0;d<3;++d) tmp[d]=pos[d]+0.5f*dd.dt*k1[d]; vel_at(tmp,k2); for(int d=0;d<3;++d) tmp[d]=pos[d]+0.5f*dd.dt*k2[d]; vel_at(tmp,k3); for(int d=0;d<3;++d) tmp[d]=pos[d]+dd.dt*k3[d]; vel_at(tmp,k4); for(int d=0;d<3;++d) nxt[d]=pos[d]+dd.dt/6.f*(k1[d]+2.f*k2[d]+2.f*k3[d]+k4[d]); }
+  bool ok=inside_regular_f(nxt, dd.dims, dd.ndim); if(next_alive) next_alive[pid]=ok?1:0; next_x[pid]=nxt[0]; next_y[pid]=nxt[1]; if(dd.ndim==3 && next_z) next_z[pid]=nxt[2];
+}
 __global__ void codata_histogram_kernel_f(const int* block_ids, const int* alive, int n_particles, int* block_counts, int nBlocks) {
   int pid=blockIdx.x*blockDim.x+threadIdx.x;
   if(pid>=n_particles) return;
@@ -308,8 +344,9 @@ __global__ void codata_persistent_full(
           } else {
             if(in_tile) { trilinear_interp_sh_float4(sh_tile, tx,ty,tz, x0,y0,z0, p, v, NDIM); return; }
           }
-          // fallback global
-          trilinear_interp_float4(dd.vel_uvw, dd.dims, p, v, NDIM);
+          // fallback: surface cache if bound else global __ldg (TM-POP vs GM-POP)
+          if(dd.surf) trilinear_interp_surface(dd.surf, dd.dims, p, v, NDIM);
+          else trilinear_interp_float4(dd.vel_uvw, dd.dims, p, v, NDIM);
         };
         if(dd.integrator==0) { // Euler
           float k1[3]; vel_at_sh(pos, k1);
@@ -684,3 +721,4 @@ double codata_opt_timed_kernel(
   cudaFree(d_vel);
   return codata_opt_median(times);
 }
+#include "codata_surface.inc"

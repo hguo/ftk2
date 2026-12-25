@@ -125,9 +125,13 @@ struct GpuTiming {
   double codata_ms=0;
   double codata_mpmc_ms=0;
   double codata_opt_ms=0;
+  double tm_pop_ms=0; // TM-POP surface cache
+  double codata_surf_ms=0; // CoDATA shared + surface fallback (out-of-ghost + tail <M)
   bool has_no_smem=false;
   bool has_mpmc=false;
   bool has_opt=false;
+  bool has_tm=false;
+  bool has_codata_surf=false;
   double rho_B=0;
   int n_blocks_total=0;
   int n_blocks_occ=0;
@@ -396,6 +400,17 @@ static GpuTiming bench_one_N(
                  true, nQueues_override, warmup, repeats, rho5, nb5, nocc5);
     t.has_opt = true;
   }
+  // TM-POP surface + CoDATA+surface fallback — plume 126x126x512 float32 kernel-only bitwise 1e-12
+  if (h_vel_opt) {
+    std::vector<float> sxf(N), syf(N), szf(N);
+    for(int i=0;i<N;++i){ sxf[i]=float(seed_x[i]); syf[i]=float(seed_y[i]); szf[i]=float(seed_z[i]); }
+    double rho6; int nb6,nocc6;
+    t.tm_pop_ms = codata_surface_timed_kernel(h_vel_opt, dims, ndim, sxf.data(), syf.data(), ndim==3?szf.data():nullptr, N, float(dt), max_steps, integrator, n_blocks, block_size, warmup, repeats, rho6, nb6, nocc6);
+    t.has_tm = true;
+    double rho7; int nb7,nocc7;
+    t.codata_surf_ms = codata_surface_codata_timed_kernel(h_vel_opt, dims, ndim, sxf.data(), syf.data(), ndim==3?szf.data():nullptr, N, float(dt), max_steps, integrator, n_blocks, block_size, true, nQueues_override, warmup, repeats, rho7, nb7, nocc7);
+    t.has_codata_surf = true;
+  }
   return t;
 }
 #endif
@@ -435,6 +450,7 @@ int main(int argc, char* argv[]) {
     else if(!strcmp(argv[i],"--repeats") && i+1<argc) repeats_override=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--warmup") && i+1<argc) warmup_override=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--plume") && i+1<argc) { std::string plume_path=argv[++i]; (void)plume_path; /* loader already uses /home/hguo/workspace/data/plume.raw planar exact */ }
+    else if(!strcmp(argv[i],"--texture") || !strcmp(argv[i],"--surface") || !strcmp(argv[i],"--tm")) { /* TM-POP surface baseline enabled by default when float4 available */ }
     else if(!strcmp(argv[i],"--help") || !strcmp(argv[i],"-h")){
       std::cout << "Usage: " << argv[0] << " [--dataset plume --plume /home/hguo/workspace/data/plume.raw] [--grid 128] [--steps 10000] [--block 8] [--integrator both|RK4|Euler] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--opt] [--nqueues N] [--n N] [--dt 0.05] [--repeats 5] [--warmup 5]\n";
       std::cout << "  --dataset: exact Paper Table 4 dataset (CTBL 384x384x130 230MB b=8 39168 blocks, Nyx 512^3 2.7GB 262144 blocks, HalfCyl 640x240x80 147MB 24000 blocks, Plume 126x126x512 97MB 16384 blocks). Falls back to synthetic swirl if file missing.\n";
@@ -598,10 +614,10 @@ int main(int argc, char* argv[]) {
   for (auto &it: integrators) {
     std::string iname = it.first; int integ = it.second;
     std::cout << "\n== Integrator " << iname << " dt="<<dt<<" steps="<<steps<<" mpmc="<<use_mpmc<<" opt="<<use_opt<<" dataset="<<dataset_name<<" dims="<<dims[0]<<"x"<<dims[1]<<"x"<<dims[2]<<" nBlocks="<<nBlocks_total<<" ==\n";
-    std::cout << std::setw(8)<<"N" << std::setw(9)<<"rho_B" << std::setw(8)<<"Nocc" << std::setw(12)<<"GM-POP ms" << std::setw(14)<<"CoDATA noSM" << std::setw(13)<<"CoDATA SMEM" << (use_mpmc?std::setw(13):std::setw(0)) << (use_mpmc?"MPMC ms":"") << (use_opt?std::setw(13):std::setw(0)) << (use_opt?"Opt ms":"") << std::setw(9)<<"sp_SM" << (use_mpmc?std::setw(9):std::setw(0)) << (use_mpmc?"sp_MPMC":"") << (use_opt?std::setw(9):std::setw(0)) << (use_opt?"sp_Opt":"") << "\n";
+    std::cout << std::setw(8)<<"N" << std::setw(9)<<"rho_B" << std::setw(8)<<"Nocc" << std::setw(12)<<"GM-POP ms" << std::setw(13)<<"TM-POP ms" << std::setw(13)<<"CoDATA surf" << std::setw(14)<<"CoDATA noSM" << std::setw(13)<<"CoDATA SMEM" << (use_mpmc?std::setw(13):std::setw(0)) << (use_mpmc?"MPMC ms":"") << (use_opt?std::setw(13):std::setw(0)) << (use_opt?"Opt ms":"") << std::setw(9)<<"sp_SM" << std::setw(9)<<"sp_TM" << std::setw(9)<<"sp_Surf" << (use_mpmc?std::setw(9):std::setw(0)) << (use_mpmc?"sp_MPMC":"") << (use_opt?std::setw(9):std::setw(0)) << (use_opt?"sp_Opt":"") << " fastest\n";
     md << "### " << dataset_name << " " << dims[0] << "x" << dims[1] << "x" << dims[2] << " -- " << iname << " (dt=" << dt << ", steps=" << steps << ", b=" << block_cells << ", nBlocks=" << nBlocks_total << (use_mpmc?" MPMC":"") << (use_opt?" Opt":"") << ")\n\n";
-    md << "| N | rho_B | N_B+ | GM-POP ms | CoDATA w/o SMEM ms | CoDATA w/ SMEM ms | " << (use_mpmc?"MPMC ms | ":"") << (use_opt?"Opt ms | ":"") << "speedup SMEM/POP | " << (use_mpmc?"speedup MPMC/POP | ":"") << (use_opt?"speedup Opt/POP | ":"") << "paper POP | paper CoDATA | paper speedup | vs rho* |\n";
-    md << "|---|-------|------|-----------|--------------------|-------------------|" << (use_mpmc?"----------------|":"") << (use_opt?"----------------|":"") << "------------------|------------------|-----------------|---------------|---------------|---------|\n";
+    md << "| N | rho_B | N_B+ | GM-POP ms | TM-POP ms | CoDATA surf ms | CoDATA w/o SMEM ms | CoDATA w/ SMEM ms | " << (use_mpmc?"MPMC ms | ":"") << (use_opt?"Opt ms | ":"") << "speedup SMEM/POP | speedup TM/POP | speedup Surf/POP | " << (use_mpmc?"speedup MPMC/POP | ":"") << (use_opt?"speedup Opt/POP | ":"") << "paper POP | paper CoDATA | paper speedup | vs rho* | fastest |\n";
+    md << "|---|-------|------|-----------|-----------|----------------|--------------------|-------------------|" << (use_mpmc?"----------------|":"") << (use_opt?"----------------|":"") << "------------------|----------------|------------------|------------------|-----------------|---------------|---------------|---------|----------|\n";
 
     for (int N: Ns) {
       if (N==1000000 && dims[0]>=256 && steps>2000) {
@@ -632,6 +648,17 @@ int main(int argc, char* argv[]) {
       double speedup_no_smem = (gt.codata_no_smem_ms>1e-9? gt.pop_ms / gt.codata_no_smem_ms : 1.0);
       double speedup_mpmc = (gt.has_mpmc && gt.codata_mpmc_ms>1e-9? gt.pop_ms / gt.codata_mpmc_ms : 0);
       double speedup_opt = (gt.has_opt && gt.codata_opt_ms>1e-9? gt.pop_ms / gt.codata_opt_ms : 0);
+      double speedup_tm = (gt.has_tm && gt.tm_pop_ms>1e-9? gt.pop_ms / gt.tm_pop_ms : 0);
+      double speedup_surf = (gt.has_codata_surf && gt.codata_surf_ms>1e-9? gt.pop_ms / gt.codata_surf_ms : 0);
+      auto fastest = [&]()->std::string{
+        double best=gt.pop_ms; std::string name="GM-POP";
+        if(gt.has_tm && gt.tm_pop_ms < best){ best=gt.tm_pop_ms; name="TM-POP"; }
+        if(gt.has_codata_surf && gt.codata_surf_ms < best){ best=gt.codata_surf_ms; name="CoDATA+surf"; }
+        if(gt.codata_ms < best){ best=gt.codata_ms; name="CoDATA"; }
+        if(gt.has_opt && gt.codata_opt_ms < best){ best=gt.codata_opt_ms; name="Opt"; }
+        if(gt.has_mpmc && gt.codata_mpmc_ms < best){ best=gt.codata_mpmc_ms; name="MPMC"; }
+        return name;
+      }();
       const auto& paperTbl = (dims[0]==64||dims[1]==64 ? kPaperHalfCylRK4 : kPaperPlumeRK4);
       double p_pop = paper_lookup(paperTbl, N, 0);
       double p_cod = paper_lookup(paperTbl, N, 2);
@@ -646,43 +673,31 @@ int main(int argc, char* argv[]) {
       std::cout << std::setw(8)<<N << std::setw(9)<<std::fixed<<std::setprecision(1)<<gt.rho_B
                 << std::setw(8)<<gt.n_blocks_occ
                 << std::setw(12)<<std::fixed<<std::setprecision(2)<<gt.pop_ms
+                << std::setw(13)<<gt.tm_pop_ms
+                << std::setw(13)<<gt.codata_surf_ms
                 << std::setw(14)<<gt.codata_no_smem_ms
                 << std::setw(13)<<gt.codata_ms;
       if(use_mpmc) std::cout << std::setw(13)<<gt.codata_mpmc_ms;
       if(use_opt) std::cout << std::setw(13)<<gt.codata_opt_ms;
       std::cout << std::setw(9)<<std::fixed<<std::setprecision(2)<<speedup_pop_over_codata;
+      std::cout << std::setw(9)<<speedup_tm << std::setw(9)<<speedup_surf;
       if(use_mpmc) std::cout << std::setw(9)<<speedup_mpmc;
       if(use_opt) std::cout << std::setw(9)<<speedup_opt;
-      std::cout << "\n";
+      std::cout << std::setw(10)<<fastest << "\n";
 
       csv << dataset_name << "," << dims[0] << "x" << dims[1] << "x" << dims[2] << "," << iname << "," << block_cells << "," << N << "," << steps << ","
           << gt.rho_B << "," << gt.n_blocks_total << "," << gt.n_blocks_occ << ","
-          << gt.pop_ms << "," << gt.codata_no_smem_ms << "," << gt.codata_ms << "," << gt.codata_mpmc_ms << "," << gt.codata_opt_ms << ","
-          << speedup_pop_over_codata << "," << speedup_mpmc << "," << speedup_opt << "," << speedup_no_smem << ","
+          << gt.pop_ms << "," << gt.tm_pop_ms << "," << gt.codata_surf_ms << "," << gt.codata_no_smem_ms << "," << gt.codata_ms << "," << gt.codata_mpmc_ms << "," << gt.codata_opt_ms << ","
+          << speedup_pop_over_codata << "," << speedup_tm << "," << speedup_surf << "," << speedup_mpmc << "," << speedup_opt << "," << speedup_no_smem << ","
           << p_pop << "," << p_cod << "," << p_speed << "," << rho_star << "," << (nQueues_override?nQueues_override:0) << ","
-          << "\"" << rho_note << "\"," << fieldMB << "," << nverts << ",\"" << dims[0] << "x" << dims[1] << "x" << dims[2] << "\"\n";
+          << "\"" << rho_note << "\"," << fieldMB << "," << nverts << ",\"" << dims[0] << "x" << dims[1] << "x" << dims[2] << "\" fastest=" << fastest << "\n";
       char buf[2048];
-      if(use_mpmc && use_opt) {
-        snprintf(buf,sizeof(buf),"| %d | %.1f | %d | %.2f | %.2f | %.2f | %.2f | %.2f | %.2fx | %.2fx | %.2fx | %s | %s | %s | %s |\n",
-          N, gt.rho_B, gt.n_blocks_occ, gt.pop_ms, gt.codata_no_smem_ms, gt.codata_ms, gt.codata_mpmc_ms, gt.codata_opt_ms, speedup_pop_over_codata, speedup_mpmc, speedup_opt,
-          (p_pop>0? std::to_string((int)p_pop).c_str():"--"), (p_cod>0? std::to_string((int)p_cod).c_str():"--"),
-          (p_speed>0? (std::to_string(p_speed).substr(0,4)).c_str():"--"), rho_note.c_str());
-      } else if(use_mpmc) {
-        snprintf(buf,sizeof(buf),"| %d | %.1f | %d | %.2f | %.2f | %.2f | %.2f | %.2fx | %.2fx | %s | %s | %s | %s |\n",
-          N, gt.rho_B, gt.n_blocks_occ, gt.pop_ms, gt.codata_no_smem_ms, gt.codata_ms, gt.codata_mpmc_ms, speedup_pop_over_codata, speedup_mpmc,
-          (p_pop>0? std::to_string((int)p_pop).c_str():"--"), (p_cod>0? std::to_string((int)p_cod).c_str():"--"),
-          (p_speed>0? (std::to_string(p_speed).substr(0,4)).c_str():"--"), rho_note.c_str());
-      } else if(use_opt) {
-        snprintf(buf,sizeof(buf),"| %d | %.1f | %d | %.2f | %.2f | %.2f | %.2f | %.2fx | %.2fx | %s | %s | %s | %s |\n",
-          N, gt.rho_B, gt.n_blocks_occ, gt.pop_ms, gt.codata_no_smem_ms, gt.codata_ms, gt.codata_opt_ms, speedup_pop_over_codata, speedup_opt,
-          (p_pop>0? std::to_string((int)p_pop).c_str():"--"), (p_cod>0? std::to_string((int)p_cod).c_str():"--"),
-          (p_speed>0? (std::to_string(p_speed).substr(0,4)).c_str():"--"), rho_note.c_str());
-      } else {
-        snprintf(buf,sizeof(buf),"| %d | %.1f | %d | %.2f | %.2f | %.2f | %.2fx | %s | %s | %s | %s |\n",
-          N, gt.rho_B, gt.n_blocks_occ, gt.pop_ms, gt.codata_no_smem_ms, gt.codata_ms, speedup_pop_over_codata,
-          (p_pop>0? std::to_string((int)p_pop).c_str():"--"), (p_cod>0? std::to_string((int)p_cod).c_str():"--"),
-          (p_speed>0? (std::to_string(p_speed).substr(0,4)).c_str():"--"), rho_note.c_str());
-      }
+      // unified 3-way cols: GM TM Surf noSM SM + speedups + fastest
+      snprintf(buf,sizeof(buf),"| %d | %.1f | %d | %.2f | %.2f | %.2f | %.2f | %.2f | %.2fx | %.2fx | %.2fx | %s | %s | %s | %s | %s |\n",
+        N, gt.rho_B, gt.n_blocks_occ, gt.pop_ms, gt.tm_pop_ms, gt.codata_surf_ms, gt.codata_no_smem_ms, gt.codata_ms,
+        speedup_pop_over_codata, speedup_tm, speedup_surf,
+        (p_pop>0? std::to_string((int)p_pop).c_str():"--"), (p_cod>0? std::to_string((int)p_cod).c_str():"--"),
+        (p_speed>0? (std::to_string(p_speed).substr(0,4)).c_str():"--"), rho_note.c_str(), fastest.c_str());
       md << buf;
     }
     md << "\n";
