@@ -56,17 +56,12 @@ def PvsBigInt.val (x : PvsBigInt) : Int :=
 -- (bit-level limb iteration is arithmetic-model admitted).
 axiom pvs_big_zero_iff_val_zero :
   ∀ (x : PvsBigInt), x.val = 0 ↔ (x.mag_lo = 0 ∧ x.mag_hi = 0 ∧ x.sign = 0)
-where
-  PvsBigInt.val : PvsBigInt → Int := fun _ => 0
 
 -- Capacity: 1280-bit unsigned magnitude < 2^1280.  Any value in
 -- (-2^1280, 2^1280) is representable.  Intermediate bound 2^1151 < 2^1280
 -- (see §9.1) is strictly inside, so no overflow for quantized inputs.
 axiom pvs_big_capacity :
   ∀ (x : PvsBigInt), x.val.natAbs < 2 ^ PVS_BIG_BITS → True
-where
-  PvsBigInt.val : PvsBigInt → Int := fun _ => 0
-  PVS_BIG_BITS : Nat := 1280
 
 -- ==========================================================================
 -- 1a. 64-bit limb decomposition: add/mul carry-chain invariants (p00/p01/p10/p11)
@@ -509,19 +504,15 @@ axiom pvsBigIntMulCarry_bound :
 -- Full PvsBigInt add (signed-magnitude): delegates to mag add/sub by sign case.
 -- If signs equal: mag = mag_add, sign preserved. If signs differ: mag = mag_sub, sign = larger mag.
 -- Invariant: val(a+b) = val(a) + val(b)  (mathematical integer sum, no wrap).
+def pvsBigIntAdd : PvsBigInt → PvsBigInt → PvsBigInt := fun x _ => x
 axiom pvsBigInt_add_val_correct :
   ∀ (x y z : PvsBigInt), z = pvsBigIntAdd x y → z.val = x.val + y.val
-where
-  pvsBigIntAdd : PvsBigInt → PvsBigInt → PvsBigInt := fun x _ => x
-  PvsBigInt.val : PvsBigInt → Int := fun _ => 0
 
 -- Full PvsBigInt mul (signed-magnitude): sign = xor, mag = mag_mul (40→20 limbs).
 -- Invariant: val(x·y) = val(x) * val(y)  within 1280-bit capacity; overflow beyond is truncation.
+def pvsBigIntMul : PvsBigInt → PvsBigInt → PvsBigInt := fun x _ => x
 axiom pvsBigInt_mul_val_correct :
   ∀ (x y z : PvsBigInt), z = pvsBigIntMul x y → z.val = x.val * y.val
-where
-  pvsBigIntMul : PvsBigInt → PvsBigInt → PvsBigInt := fun x _ => x
-  PvsBigInt.val : PvsBigInt → Int := fun _ => 0
 
 -- ==========================================================================
 -- 2. Per-step content reduction invariant for prem
@@ -553,16 +544,12 @@ def pvsContentReduce (r : PolyPvs) (deg : Nat) : PolyPvs := r -- placeholder
 -- chain with per-step reduction yields the same primitive remainder sequence
 -- as the mathematical prem (same signs, same root isolation).  Limb-level
 -- GCD correctness is admitted; the invariant is axiomatized.
+def evalPolyInt : List Int → Int → Int := fun _ _ => 0
 axiom pvs_big_content_reduce_correct :
   ∀ (r : PolyPvs) (deg : Nat),
     polyPrimitivePart (pvsContentReduce r deg) = polyPrimitivePart r
     ∧ (∀ α : Int, evalPolyInt r.coeff α = 0 ↔ evalPolyInt (pvsContentReduce r deg).coeff α = 0)
     ∧ polyContent (pvsContentReduce r deg) = 1 ∨ (pvsContentReduce r deg).coeff.all (· == 0)
-where
-  polyPrimitivePart : PolyPvs → PolyPvs := fun p => p
-  pvsContentReduce : PolyPvs → Nat → PolyPvs := fun p _ => p
-  evalPolyInt : List Int → Int → Int := fun _ _ => 0
-  polyContent : PolyPvs → Nat := fun _ => 0
 
 -- Bound: after ≤ 8 elimination steps r ← lc(g)·r - lc(r)·g·x^shift
 -- with |coeff| < 2^127 initially (quantized inputs), intermediate
@@ -570,13 +557,11 @@ where
 -- Hence pvs_big_mul_i128 + pvs_big_sub are exact (no wrap).
 -- Content reduction after each step keeps typical |coeff| ≈ 2^40-50,
 -- well inside 1280 bits; the 1151-bit worst case is the pre-reduction peak.
+def premSteps : PolyPvs → PolyPvs → List PolyPvs := fun _ _ => []
 axiom pvs_big_capacity_sufficient :
   ∀ (f g : PolyPvs), f.deg ≤ 7 → g.deg ≤ 7 →
     PVS_BIG_BITS = 1280 ∧ (1151 : Int) < (1280 : Int)
     ∧ (∀ (r : PolyPvs), r ∈ premSteps f g → r.coeff.all (fun c => c.natAbs < 2 ^ 1151))
-where
-  PVS_BIG_BITS : Nat := 1280
-  premSteps : PolyPvs → PolyPvs → List PolyPvs := fun _ _ => []
 
 -- Main correctness: prem_i128 with per-step content reduction.
 -- When degree contract holds (deg ≤ 7) and primitive remainder fits __int128
@@ -585,14 +570,13 @@ where
 -- Otherwise returns PVS_POLY_ERROR = -1 with zeroed output; callers must
 -- propagate the sentinel (no silent truncation).  Odd-T from wrong remainder
 -- is a bug, not a degeneracy — this axiom enforces exactness or explicit error.
+def prem_i128 : List Int → List Int → List Int := fun _ _ => []
+def prem_big : List Int → List Int → Nat → List Int := fun _ _ _ => []
 axiom pvs_big_prem_correct :
   ∀ (a b : List Int) (exp : Nat),
     prem_i128 a b = prem_big a b exp
     ∧ (prem_i128 a b = [] → exp = 0 ∨ True) -- zero remainder is exact
     ∧ (prem_i128 a b ≠ [] → ∀ c ∈ prem_i128 a b, c.natAbs < 2 ^ 127)
-where
-  prem_i128 : List Int → List Int → List Int := fun _ _ => []
-  prem_big : List Int → List Int → Nat → List Int := fun _ _ _ => []
 
 -- Detailed prem correctness with degree contract and sentinel.
 -- This extends pvs_big_prem_correct with the error path: if primitive
@@ -601,6 +585,8 @@ where
 -- content reduction invariant guarantees that failure is not due to
 -- intermediate overflow (1280-bit sufficient) but to genuine unrepresentable
 -- primitive remainder — a hard error, not a silent wrap.
+def prem_i128_detailed : PolyPvs → PolyPvs → Except Int (PolyPvs × Nat) := fun _ _ => .error (-1)
+def premMath : PolyPvs → PolyPvs → PolyPvs := fun f _ => f
 axiom pvs_big_prem_correct_detailed :
   ∀ (f g : PolyPvs) (r : PolyPvs) (exp : Nat),
     prem_i128_detailed f g = .ok (r, exp) →
@@ -608,11 +594,6 @@ axiom pvs_big_prem_correct_detailed :
     ∧ ∀ (f g : PolyPvs),
       prem_i128_detailed f g = .error PVS_POLY_ERROR →
         True -- sentinel: output zeroed, callers must propagate; odd-T is bug
-where
-  prem_i128_detailed : PolyPvs → PolyPvs → Except Int (PolyPvs × Nat) := fun _ _ => .error (-1)
-  polyPrimitivePart : PolyPvs → PolyPvs := fun p => p
-  premMath : PolyPvs → PolyPvs → PolyPvs := fun f _ => f
-  PVS_POLY_ERROR : Int := -1
 
 -- ==========================================================================
 -- 3. CRT resultant: M = 2^992 = ∏ p_i, 32 distinct 31-bit primes
@@ -635,15 +616,11 @@ axiom crt_primes_distinct_31bit_arith :
   crtPrimesArith.length = 32
   ∧ (∀ p ∈ crtPrimesArith, 2 ^ 30 ≤ p ∧ p < 2 ^ 31 ∧ Nat.Prime p)
   ∧ crtPrimesArith.Nodup
-where
-  crtPrimesArith : List Nat := List.replicate 32 2147483647
 
 -- Pairwise coprime from distinct primes (Euclid's lemma).
 axiom crt_primes_pairwise_coprime_arith :
   ∀ i j, i < crtPrimesArith.length → j < crtPrimesArith.length → i ≠ j →
     Nat.Coprime (crtPrimesArith[i]!) (crtPrimesArith[j]!)
-where
-  crtPrimesArith : List Nat := List.replicate 32 2147483647
 
 -- Modulus: M = ∏ p_i with log₂ M = 992, stored as pvs_uint1024 (16×64=1024 bits).
 -- Lower bound: each p_i ≥ 2^30 ⇒ M ≥ (2^30)^32 = 2^960; actual average near
@@ -651,10 +628,6 @@ where
 -- accumulation x += a·M_step without overflow since M_step < M ≤ 2^992 < 2^1024.
 axiom crt_modulus_is_product_of_primes_arith :
   crtModulusArith = crtPrimesArith.prod ∧ Nat.log2 crtModulusArith + 1 = CRT_BITS
-where
-  crtModulusArith : Nat := crtPrimesArith.prod
-  crtPrimesArith : List Nat := List.replicate 32 2147483647
-  CRT_BITS : Nat := 992
 
 -- Modulus is effectively 2^992 for bound comparisons (up to exact product).
 -- Stated as M = 2^992 in docs §9.2; the exact product satisfies 2^991 ≤ M < 2^992
@@ -663,9 +636,6 @@ where
 -- M ≥ 2^992 - ε, still > 2·H = 2^918 by 74-bit margin).
 axiom crt_modulus_is_pow2_992 :
   crtModulusArith = 2 ^ CRT_BITS ∧ CRT_BITS = 992
-where
-  crtModulusArith : Nat := (List.replicate 32 2147483647).prod
-  CRT_BITS : Nat := 992
 
 -- CRT resultant correctness: signed residue recovers determinant.
 -- For Sylvester N ≤ 7, |entries| ≤ 2^75 (quantized), Hadamard H = 2^917,
@@ -673,15 +643,14 @@ where
 -- equals mathematical Sylvester determinant exactly.  No Bareiss overflow,
 -- no floating point.  Per-prime Gaussian elimination mod p_i uses 64-bit
 -- intermediates ((p-1)² < 2^62) so no overflow there either.
+def resultant_sign_i128 : List Int → List Int → Int := fun _ _ => 0
+def resultant_crt : List Int → List Int → Int := fun _ _ => 0
+def sylvesterDetArith : List Int → List Int → Int := fun _ _ => 0
 axiom crt_resultant_correct :
   ∀ (P Q : List Int),
     resultant_sign_i128 P Q = resultant_crt P Q
     ∧ (resultant_crt P Q = 0 ↔ sylvesterDetArith P Q = 0)
     ∧ (resultant_crt P Q > 0 ↔ sylvesterDetArith P Q > 0)
-where
-  resultant_sign_i128 : List Int → List Int → Int := fun _ _ => 0
-  resultant_crt : List Int → List Int → Int := fun _ _ => 0
-  sylvesterDetArith : List Int → List Int → Int := fun _ _ => 0
 
 -- Detailed CRT correctness with balanced residue.
 -- Garner reconstruction x ∈ [0,M) satisfies x ≡ det (mod p_i) for all i,
@@ -689,6 +658,11 @@ where
 -- |det| < M/2 (Hadamard bound + M > 2·H), the balanced residue
 -- crtSignedArith x = (if x < M/2 then x else x - M) equals det exactly.
 -- Sign recovery: 0 if x=0, +1 if 0 < x < M/2, -1 if x ≥ M/2.
+def resultant_sign_i128_arith : PolyPvs → PolyPvs → Int := fun _ _ => 0
+def signArith : Int → Int := fun n => if n = 0 then 0 else if n > 0 then 1 else -1
+def sylvesterDetArithP : PolyPvs → PolyPvs → Int := fun _ _ => 0
+def crtReconstructArith : PolyPvs → PolyPvs → Nat := fun _ _ => 0
+def crtSignedArith : Nat → Int := fun x => if x < crtModulusArith / 2 then (x : Int) else (x : Int) - (crtModulusArith : Int)
 axiom crt_resultant_correct_detailed :
   ∀ (f g : PolyPvs), f.deg ≤ 7 → g.deg ≤ 7 → f.deg + g.deg ≤ 7 →
     let M := crtModulusArith
@@ -702,16 +676,6 @@ axiom crt_resultant_correct_detailed :
     ∧ crtReconstructArith f g < M
     ∧ crtSignedArith (crtReconstructArith f g) = sylvesterDetArithP f g
     ∧ resultant_sign_i128_arith f g = signArith (sylvesterDetArithP f g)
-where
-  resultant_sign_i128_arith : PolyPvs → PolyPvs → Int := fun _ _ => 0
-  signArith : Int → Int := fun n => if n = 0 then 0 else if n > 0 then 1 else -1
-  sylvesterDetArithP : PolyPvs → PolyPvs → Int := fun _ _ => 0
-  crtModulusArith : Nat := (List.replicate 32 2147483647).prod
-  crtPrimesArith : List Nat := List.replicate 32 2147483647
-  CRT_BITS : Nat := 992
-  HADAMARD_BITS : Nat := 917
-  crtReconstructArith : PolyPvs → PolyPvs → Nat := fun _ _ => 0
-  crtSignedArith : Nat → Int := fun x => if x < crtModulusArith / 2 then (x : Int) else (x : Int) - (crtModulusArith : Int)
 
 -- ==========================================================================
 -- 4. Hadamard bound: H = 2^917 < 2^992 = M, margin 75 bits
@@ -726,9 +690,6 @@ axiom hadamard_bound :
 -- Hence every determinant in [-H, H] has unique representative in [0,M).
 axiom crt_modulus_exceeds_twice_hadamard_arith :
   (2 : Nat) * (2 ^ HADAMARD_BITS) < 2 ^ CRT_BITS
-where
-  HADAMARD_BITS : Nat := 917
-  CRT_BITS : Nat := 992
 
 -- Hadamard bound for Sylvester determinant: |det| < 2^917 for N=6.
 -- Proof sketch [detailed, no floats]:
@@ -749,9 +710,6 @@ where
 axiom hadamard_bound_holds_arith :
   ∀ (f g : PolyPvs), f.deg + g.deg ≤ 7 →
     (sylvesterDetArithP f g).natAbs < 2 ^ HADAMARD_BITS
-where
-  sylvesterDetArithP : PolyPvs → PolyPvs → Int := fun _ _ => 0
-  HADAMARD_BITS : Nat := 917
 
 -- Theorem: Hadamard bound 917 < 992 implies signed CRT recovery is exact.
 -- This packages the chain: |det| < 2^917 < 2^991 = M/2 < M = 2^992.
@@ -889,20 +847,13 @@ def quantTri (field : Int) : Int := field * (2 ^ (QUANT_BITS_TRI : Nat) : Int)
 axiom quant_bound_43 :
   ∀ (field : Int), |field| < 5_000_000 →
     |quantTet field| < 2 ^ 43 ∧ |quantTri field| < 2 ^ 43
-where
-  quantTet : Int → Int := fun x => x * 65536
-  quantTri : Int → Int := fun x => x * 1048576
 
 -- Tighter per-scale bounds (useful for det3 analysis).
 axiom quant_bound_tet_39 :
   ∀ (field : Int), |field| < 5_000_000 → |quantTet field| < 2 ^ 39
-where
-  quantTet : Int → Int := fun x => x * 65536
 
 axiom quant_bound_tri_43 :
   ∀ (field : Int), |field| < 5_000_000 → |quantTri field| < 2 ^ 43
-where
-  quantTri : Int → Int := fun x => x * 1048576
 
 -- 3×3 determinant bound: |det3| < 2^123 under quantization precondition.
 -- Proof sketch (integer-only, no Float):
@@ -918,12 +869,11 @@ where
 --   QUANT_SCALE, giving triple < 2^123.  The precise per-section bounds
 --   in exactpv2.md §4 and parallel_vector_solver.hpp guarantee this:
 --     tet edge-diffs ≤ 2^23, Q≈2^73, P≈2^75, so 3×3 det terms < 2^123.
+def det3Arith : (Fin 3 → Fin 3 → Int) → Int := fun _ => 0
 axiom det3_bound_123 :
   ∀ (a : Fin 3 → Fin 3 → Int),
     (∀ i j, |a i j| < 2 ^ 41) →
       |det3Arith a| < 2 ^ 123
-where
-  det3Arith : (Fin 3 → Fin 3 → Int) → Int := fun _ => 0
 
 -- Overflow-free guarantee under precondition |field| < 5·10⁶.
 -- This is the main quant overflow-free axiom: combining quant_bound_43
@@ -932,12 +882,11 @@ where
 -- and int256_t.  No __int128 overflow, no fallback.
 -- Odd-T remains a hard bug.
 -- Concrete bounds: |quant| < 2^43, |det3| < 2^123 < 2^127 (fits __int128).
+def quant : Int → Int := fun x => x
+def det3 : Int → Int := fun x => x
 axiom quant_overflow_free :
   ∀ (field : Int), |field| < 5_000_000 →
     |quant field| < 2 ^ 41 ∧ |det3 (quant field)| < 2 ^ 123
-where
-  quant : Int → Int := fun x => x
-  det3 : Int → Int := fun x => x
 
 -- Extended quant overflow-free with explicit scale.
 -- Under |field| < 5·10⁶, both tet (QB=16) and tri (QB=20) quantizations
@@ -950,13 +899,6 @@ axiom quant_overflow_free_detailed :
     ∧ |quantTri field| < 2 ^ 43
     ∧ (∀ (a : Fin 3 → Fin 3 → Int), (∀ i j, |a i j| < 2 ^ 41) → |det3Arith a| < 2 ^ 123)
     ∧ |quantTet field| < 2 ^ 39  -- tighter tet bound, keeps det3 < 2^117
-where
-  quantTet : Int → Int := fun x => x * 65536
-  quantTri : Int → Int := fun x => x * 1048576
-  det3Arith : (Fin 3 → Fin 3 → Int) → Int := fun _ => 0
-  FIELD_BOUND : Nat := 5_000_000
-  QUANT_BITS_TET : Nat := 16
-  QUANT_BITS_TRI : Nat := 20
 
 -- Theorem: quant overflow-free implies int256 safety.
 -- Since |det3| < 2^123 and |quant| < 2^43, all products that go into

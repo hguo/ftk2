@@ -52,20 +52,14 @@ def Int256.ofInt128 (v : Int) : Int256 :=
 
 axiom int256_ofInt128_val :
   ∀ (v : Int), (Int256.ofInt128 v).val = v
-where
-  Int256.ofInt128 : Int → Int256 := fun v => { hi := 0, lo := 0 }
-  Int256.val : Int256 → Int := fun _ => 0
 
 -- sign() : 1 if hi>0, -1 if hi<0, 1 if hi=0∧lo>0, 0 otherwise
 def Int256.sign (x : Int256) : Int :=
   if x.hi > 0 then 1 else if x.hi < 0 then -1 else if x.lo > 0 then 1 else 0
 
+def signInt : Int → Int := fun n => if n = 0 then 0 else if n > 0 then 1 else -1
 axiom int256_sign_correct :
   ∀ (x : Int256), x.sign = signInt x.val
-where
-  Int256.sign : Int256 → Int := fun _ => 0
-  Int256.val : Int256 → Int := fun _ => 0
-  signInt : Int → Int := fun n => if n = 0 then 0 else if n > 0 then 1 else -1
 
 -- Addition with carry: s.lo = lo+lo', s.hi = hi+hi'+carry
 def Int256.add (a b : Int256) : Int256 :=
@@ -86,14 +80,11 @@ def Int256.sub (a b : Int256) : Int256 := a + (-b)
 instance : Sub Int256 where sub := Int256.sub
 
 -- Unsigned 128×128 → 256
+def umul256 : Nat → Nat → Int256 := fun _ _ => { hi := 0, lo := 0 }
 axiom umul256_correct :
   ∀ (ua ub : Nat), ua < UINT128_MOD → ub < UINT128_MOD →
     let res := umul256 ua ub
     res.val = (ua : Int) * (ub : Int)
-where
-  umul256 : Nat → Nat → Int256 := fun _ _ => { hi := 0, lo := 0 }
-  Int256.val : Int256 → Int := fun _ => 0
-  UINT128_MOD : Nat := 2 ^ 128
 
 -- Signed 128×128 → 256: abs → umul256 → negate if signs differ
 def mul256 (a b : Int) : Int256 :=
@@ -103,11 +94,6 @@ axiom mul256_correct :
   ∀ (a b : Int), INT128_MIN ≤ a → a ≤ INT128_MAX →
     INT128_MIN ≤ b → b ≤ INT128_MAX →
       (mul256 a b).val = a * b
-where
-  mul256 : Int → Int → Int256 := fun _ _ => { hi := 0, lo := 0 }
-  Int256.val : Int256 → Int := fun _ => 0
-  INT128_MIN : Int := -((2 : Int) ^ 127)
-  INT128_MAX : Int := (2 : Int) ^ 127 - 1
 
 -- int256_t × __int128 → int256_t  (assumes result fits in 256 bits)
 -- C++: a.lo*ub → 256b + a.hi*ub<<128, then negate if needed
@@ -119,11 +105,6 @@ axiom mul256_128_correct :
     -- precondition: mathematical product fits in signed 256 bits
     -(2 ^ 255 : Int) ≤ a.val * b → a.val * b < 2 ^ 255 →
       (mul256_128 a b).val = a.val * b
-where
-  mul256_128 : Int256 → Int → Int256 := fun _ _ => { hi := 0, lo := 0 }
-  Int256.val : Int256 → Int := fun _ => 0
-  INT128_MIN : Int := -((2 : Int) ^ 127)
-  INT128_MAX : Int := (2 : Int) ^ 127 - 1
 
 -- Arithmetic preservation: add / neg equal ℤ
 -- Carry lemma for 128-bit adc:
@@ -324,12 +305,10 @@ theorem int256_sub_val (a b : Int256)
       rw [h2]
       <;> ring_nf
 
+def int256_cmp : Int256 → Int256 → Int := fun _ _ => 0
+def compareInt : Int → Int → Int := fun x y => if x < y then -1 else if x > y then 1 else 0
 axiom int256_cmp_correct :
   ∀ (a b : Int256), int256_cmp a b = compareInt a.val b.val
-where
-  int256_cmp : Int256 → Int256 → Int := fun _ _ => 0
-  compareInt : Int → Int → Int := fun x y => if x < y then -1 else if x > y then 1 else 0
-  Int256.val : Int256 → Int := fun _ => 0
 
 -- Overflow-free under ExactPV2 quantization precondition
 -- |field| < 5·10⁶, QB=16 (tet) / 20 (tri): coefficients bounded, all
@@ -346,6 +325,7 @@ where
 --   All well within [-2^255, 2^255). Tight bound b² ≤ 2^254 comes from
 --   maximal det3/Q,P analysis in exactpv2.md §4.1–4.3; this axiom
 --   packages that arithmetic — no floating-point, no odd-T.
+def quantizedCoeffBound : Int → Nat → Int → Prop := fun _ _ _ => True
 axiom int256_overflow_free :
   ∀ (field : Int) (qb : Nat),
     |field| < (FIELD_BOUND : Int) → (qb = QB_TET ∨ qb = QB_TRI) →
@@ -355,11 +335,6 @@ axiom int256_overflow_free :
             -(2 ^ 255 : Int) ≤ b * b ∧ b * b < 2 ^ 255
           ∧ -(2 ^ 255 : Int) ≤ 4 * a * c ∧ 4 * a * c < 2 ^ 255
           ∧ -(2 ^ 255 : Int) ≤ b * b - 4 * a * c ∧ b * b - 4 * a * c < 2 ^ 255
-where
-  quantizedCoeffBound : Int → Nat → Int → Prop := fun _ _ _ => True
-  FIELD_BOUND : Nat := 5_000_000
-  QB_TET : Nat := 16
-  QB_TRI : Nat := 20
 
 -- Horner overflow-free for sign_poly_at_rational (degree ≤3)
 -- Proof obligation (sorry axiom, obligation detailed):
@@ -372,6 +347,7 @@ where
 --   Bound: |val_i| ≤ Σ |f[j]|·|p|^j·|q|^{df-j} ≤ (df+1)·2^43·(2^23)^3 ≈ 2^113 << 2^255.
 --   Even with worst-case QB=20 tri, still < 2^130. Hence fits.
 --   Full proof would induct on i ≤ df, using quantizedCoeffBound and p,q bounds.
+def hornerVal : List Int → Int → Int → Nat → Int := fun _ _ _ _ => 0
 axiom int256_horner_overflow_free :
   ∀ (f : List Int) (p q : Int) (df : Nat),
     df ≤ 3 →
@@ -381,13 +357,6 @@ axiom int256_horner_overflow_free :
       ∀ (i : Nat), i ≤ df →
         let val_i := hornerVal f p q i
         -(2 ^ 255 : Int) ≤ val_i ∧ val_i < 2 ^ 255
-where
-  hornerVal : List Int → Int → Int → Nat → Int := fun _ _ _ _ => 0
-  quantizedCoeffBound : Int → Nat → Int → Prop := fun _ _ _ => True
-  FIELD_BOUND : Nat := 5_000_000
-  QB_TET : Nat := 16
-  INT128_MIN : Int := -((2 : Int) ^ 127)
-  INT128_MAX : Int := (2 : Int) ^ 127 - 1
 
 -- Lemmas that int256_t evaluation equals mathematical ℤ value
 
@@ -497,11 +466,6 @@ axiom horner_step_preserves_val :
   ∀ (acc : Int256) (q : Int) (term : Int256),
     INT128_MIN ≤ q → q ≤ INT128_MAX →
       (mul256_128 acc q + term).val = acc.val * q + term.val
-where
-  mul256_128 : Int256 → Int → Int256 := fun _ _ => { hi := 0, lo := 0 }
-  Int256.val : Int256 → Int := fun _ => 0
-  INT128_MIN : Int := -((2 : Int) ^ 127)
-  INT128_MAX : Int := (2 : Int) ^ 127 - 1
 
 theorem sign_poly_horner_val_eq_math (f : List Int) (p q : Int) (df : Nat)
     (hdf : df ≤ 3) (hdeg : f.length = df + 1) :

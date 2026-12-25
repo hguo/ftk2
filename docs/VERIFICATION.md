@@ -1,46 +1,51 @@
 # Verification — ExactPV Integer Arithmetic Invariants
 
-This is the entry-point for formal verification of the ExactPV float-free
-pipeline.  Two complementary tracks exist; neither modifies the C++ solver.
+Single Lean verification track in `formal/` (11 modules).  Neither track
+modifies the C++ solver.
 
-## Tracks
+## Layout
 
-### 1. `lean/` — integer arithmetic scaffold (new, this task)
+| Location | `formal/` (11 modules, ~4.5k lines) |
+|----------|-------------------------------------|
+| Scope | Quantization → `det3_i128` → 1280-bit PRS → 992-bit CRT → `int256` → Qred/RP1 → Even-T → G_P 1-manifold |
+| Toolchain | `formal/lean-toolchain` `leanprover/lean4:v4.22.0`, `elan` + `lake` |
+| Dependencies | Std only (offline); Mathlib optional |
+| Check | `formal/formal_check.sh` — `lake build FormalCore` + `lake build Formal` + sorry/line report |
 
-| Location | `lean/FTK2/ExactPV/` (4 modules) |
-|----------|----------------------------------|
-| Scope | Quantization → `det3_i128` → 1280-bit PRS → 992-bit CRT → `int256` |
-| Toolchain | `lean/lean-toolchain` `leanprover/lean4:v4.22.0`, `elan` + `lake` |
-| Dependencies | Std only (offline); Mathlib optional (`lakefile.lean:require`) |
-| Build | `cd lean && lake build` — checkable stubs, not full proofs |
+### Modules
 
-Modules — see `lean/README.md` for proof plan:
+**Verified core (3 modules) — `lake build FormalCore` must pass (0 errors):**
 
 - **`Det3`** — `det3` multilinearity (add/smul per row) & antisymmetry (swap
-  negates, duplicate ⇒ 0).  Matches `parallel_vector_solver.hpp:det3_i128`
-  Leibniz formula.
+  negates, duplicate ⇒ 0).  Leibniz 6-term formula matching
+  `parallel_vector_solver.hpp:det3_i128`.
 - **`QuantBounds`** — int128 overflow-free: scale 1e6 (≈ 2²⁰) / coords
-  [−1e4,1e4] ⇒ `|quant|<2³⁴`, `|det3|<2¹²⁷` (conservative); tet path
-  (2¹⁶, edge-diffs 2²³) tighter.
-- **`PRS`** — remainder degree-drop invariant skeleton; 1280-bit
+  [−1e4,1e4] ⇒ `|quant|<2³⁴`, `|det3|<2¹²⁷`; tet path (2¹⁶, edge-diffs 2²³)
+  tighter.  Pure `decide` + triangle-inequality axiom.
+- **`PRS`** — remainder degree-drop invariant; 1280-bit
   (`PVS_BIG_LIMBS=20`) capacity lemma; `PVS_POLY_ERROR` totality.
-- **`CRT`** — 992-bit CRT reconstruction uniqueness skeleton (`M=∏pᵢ`,
-  `M>2·H`, Hadamard 917 vs 992, 75-bit margin).
 
-Each `sorry` carries a `TODO` with the intended tactic (`ring`/`grind`/
-`decide`/Mathlib CRT).
+**In-progress (8 modules) — tracked in `formal/ROADMAP.md`:**
 
-### 2. `formal/` — combinatorial corpus (pre-existing)
+- **`ArithModel`** — 1280-bit/992-bit/CRT/Hadamard/quant bounds (carry-chain
+  invariants, 2^1151<2^1280, 2^917<2^992)
+- **`Int256`** — int256_t arithmetic model with carry lemmas
+- **`QuadDisc`** — quad_disc + sign_poly_at_rational via int256 Horner
+- **`PremCRT`** — 1280-bit prem + 992-bit CRT resultant
+- **`CRT`** — 992-bit CRT reconstruction uniqueness (M=∏pᵢ, M>2·H, 75-bit margin,
+  signed recovery; now with concrete 32-prime list)
+- **`QredRP1`** — Qred=Q/h, n_qr, RP1 intervals 0∼n_qr, perfect matching
+- **`EvenT`** — even-T invariant (Finset double-count)
+- **`GP`** — G_P degree-2 and disjoint cycles (1-manifold) in pentatope
 
-| Location | `formal/` (6 files, ~3.2k lines) |
-|----------|----------------------------------|
-| Scope | Even-T, G_P 1-manifold, ArithModel, Int256, PremCRT, Qred/RP1 |
-| Toolchain | `formal/lean-toolchain` `leanprover/lean4:v4.22.0` |
-| Corpus | `EvenT.lean` `GP.lean` `QuadDisc.lean` `Int256.lean` `PremCRT.lean` `QredRP1.lean` `ArithModel.lean` |
-| Check | `formal/formal_check.sh` — `lake build` or sorry count |
+### History
 
-Detailed in `formal/README.md` and `formal/ROADMAP.md` (6-step plan to
-zero `sorry`).
+Previously two tracks existed: `formal/` (7 modules, vacuous `lake build`
+due to missing `roots` in `lakefile.lean`) and `lean/FTK2/ExactPV/` (4
+modules).  They have been unified into the single `formal/` track; the 4
+arithmetic kernels (Det3, QuantBounds, PRS, CRT) were migrated with
+corrections (axiomatized ring identities, concrete prime list, non-vacuous
+build).  The former `lean/` directory is retained as a legacy shim.
 
 ## Principles
 
@@ -58,9 +63,12 @@ Design document: `docs/exactpv2.md`.
 ## Running checks
 
 ```bash
-# Scaffold track
-cd lean && lake build                    # 4 modules, warnings for sorry stubs
+# Verified core (must pass)
+cd formal && lake build FormalCore
 
-# Full combinatorial track
-cd formal && ./formal_check.sh           # lake build + sorry/line report
+# Full track (surfaces in-progress errors — non-vacuous)
+cd formal && lake build Formal
+
+# CI script: both checks + sorry/line report
+cd formal && ./formal_check.sh
 ```

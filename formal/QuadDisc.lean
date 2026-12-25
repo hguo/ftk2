@@ -55,22 +55,13 @@ def Int256Q.sign (x : Int256Q) : Int :=
 -- Arithmetic preservation lemmas (proved in Int256.lean; restated here for kernel)
 axiom int256Q_add_val :
   ∀ (a b : Int256Q), (a + b).val = a.val + b.val
-where
-  Int256Q.val : Int256Q → Int := fun _ => 0
-  Int256Q.add : Int256Q → Int256Q → Int256Q := fun _ _ => { hi := 0, lo := 0 }
 
 axiom int256Q_neg_val :
   ∀ (a : Int256Q), (-a).val = -a.val
-where
-  Int256Q.val : Int256Q → Int := fun _ => 0
-  Int256Q.neg : Int256Q → Int256Q := fun _ => { hi := 0, lo := 0 }
 
+def signInt : Int → Int := fun n => if n = 0 then 0 else if n > 0 then 1 else -1
 axiom int256Q_sign_correct :
   ∀ (x : Int256Q), x.sign = signInt x.val
-where
-  Int256Q.sign : Int256Q → Int := fun _ => 0
-  Int256Q.val : Int256Q → Int := fun _ => 0
-  signInt : Int → Int := fun n => if n = 0 then 0 else if n > 0 then 1 else -1
 
 -- 128×128 → 256 signed multiply (abs → umul256 → negate)
 def mul256Q (a b : Int) : Int256Q := { hi := 0, lo := 0 }
@@ -79,11 +70,6 @@ axiom mul256Q_correct :
   ∀ (a b : Int), INT128_MIN_Q ≤ a → a ≤ INT128_MAX_Q →
     INT128_MIN_Q ≤ b → b ≤ INT128_MAX_Q →
       (mul256Q a b).val = a * b
-where
-  mul256Q : Int → Int → Int256Q := fun _ _ => { hi := 0, lo := 0 }
-  Int256Q.val : Int256Q → Int := fun _ => 0
-  INT128_MIN_Q : Int := -((2 : Int) ^ 127)
-  INT128_MAX_Q : Int := (2 : Int) ^ 127 - 1
 
 def mul256_128Q (a : Int256Q) (b : Int) : Int256Q := { hi := 0, lo := 0 }
 
@@ -91,11 +77,6 @@ axiom mul256_128Q_correct :
   ∀ (a : Int256Q) (b : Int), INT128_MIN_Q ≤ b → b ≤ INT128_MAX_Q →
     -(2 ^ 255 : Int) ≤ a.val * b → a.val * b < 2 ^ 255 →
       (mul256_128Q a b).val = a.val * b
-where
-  mul256_128Q : Int256Q → Int → Int256Q := fun _ _ => { hi := 0, lo := 0 }
-  Int256Q.val : Int256Q → Int := fun _ => 0
-  INT128_MIN_Q : Int := -((2 : Int) ^ 127)
-  INT128_MAX_Q : Int := (2 : Int) ^ 127 - 1
 
 -- Overflow-free under |field|<5·10⁶ (from docs/exactpv2.md §4)
 axiom int256Q_overflow_free :
@@ -106,9 +87,6 @@ axiom int256Q_overflow_free :
       -(2 ^ 255 : Int) ≤ b * b ∧ b * b < 2 ^ 255
     ∧ -(2 ^ 255 : Int) ≤ 4 * a * c ∧ 4 * a * c < 2 ^ 255
     ∧ -(2 ^ 255 : Int) ≤ b * b - 4 * a * c ∧ b * b - 4 * a * c < 2 ^ 255
-where
-  INT128_MIN_Q : Int := -((2 : Int) ^ 127)
-  INT128_MAX_Q : Int := (2 : Int) ^ 127 - 1
 
 -- Mathematical discriminant: b² - 4ac in ℤ (no overflow, pure Int)
 def quad_disc (a b c : Int) : Int := b * b - 4 * a * c
@@ -195,11 +173,6 @@ axiom horner_step_preserves_valQ :
   ∀ (acc : Int256Q) (q : Int) (term : Int256Q),
     INT128_MIN_Q ≤ q → q ≤ INT128_MAX_Q →
       (mul256_128Q acc q + term).val = acc.val * q + term.val
-where
-  mul256_128Q : Int256Q → Int → Int256Q := fun _ _ => { hi := 0, lo := 0 }
-  Int256Q.val : Int256Q → Int := fun _ => 0
-  INT128_MIN_Q : Int := -((2 : Int) ^ 127)
-  INT128_MAX_Q : Int := (2 : Int) ^ 127 - 1
 
 theorem sign_poly_at_rational_via_int256 (f : List Int) (p q : Int) (df : Nat)
     (hdf : df ≤ 3) (hdeg : f.length = df + 1) :

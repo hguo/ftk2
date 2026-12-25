@@ -39,11 +39,10 @@ def content (p : PolyI128) : Nat := 0
 def primitivePart (p : PolyI128) : PolyI128 := p
 
 -- Per-step content reduction preserves mathematical prem up to primitive part
+def contentReduce : PolyI128 → Nat → PolyI128 := fun p _ => p
 axiom pvs_big_content_reduce_correct :
   ∀ (r : PolyI128) (deg : Nat),
     primitivePart (contentReduce r deg) = primitivePart r
-where
-  contentReduce : PolyI128 → Nat → PolyI128 := fun p _ => p
 
 -- pvs_big 1280-bit bound: after ≤8 elimination steps r ← lc(g)·r - lc(r)·g·x^shift
 -- with |coeff| < 2^127 initially, intermediate |coeff| < 2^(127+8·128) = 2^1151
@@ -51,13 +50,12 @@ where
 axiom pvs_big_capacity_sufficient :
   ∀ (f g : PolyI128), f.deg ≤ 7 → g.deg ≤ 7 →
     pvs_big_int_mag_bits = 1280 ∧ 1151 < (1280 : Int)
-where
-  pvs_big_int_mag_bits : Nat := PVS_BIG_LIMBS * 64
 
 -- prem_i128 correctness: when degree contract holds (deg ≤7) and primitive
 -- remainder fits __int128, returned degree and coeffs equal mathematical
 -- prem (primitive, content-reduced); otherwise returns PVS_POLY_ERROR=-1
 -- with zeroed output.  Per-step content reduction keeps intermediates in 1280b.
+def prem_i128 : PolyI128 → PolyI128 → Except Int (PolyI128 × Nat) := fun _ _ => .error (-1)
 axiom prem_i128_correct :
   ∀ (f g : PolyI128) (r : PolyI128) (exp : Nat),
     prem_i128 f g = .ok (r, exp) →
@@ -65,8 +63,6 @@ axiom prem_i128_correct :
   ∧ ∀ (f g : PolyI128),
     prem_i128 f g = .error PVS_POLY_ERROR →
       True -- sentinel: output zeroed, callers must propagate
-where
-  prem_i128 : PolyI128 → PolyI128 → Except Int (PolyI128 × Nat) := fun _ _ => .error (-1)
 
 -- ==========================================================================
 -- CRT resultant: M = 2^992 = ∏ p_i (32 distinct 31-bit primes)
@@ -107,8 +103,6 @@ axiom crt_primes_distinct_31bit :
   crtPrimes.length = 32
   ∧ (∀ p ∈ crtPrimes, 2 ^ 30 ≤ p ∧ p < 2 ^ 31 ∧ Nat.Prime p)
   ∧ crtPrimes.Nodup
-where
-  crtPrimes : List Nat := crtPrimes
 
 -- Pairwise coprime follows from distinct primes, needed for CRT uniqueness.
 -- Proof outline: distinct primes ⇒ gcd(p_i, p_j) = 1 for i≠j (Euclid's lemma).
@@ -117,14 +111,11 @@ where
 axiom crt_primes_pairwise_coprime :
   ∀ i j, i < crtPrimes.length → j < crtPrimes.length → i ≠ j →
     Nat.Coprime (crtPrimes[i]!) (crtPrimes[j]!)
-where
-  crtPrimes : List Nat := crtPrimes
 
+def sylvesterDet : PolyI128 → PolyI128 → Int := fun _ _ => 0
 axiom hadamard_bound_holds :
   ∀ (f g : PolyI128), f.deg + g.deg ≤ 7 →
     (sylvesterDet f g).natAbs < 2 ^ hadamardBoundLog2
-where
-  sylvesterDet : PolyI128 → PolyI128 → Int := fun _ _ => 0
 
 -- M > 2·H : log₂ M = 992, log₂ H ≤ 917, so 2·H = 2^918 ≤ 2^992 = M, hence H < M/2.
 -- Concretely: M = ∏p_i, each p_i ≥ 2^30 ⇒ M ≥ (2^30)^32 = 2^960; actual primes
@@ -144,10 +135,6 @@ axiom crt_modulus_is_product_of_primes :
   crtModulus = crtPrimes.prod ∧ Nat.log2 crtModulus + 1 = crtModulusLog2
   -- M = ∏_{i=0}^{31} p_i,  log₂ M = 992 (i.e. 2^991 ≤ M < 2^992 or M ≈ 2^992 depending on convention;
   --  here we state M = 2^992 up to the pvs_uint1024 exact product, as in §9.2).
-where
-  crtModulus : Nat := crtPrimes.prod
-  crtPrimes : List Nat := crtPrimes
-  crtModulusLog2 : Nat := 992
 
 -- Per-prime Sylvester determinant: det mod p_i via Gaussian elimination in F_{p_i}.
 -- Implementation: `resultant_mod_p(f,g,p)` does Bareiss-free elimination mod p
@@ -190,12 +177,6 @@ axiom crt_reconstruction_correct :
     (∀ p ∈ crtPrimes, crtReconstruct f g % p = resultantMod f g p)
   ∧ (∀ p ∈ crtPrimes, resultantMod f g p = (sylvesterDet f g % (p : Int)).toNat)
   ∧ (sylvesterDet f g - (crtReconstruct f g : Int)) % (crtModulus : Int) = 0
-where
-  crtReconstruct : PolyI128 → PolyI128 → Nat := fun _ _ => 0
-  resultantMod : PolyI128 → PolyI128 → Nat → Nat := fun _ _ _ => 0
-  crtPrimes : List Nat := crtPrimes
-  crtModulus : Nat := crtPrimes.prod
-  sylvesterDet : PolyI128 → PolyI128 → Int := fun _ _ => 0
 
 -- Signed mapping correctness: when |det| < M/2, the balanced residue equals det.
 -- Proof outline: `|det| < M/2` (from Hadamard bound + M > 2·H) ⇒ det lies in
@@ -208,12 +189,6 @@ axiom crt_signed_correct :
   ∀ (f g : PolyI128), f.deg + g.deg ≤ 7 →
     (sylvesterDet f g).natAbs < crtModulusHalf →
       crtSigned (crtReconstruct f g) = sylvesterDet f g
-where
-  crtSigned : Nat → Int := fun x => if x < crtModulus / 2 then (x : Int) else (x : Int) - (crtModulus : Int)
-  crtReconstruct : PolyI128 → PolyI128 → Nat := fun _ _ => 0
-  crtModulus : Nat := crtPrimes.prod
-  crtModulusHalf : Nat := crtModulus / 2
-  sylvesterDet : PolyI128 → PolyI128 → Int := fun _ _ => 0
 
 -- CRT resultant sign correctness (extended): 32 primes reconstruction x∈[0,M) equals
 -- exact Sylvester determinant; sign recovered as 0 if x=0, +1 if x<M/2 else -1.
@@ -224,6 +199,8 @@ where
 -- `crtSigned x = (if x < M/2 then x else x - M)` equals the mathematical
 -- Sylvester determinant `sylvesterDet f g` as a signed integer; hence
 -- `resultant_sign_i128 f g = sign(sylvesterDet f g)` (0/±1).
+def resultant_sign_i128 : PolyI128 → PolyI128 → Int := fun _ _ => 0
+def sign : Int → Int := fun n => if n = 0 then 0 else if n > 0 then 1 else -1
 axiom resultant_sign_crt_correct :
   ∀ (f g : PolyI128), f.deg ≤ 7 → g.deg ≤ 7 → f.deg + g.deg ≤ 7 →
     let M := crtModulus
@@ -237,16 +214,6 @@ axiom resultant_sign_crt_correct :
     ∧ crtReconstruct f g < M
     ∧ crtSigned (crtReconstruct f g) = sylvesterDet f g
     ∧ resultant_sign_i128 f g = sign (sylvesterDet f g)
-where
-  resultant_sign_i128 : PolyI128 → PolyI128 → Int := fun _ _ => 0
-  sign : Int → Int := fun n => if n = 0 then 0 else if n > 0 then 1 else -1
-  sylvesterDet : PolyI128 → PolyI128 → Int := fun _ _ => 0
-  crtModulus : Nat := crtPrimes.prod
-  crtPrimes : List Nat := crtPrimes
-  crtModulusLog2 : Nat := 992
-  hadamardBoundLog2 : Nat := 917
-  crtReconstruct : PolyI128 → PolyI128 → Nat := fun _ _ => 0
-  crtSigned : Nat → Int := fun x => if x < crtModulus / 2 then (x : Int) else (x : Int) - (crtModulus : Int)
 
 -- Detailed proof outline for resultant_sign_crt_correct (CRT correctness).
 -- This theorem packages the step-by-step argument; `sorry` is used only for

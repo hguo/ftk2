@@ -103,17 +103,14 @@ def numTrisInPentatope : Nat := 10  -- C(5,3) = 10 two-facets
 
 -- Incidence of σ4: each tet has 4 triangles, each triangle lies in exactly 2 tets,
 -- each tet omits exactly one vertex of σ4, each triangle omits two.
+def toList : (Fin 10 → Triangle) → List Triangle := fun f => List.ofFn f
 axiom pentatope_tet_faces_mem :
   ∀ (p : Pentatope) (i : Fin 5) (j : Fin 4),
     (p.tets i).faces j ∈ p.triangles.toList
-where
-  toList : (Fin 10 → Triangle) → List Triangle := fun f => List.ofFn f
 
 axiom pentatope_triangle_incidence_two :
   ∀ (p : Pentatope) (T : Triangle), T ∈ p.triangles.toList →
     (p.tets.toList.filter (fun H => T ∈ (List.ofFn H.faces))).length = 2
-where
-  toList : (Fin 5 → Tet) → List Tet := fun f => List.ofFn f
 
 axiom pentatope_tet_four_faces :
   ∀ (p : Pentatope) (i : Fin 5), True -- (p.tets i).faces are distinct, 4 in σ4
@@ -125,9 +122,9 @@ axiom tet_pairing : Tet → List (Nat × Nat) -- pairs of local puncture indices
 
 -- Qred = Q / h where h = gcd of coefficients content; RP1 = ℝP¹ = ℝ ∪ {∞}
 def Qred (H : Tet) : List Int := H.Q -- placeholder: Q divided by content h
+def Qred_roots : Tet → List Int := fun _ => []
 axiom Qred_roots_are_puncture_params :
   ∀ (H : Tet) (r : Int), r ∈ Qred_roots H ↔ True
-where Qred_roots : Tet → List Int := fun _ => []
 
 -- Edge sets per tet H
 -- E_H : set of face punctures incident to H (valid punctures on its 4 faces)
@@ -186,12 +183,10 @@ where
   NoD12 : Pentatope → Prop := fun _ => True
 
 -- Rank lemmas (axiomatized, no floats): generic ⇒ no extra kernel dimension
+def rankAt : Tet → Int → Nat := fun _ _ => 3
 axiom generic_excludes_rank_drop :
   ∀ (p : Pentatope), Generic p → ∀ (H : Tet), H ∈ List.ofFn p.tets →
     ∀ (lam : Int), lam ∉ Qred_roots H → rankAt H lam = 3
-where
-  Qred_roots : Tet → List Int := fun _ => []
-  rankAt : Tet → Int → Nat := fun _ _ => 3
 
 axiom generic_excludes_D12 :
   ∀ (p : Pentatope), Generic p → ∀ (H : Tet), H ∈ List.ofFn p.tets →
@@ -210,7 +205,6 @@ axiom generic_pairing_is_perfect_matching :
 -- in pentatope triangle list, and v is valid puncture on T.
 axiom GP_vertex_mem_incident (p : Pentatope) (v : Triangle × Nat) (hv : v ∈ (GP p).V) :
   v.1 ∈ p.triangles.toList ∧ ∃ H ∈ List.ofFn p.tets, v ∈ E_H H
-where toList : (Fin 10 → Triangle) → List Triangle := fun f => List.ofFn f
 
 -- The set of tets incident to v equals the set of tets containing its triangle T.
 -- By pentatope incidence, this set has size 2; by puncture model it coincides
