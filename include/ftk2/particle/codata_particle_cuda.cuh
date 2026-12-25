@@ -220,4 +220,13 @@ bool codata_gpu_trace_many_opt(
     bool use_smem=true, int nQueues_override=0);
 void codata_interleave_velocities_float4(const double* h_u, const double* h_v, const double* h_w, size_t nverts, float4* out_uvw);
 void codata_interleave_velocities_float4_f(const float* h_u, const float* h_v, const float* h_w, size_t nverts, float4* out_uvw);
+double codata_opt_timed_kernel(
+    const float4* h_vel_uvw,
+    const int dims[3], int ndim,
+    const float* h_seed_x, const float* h_seed_y, const float* h_seed_z,
+    int n_particles, float dt, int max_steps, int integrator,
+    const int n_blocks[3], const int block_size[3],
+    bool use_smem, int nQueues_override,
+    int warmup, int repeats,
+    double& out_rho_B, int& out_nblocks, int& out_nocc);
 } // namespace ftk2
