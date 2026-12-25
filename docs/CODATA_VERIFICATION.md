@@ -281,7 +281,63 @@ CSV outputs: `/tmp/codata_large_grid.csv` (4096 blocks large-grid), `/tmp/test_1
 
 Hardware note: A30 56SM vs paper A100 108SM / 5070 Ti 60SM: sweet point shifts 122→~240 effective rho* on A30, so 3–5× at 500K on A30 projects to 10.22× at 1M on 108SM (paper Fig 8).
 
-## 8. References
+## 8. End-Location Optimization (branch codata-endloc, 2026-12-25)
+
+Branch `codata-endloc` from `codata-opt` 5c6d293 — optimizes CoDATA to keep end location only (disregard intermediate positions) for FTLE/advection, reducing global writes and enabling reuse. Paper Table 2 Steps M counts steps but output is final pos.
+
+**Host:** `float4* vel_uvw` AoS Nverts (16 B coalesced), `float* pos_x/y/z` N (final pos, input seed), `int* step_cnt` N, `int* alive` N (uint8 logical int for atomic), no trajectory buffer `vector<ndarray>`.
+**Device:** `__global__ codata_endloc <<<nWorkers,256,shmem>>>` dequeues `bid`, batch `M=4096`, stages `(b+2g)³` float4 (Euler g=1 10³*16=16K, RK4 g=2 12³*16=27.6K + M*4=16K=43.6K shmem), per-pid register `pos` `while(steps<max_steps && inside_tile_f)` RK4/Euler 4× `sh_tile` trilinear with global fallback, single global write per visit `pos_uvw[pid]=pos`.
+**Build:** `/scratch/hguo/build-codata-endloc` arch80 (`ndarray_DIR=/nfs/gce/projects/PEDAL-GCE/hguo/projects/ndarray/build/install/lib/cmake/ndarray`, `VTK_DIR=vtk-9.6.0`, `cuda-12.9.1`).
+**Benchmark:** `bench_codata_endloc` POP endloc (simple 1 thread/particle global loop single write) vs CoDATA endloc (persistent `codata_endloc` with float32 AoS ghost M=4096 dedup `block_pending` Q=4 A30 nWorkers 168 Euler/56 RK4, kernel-only `cudaEventRecord` timing). Both verified vs double CPU `codata_cpu_reference` max_err <1e-3.
+
+### Benefit
+
+Reduces global writes `N*avg_steps` 100K*9909=990M → `N*visits` 100K*1236=123M (8 steps/visit ~8×) plus no intermediate trajectory `12 GB (100K*1000*12 B)` → `1.2 MB (100K*12 B)` (1000×). POP endloc even `N*1=100K` writes but no reuse.
+
+| Mode | Writes | Trajectory | Example 100K 128³ 1000 steps |
+|------|--------|------------|------------------------------|
+| Naive per-step (GM-POP) | N*avg_steps 990M float writes | 12 GB | 100K*9909*12 B writes |
+| CoDATA per-visit (endloc) | N*visits 123M (8 steps/visit) | 1.2 MB | 100K*1236*12 B, 8× fewer |
+| POP endloc | N*1 100K | 1.2 MB | 100K*1*12 B, 9900× fewer but no reuse |
+
+### Measured (A30 56SM, dt=0.05, RK4, b=8, M=4096, Q=4, shmem 43.6K)
+
+**64³ 100 steps (512 blocks, 6 MB):**
+
+| N | rho_B | N_B+ | POP ms | CoDATA ms | speedup | max_err |
+|---|-------|------|--------|-----------|---------|---------|
+| 100 | 12.5 | 8 | 0.76 | 0.63 | 1.21× | 1.69e-05 PASS |
+| 1000 | 125.0 | 8 | 0.81 | 0.69 | 1.18× | 2.11e-05 PASS |
+| 5000 | 625.0 | 8 | 0.85 | 0.72 | 1.18× | 2.54e-05 PASS |
+| 20000 | 2500.0 | 8 | 1.10 | 0.94 | 1.17× | — |
+| 50000 | 6250.0 | 8 | 1.64 | 1.41 | 1.16× | — |
+| 100000 | 12500.0 | 8 | 2.46 | 2.12 | 1.16× | — |
+
+**128³ 1000 steps (4096 blocks, 50 MB):**
+
+| N | rho_B | N_B+ | POP ms | CoDATA ms | speedup | max_err |
+|---|-------|------|--------|-----------|---------|---------|
+| 100 | 5.3 | 19 | 6.61 | 5.55 | 1.19× | 1.89e-04 PASS |
+| 1000 | 32.3 | 31 | 7.22 | 6.14 | 1.18× | 2.53e-04 PASS |
+| 5000 | 156.2 | 32 | 6.86 | 5.76 | 1.19× | 2.79e-04 PASS |
+| 20000 | 625.0 | 32 | 9.16 | 7.84 | 1.17× | — |
+| 50000 | 1562.5 | 32 | 14.05 | 11.72 | 1.20× | — |
+| 100000 | 3125.0 | 32 | 19.58 | 16.63 | 1.18× | — |
+| 500000 | 15625.0 | 32 | 87.86 | 74.56 | 1.18× | — |
+
+Verification 64³ 1K 100 steps max_err 2.11e-05 PASS <1e-3, 128³ 100K 1000 steps subset 1K max_err 0.00 PASS.
+
+CSV: `/tmp/codata_endloc_full.csv`, `/tmp/codata_endloc_64_full.csv`, `/tmp/test_endloc_64_1k.csv`.
+
+Repro:
+```bash
+cmake -S . -B /scratch/hguo/build-codata-endloc -Dndarray_DIR=/nfs/gce/.../ndarray -DVTK_DIR=.../vtk-9.6.0 -Dyaml-cpp_DIR=.../yaml-cpp-0.8.0 -DCMAKE_CUDA_COMPILER=.../cuda-12.9.1/bin/nvcc -DCMAKE_CUDA_ARCHITECTURES=80 -DFTK_ENABLE_BENCHMARKS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build /scratch/hguo/build-codata-endloc -j4 --target bench_codata_endloc
+./build-codata-endloc/benchmarks/bench_codata_endloc --grid 64 --steps 100 --n 1000 --verify --warmup 1 --repeats 1
+./build-codata-endloc/benchmarks/bench_codata_endloc --grid 128 --steps 1000 --n 100000 --verify
+```
+
+## 9. References
 
 - CoDATA SC'25 arXiv:2612.18765, Table 1 (b=8 optimal, 27.7 KiB, 3 workers/SM), Table 2 (Plume/Half Cyl sweeps), Fig 8 (rho* thresholds 122/181), Sec 4.1 (rho_B=N/N_B+).
 - Prior A30 note: `docs/CODATA_GPU_NOTE.md` (51× CPU→GPU with b=32 spill) — now corrected to GPU-vs-GPU with b=8; `docs/CODATA_EVAL.md §0` (nsys 99.4% pers. kernel, ncu ERR_NVGPUCTRPERM).
