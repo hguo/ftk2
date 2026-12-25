@@ -58,8 +58,9 @@ int main(int argc, char* argv[]) {
   }
   std::map<std::string, ftk::ndarray<double>> vel{{"u",u},{"v",v},{"w",w}};
 
+  // Paper Table 1 optimal b=8 (27.7 KiB, 3 workers/SM); old default 32 caused 862K spill
   CoDataParticleTracer tracer(mesh, vel, {"u","v","w"},
-                               IntegratorType::RK4, dt, steps, 32);
+                               IntegratorType::RK4, dt, steps, 8);
   std::cout << tracer.blocking().describe() << "\n";
   std::cout << "CUDA available: " << (CoDataParticleTracer::have_cuda()?"yes":"no") << "\n";
 

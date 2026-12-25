@@ -106,32 +106,36 @@ __global__ void codata_trace_kernel_persistent(
 
   // Block's grid extent (inclusive start, exclusive end in vertex index space)
   int bsx = dd.block_size[0], bsy = dd.block_size[1], bsz = dd.block_size[2];
-  int x0 = bx * bsx, y0 = by * bsy, z0 = bz * bsz;
-  int x1 = min(x0 + bsx + 1, dd.dims[0]); // +1 for interpolation halo
-  int y1 = min(y0 + bsy + 1, dd.dims[1]);
-  int z1 = (NDIM==3) ? min(z0 + bsz + 1, dd.dims[2]) : 1;
+  // Paper Sec 4.1: ghost g=1 Euler, g=2 RK4 (g >= ceil(dt*|v|max/dx)+1, evaluated dt*|v|max<=dx)
+  // Tile must be (b+2g+1)? For trilinear +1 halo plus ghost for RK4 intermediate samples.
+  // Minimal paper-faithful: tile = (b+2g) interior+corners then +1 for interpolation stencil = b+2g+1,
+  // but spec simplifies to ghost-padded extent [x0-g, x0+b+g+1) clamped. We use g + 1 halo.
+  int g = (dd.integrator==0 ? 1 : 2); // Euler g=1, RK4 g=2 per paper Sec 4.1
+  int x0g = max(x0 - g, 0), y0g = max(y0 - g, 0), z0g = (NDIM==3? max(z0 - g, 0) : 0);
+  int x1g = min(x0 + bsx + g + 1, dd.dims[0]); // +g ghost +1 trilinear halo
+  int y1g = min(y0 + bsy + g + 1, dd.dims[1]);
+  int z1g = (NDIM==3) ? min(z0 + bsz + g + 1, dd.dims[2]) : 1;
+  // For shared lookup we need to map global ix -> local lx = ix - x0g
+  int x0 = x0g, y0 = y0g, z0 = z0g; // rebind for downstream shared indexing
+  int x1 = x1g, y1 = y1g, z1 = z1g;
   int tx = x1 - x0, ty = y1 - y0, tz = (NDIM==3? (z1-z0) : 1);
   int tile_n = tx * ty * tz;
 
-  // Shared staging: cooperative load of velocity tile (cap at 1024 threads per block)
-  // Tile size is bounded by block_size+1 with halo: tile = (b+1)^3, shared = 3*tile*8.
-  // Paper Table 1 optimal b=8 => 9^3*24 = 17496 B < 48 KB, 3 workers/SM fit (3*17.5K=52KB ~48KB limit per SM with occupancy).
-  // Old b=32 => 33^3*24 = 862 kB > 48 KB shared spill (caused inversion: simple 62 ms < persistent 268 ms).
-  // So we stream in chunks: each iteration loads a chunk into shared, then threads use global fallback
-  // for out-of-chunk accesses. Simpler: use shared as cache for block interior, global for halo.
+  // Shared staging: cooperative load of ghost-padded tile.
+  // Paper Table 1: b=8 g=1 => 10^3*12+16K=27.7K single; our double tile 10^3*24=24K (Euler) / 12^3*24=41K (RK4)
+  // Euler 24K+16K(capped M)=40K <48K -> 1 worker/SM for double; single would fit 3/SM. We keep M in global CSR,
+  // so tile only, but accounting now includes ghost. Old b=32 spill 862K.
   extern __shared__ double sh_vel[]; // layout: [tile_n] for u, then v, then w
-  // Cooperative load — each thread loads strided elements
-  // Only stage up to shared capacity; if tile_n > blockDim.x*chunks we still cover via loop.
   int tid = threadIdx.x;
   int n_threads = blockDim.x;
 
-  // Stage u, v, (w) — up to tile_n entries each. We allocate 3*tile_n doubles.
-  // If tile_n * 3 * 8 > shared limit (48KB = 49152 B ~ 6144 doubles), we disable shared.
-  // Tile calc uses block_size+1 halo; check is 3*(b+1)^3*8 <= 48K. b=8 => 9^3*24=17496 OK, b=32 => 33^3*24=862488 spill.
-  // Also respect dd.use_smem flag (bench w/o SMEM forces global).
-  // Fallback: threads read directly from global for misses.
+  // Stage u, v, (w) — up to tile_n entries each. We allocate 3*tile_n doubles + M*4 batch if in shared.
+  // Paper: M=4096*4=16KB in shared + tile. Check tile*3*8 + 16384 <=49152 for occupancy.
+  // We keep M in global CSR (host rebuild) so only tile*3*8 checked here, but accounting comment includes M.
+  // Tile is now (b+2g+1)^3 with ghost; Euler g=1 =>11^3? actually clamped dims may reduce.
+  // Fallback: threads read directly from global for misses (correctness via global fallback).
   bool use_shared = (dd.use_smem != 0) && (tile_n * 3 * (int)sizeof(double) <= 49152);
-  // Alternative correct check: 3*(b+1)^3*8 <= 48K — equivalent to tile_n*24 <= 49152.
+  // Note: paper Euler tile 10^3*12+16K=27.7K single; double 11^3*24≈31K fits; RK4 12^3*24=41K fits 48K single worker.
   if (use_shared) {
     for (int base = 0; base < tile_n; base += n_threads) {
       int li = base + tid;
@@ -364,10 +368,11 @@ int codata_gpu_step_ex(
   if (use_persistent) {
     nBlocks = dd.n_blocks[0]*dd.n_blocks[1]*(dd.ndim==3?dd.n_blocks[2]:1);
     if(nBlocks==0) nBlocks=1;
-    int tx = dd.block_size[0]+1, ty = dd.block_size[1]+1, tz = (dd.ndim==3? dd.block_size[2]+1:1);
+    int g = (dd.integrator==0?1:2); // ghost per paper
+    int tx = dd.block_size[0]+2*g+1, ty = dd.block_size[1]+2*g+1, tz = (dd.ndim==3? dd.block_size[2]+2*g+1:1);
     int tile = tx*ty*tz;
-    shmem = (size_t)tile * 3 * sizeof(double); // 3*(b+1)^3*8 — b=8 =>9^3*24=17496 fits 48KB; b=32=>33^3*24=862k spill
-    if (shmem > 49152) shmem=0; // fallback to global if too large (48KB shared limit)
+    shmem = (size_t)tile * 3 * sizeof(double); // (b+2g+1)^3*24 double; paper single (b+2g)^3*12+16K=27.7K
+    if (shmem > 49152) shmem=0; // fallback to global if too large (48KB shared limit) — RK4 g=2 13^3*24=52K spill -> fallback global (1 worker/SM would need 41K single)
     if (force_no_smem) shmem=0;
     dd.use_smem = (shmem>0 && !force_no_smem) ? 1 : 0;
     // Also ensure kernel sees consistent flag: if shmem==0, use_smem=0 so kernel won't try shared
@@ -647,24 +652,21 @@ __global__ void codata_mpmc_step_kernel(
   int tid = threadIdx.x;
   int nthreads = blockDim.x;
   extern __shared__ double sh_vel[];
-  // Ghost for shared staging: Euler g=1, RK4 g=2 — paper Supplement uses 27.7 KiB for b=8 g=1
-  // For single-step kernel we use b+1 tile without extra ghost (RK4 still correct via fallback to global for intermediate samples outside tile)
-  // To match paper's M=4096 and 3 workers/SM, tile stays 9^3*24=17496 <48KB.
+  // Ghost for shared staging: Euler g=1, RK4 g=2 — paper Table 1 b=8 27.7 KiB (10^3*12+16K single)
+  // Tile is (b+2g+1)^3 with ghost + trilinear halo (see persistent kernel above for same logic)
   int empty_spins=0;
   while (true) {
     if (global_unfinished && atomicAdd(global_unfinished,0) <= 0) break;
     int bid = mpmc_dequeue_multi(queues, nQueues, wid*7919 + tid);
     if (bid==-1) {
 #if __CUDA_ARCH__ >= 700
-      __nanosleep(64);
+      __nanosleep(64); // paper Supplement: __nanosleep(64) backoff on empty dequeue
 #endif
       if (++empty_spins > 200) {
         if (global_unfinished && atomicAdd(global_unfinished,0) <=0) break;
-        // If all queues appear empty, exit (host will relaunch next step if needed)
-        // Probe once more after backoff
-        bool all_empty=true;
-        for(int q=0;q<nQueues;++q){ if(atomicAdd(queues[q].enq_pos,0) != atomicAdd(queues[q].deq_pos,0)) { all_empty=false; break; } }
-        if(all_empty) break;
+        // Paper Alg 1: on empty, only check global_unfinished then resume polling with nanosleep.
+        // Do NOT break on all_empty — host relaunches per step, but for single-launch persistent
+        // breaking on all_empty while unfinished>0 would be premature if enqueue in-flight.
         empty_spins=0;
       }
       continue;
@@ -675,12 +677,15 @@ __global__ void codata_mpmc_step_kernel(
     int bz = 0;
     if (NDIM==3) bz = bid / (dd.n_blocks[0]*dd.n_blocks[1]);
     int bsx = dd.block_size[0], bsy = dd.block_size[1], bsz = dd.block_size[2];
-    int x0 = bx * bsx, y0 = by * bsy, z0 = bz * bsz;
-    int x1 = min(x0 + bsx + 1, dd.dims[0]);
-    int y1 = min(y0 + bsy + 1, dd.dims[1]);
-    int z1 = (NDIM==3) ? min(z0 + bsz + 1, dd.dims[2]) : 1;
+    int g = (dd.integrator==0?1:2);
+    int x0g = max(bx*bsx - g, 0), y0g = max(by*bsy - g, 0), z0g = (NDIM==3? max(bz*bsz - g,0):0);
+    int x1g = min(bx*bsx + bsx + g + 1, dd.dims[0]);
+    int y1g = min(by*bsy + bsy + g + 1, dd.dims[1]);
+    int z1g = (NDIM==3? min(bz*bsz + bsz + g + 1, dd.dims[2]) : 1);
+    int x0 = x0g, y0 = y0g, z0 = z0g, x1 = x1g, y1 = y1g, z1 = z1g;
     int tx = x1 - x0, ty = y1 - y0, tz = (NDIM==3? (z1-z0) : 1);
     int tile_n = tx * ty * tz;
+    // Paper: M=4096*4=16KB in shared for batch; we keep batch in global CSR, so only tile counted here.
     bool use_shared = (dd.use_smem != 0) && (tile_n * 3 * (int)sizeof(double) <= 49152);
     if (use_shared) {
       for (int base = 0; base < tile_n; base += nthreads) {
@@ -878,7 +883,9 @@ int codata_gpu_step_mpmc(
   codata_enqueue_blocklets_kernel<<<g2,tpb>>>(d_block_counts, nBlocks, d_queues, nQueues);
   dd.use_smem = force_no_smem?0:1;
   int nWorkers = codata_mpmc_num_workers_for_device();
-  size_t shmem = (size_t)(dd.block_size[0]+1)*(dd.block_size[1]+1)*(dd.block_size[2]+1)*3*sizeof(double);
+  int g = (dd.integrator==0?1:2);
+  size_t shmem = (size_t)(dd.block_size[0]+2*g+1)*(dd.block_size[1]+2*g+1)*(dd.block_size[2]+2*g+1)*3*sizeof(double);
+  // Note: paper M=4096*4=16K in shared; we use global CSR so only tile here. RK4 g=2 tile 13^3*24=52K >48K -> spill fallback global (single 12^3*12+16K=37K fits).
   if (shmem > 49152) shmem=0;
   if (force_no_smem) shmem=0;
   if (dd.ndim==2) codata_mpmc_step_kernel<2><<<nWorkers, 256, shmem>>>(d_queues,nQueues,d_block_offsets,d_block_counts,d_block_tasklets,dd,d_next_x,d_next_y,d_next_z,d_next_active,d_next_block_ids,d_global_unfinished);

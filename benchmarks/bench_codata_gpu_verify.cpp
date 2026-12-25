@@ -528,7 +528,8 @@ int main(int argc, char* argv[]) {
   // For full 1M with 10k steps, need extra time — user can set --steps 10000
   const double dt = (dt_override>0? dt_override : 0.05);
   const int warmup = (warmup_override>=0? warmup_override : 20);
-  const int repeats = (repeats_override>=0? repeats_override : 10);
+  // Paper Sec 4.1: median of 100 after 20 warmup; CI may use --repeats 10 override for speed
+  const int repeats = (repeats_override>=0? repeats_override : 100);
 
   std::ofstream csv(csv_path);
   if(use_mpmc) csv << "dataset,grid,integrator,block,N,steps,rho_B,n_blocks_total,n_blocks_occ,GM_POP_ms,CoDATA_noSMEM_ms,CoDATA_SMEM_ms,CoDATA_MPMC_ms,speedup_SMEM_vs_POP,speedup_MPMC_vs_POP,speedup_noSMEM_vs_POP,paper_POP_ms,paper_CoDATA_SMEM_ms,paper_speedup,rho_star,nQueues,note\n";

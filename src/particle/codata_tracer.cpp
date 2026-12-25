@@ -233,6 +233,10 @@ CoDataParticleTracer::EvalResult CoDataParticleTracer::evaluate(
 
 #if FTK_HAVE_CUDA
   if(try_gpu && have_cuda()){
+    // NOTE: paper Sec 4.1 excludes file loading + host-device setup + GPU buffer allocation
+    // from kernel time. This host-side chrono includes H2D/D2H + allocations, so it is a
+    // proxy, not paper kernel time. For paper-accurate kernel time use bench_codata_gpu_verify
+    // which uses cudaEventRecord around kernel launches only (warmup 20 + median 100).
     auto g0=std::chrono::high_resolution_clock::now();
     auto gpu_trajs = trace_many_gpu(seeds, true);
     (void)gpu_trajs;
@@ -242,7 +246,7 @@ CoDataParticleTracer::EvalResult CoDataParticleTracer::evaluate(
     r.gpu_measured = true;
     r.peak_flops_proxy = 0.283; // paper: 28.3% peak FLOPS on A100 for particle kernel
     char buf[256];
-    snprintf(buf,sizeof(buf),"measured CPU %.2fms GPU %.2fms speedup %.2fx (paper ref 10.22x GPU POP, 28.3%% peak FLOPS)", r.cpu_ms, r.gpu_ms, r.speedup);
+    snprintf(buf,sizeof(buf),"measured CPU %.2fms GPU %.2fms speedup %.2fx (paper ref 10.22x GPU POP, 28.3%% peak FLOPS; note: includes H2D/alloc, not kernel-only)", r.cpu_ms, r.gpu_ms, r.speedup);
     r.note=buf;
   } else
 #endif
