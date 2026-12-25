@@ -44,9 +44,9 @@
  *   cmake --build /scratch/hguo/build-codata-verify -j4 --target bench_codata_gpu_verify
  *
  * Run:
- *   ./bench_codata_gpu_verify [--grid 128] [--steps 2000] [--block 8] [--integrator RK4|Euler|both]
+ *   ./bench_codata_gpu_verify [--grid 128] [--steps 10000] [--block 8] [--integrator RK4|Euler|both]  // paper Table 2 default 10000 (override --steps for quick)
  *                             [--sweep quick|full] [--csv /tmp/codata_verify.csv]
- *   Quick: N=100..100K, steps=2000 (crossover check). Full: +500K,1M steps=10000.
+ *   Quick: N=100..100K, steps=10000 paper default (crossover check, override --steps for quick). Full: +500K,1M steps=10000 paper Table 2.
  */
 
 #include <ftk2/core/mesh.hpp>
@@ -133,23 +133,38 @@ static bool cuda_ok(cudaError_t e, const char* what) {
 
 // ── Field construction (synthetic proxy) ──
 static void build_synthetic_field(int grid, std::map<std::string, ftk::ndarray<double>>& vel,
-                                  RegularSimplicialMesh& mesh_out) {
+                                   RegularSimplicialMesh& mesh_out, const std::string& field_type="swirl") {
   // mesh already constructed outside; this fills vel
   size_t nverts = (size_t)grid*grid*grid;
   ftk::ndarray<double> u, v, w;
   u.reshapef({nverts}); v.reshapef({nverts}); w.reshapef({nverts});
-  // Swirl + updraft — similar to Plume turbulence proxy; stresses same trilinear path
-  for(int k=0;k<grid;++k) for(int j=0;j<grid;++j) for(int i=0;i<grid;++i){
-    size_t id = i + (size_t)grid*(j + (size_t)grid*k);
-    double x = double(i), y=double(j), z=double(k);
-    double cx=grid/2.0, cy=grid/2.0;
-    double dx=x-cx, dy=y-cy;
-    double r = std::sqrt(dx*dx+dy*dy)+1e-6;
-    // Swirl + weak updraft + turbulence term (sin) to mimic Plume
-    double turb = 0.1 * std::sin(0.1*x) * std::cos(0.1*y) * std::sin(0.05*z);
-    u[id] = -dy/r * 0.8 + turb;
-    v[id] =  dx/r * 0.8 + turb;
-    w[id] =  0.15 + 0.05*std::sin(0.07*z) + turb*0.5;
+  if (field_type=="plume") {
+    // Plume-like buoyant field: strong vertical coherence (0.8*z), weak xy swirl
+    // Particles stay in block longer (paper Plume turbulence stays ~8 steps, M=4096 tile reuse)
+    // vs swirl where particles exit block quickly.
+    for(int k=0;k<grid;++k) for(int j=0;j<grid;++j) for(int i=0;i<grid;++i){
+      size_t id = i + (size_t)grid*(j + (size_t)grid*k);
+      double x = double(i), y=double(j), z=double(k);
+      double turb = 0.08 * std::sin(0.08*x) * std::cos(0.08*y) * std::sin(0.04*z);
+      double turb2 = 0.05 * std::cos(0.05*x+0.03*y) * std::sin(0.06*z);
+      u[id] = 0.12 * std::sin(0.06*z) + 0.04*std::sin(0.08*x)*std::cos(0.08*y) + turb*0.4;
+      v[id] = 0.12 * std::cos(0.06*z) + 0.04*std::cos(0.08*x)*std::sin(0.08*y) + turb*0.4;
+      w[id] = 0.85 + 0.18*std::sin(0.07*z) + 0.06*std::cos(0.05*x+0.05*y) + turb2 + turb*0.2;
+    }
+  } else {
+    // Swirl + updraft — similar to Plume turbulence proxy; stresses same trilinear path
+    for(int k=0;k<grid;++k) for(int j=0;j<grid;++j) for(int i=0;i<grid;++i){
+      size_t id = i + (size_t)grid*(j + (size_t)grid*k);
+      double x = double(i), y=double(j), z=double(k);
+      double cx=grid/2.0, cy=grid/2.0;
+      double dx=x-cx, dy=y-cy;
+      double r = std::sqrt(dx*dx+dy*dy)+1e-6;
+      // Swirl + weak updraft + turbulence term (sin) to mimic Plume
+      double turb = 0.1 * std::sin(0.1*x) * std::cos(0.1*y) * std::sin(0.05*z);
+      u[id] = -dy/r * 0.8 + turb;
+      v[id] =  dx/r * 0.8 + turb;
+      w[id] =  0.15 + 0.05*std::sin(0.07*z) + turb*0.5;
+    }
   }
   vel.clear();
   vel["u"]=u; vel["v"]=v; vel["w"]=w;
@@ -449,7 +464,7 @@ static GpuTiming bench_one_N(
 
 int main(int argc, char* argv[]) {
   int grid = 128;
-  int steps = 2000;
+  int steps = 10000; // paper Table 2 max_steps=10000 dt=0.05 (Table 3: 9909M steps/1M particles = 9909 avg, 10 steps=0.1% workload insufficient)
   int block_cells = 8;
   std::string integrator_str = "both"; // Euler, RK4, both
   std::string sweep = "quick"; // quick or full
@@ -462,6 +477,8 @@ int main(int argc, char* argv[]) {
   double dt_override = 0.05;
   int warmup_override = -1;
   int repeats_override = -1;
+  std::string seed_mode = "centered"; // centered (paper p6 box) or uniform (entire domain, Table 3)
+  std::string field_type = "swirl"; // swirl or plume (vertical coherence)
 
   for(int i=1;i<argc;++i){
     if(!strcmp(argv[i],"--grid") && i+1<argc) grid=atoi(argv[++i]);
@@ -477,11 +494,15 @@ int main(int argc, char* argv[]) {
     else if(!strcmp(argv[i],"--dt") && i+1<argc) dt_override=atof(argv[++i]);
     else if(!strcmp(argv[i],"--repeats") && i+1<argc) repeats_override=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--warmup") && i+1<argc) warmup_override=atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--seed") && i+1<argc) seed_mode=argv[++i];
+    else if(!strcmp(argv[i],"--field") && i+1<argc) field_type=argv[++i];
     else if(!strcmp(argv[i],"--help") || !strcmp(argv[i],"-h")){
-      std::cout << "Usage: " << argv[0] << " [--grid 128] [--steps 2000] [--block 8] [--integrator both|RK4|Euler] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--nqueues N] [--n N] [--dt 0.05] [--repeats 5] [--warmup 5]\n";
+      std::cout << "Usage: " << argv[0] << " [--grid 128] [--steps 10000]  // paper default 10000, override --steps for quick [--block 8] [--integrator both|RK4|Euler] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--nqueues N] [--n N] [--dt 0.05] [--repeats 5] [--warmup 5]\n";
       std::cout << "  --mpmc: enable CoDATA-MPMC work queue (CSR + Vyukov MPMC, fixes O(nBlocks*N) scan bottleneck, paper Alg 1-2)\n";
       std::cout << "  --nqueues N: override number of MPMC queues (0=auto: 4 for A30 38SM, 8 for A100 108SM)\n";
       std::cout << "  --n N: single-N mode (paper scale: 100000, 500000). Overrides --sweep.\n";
+      std::cout << "  --seed centered|uniform: seed distribution (centered=paper p6 box [0.30,0.45]x[0.30,0.45]x[0.10,0.15], uniform=entire domain Table 3)\n";
+      std::cout << "  --field swirl|plume: velocity field (swirl=(-y,x,0.15)+turb, plume=buoyant vertical 0.85+z coherence)\n";
       return 0;
     }
   }
@@ -491,7 +512,8 @@ int main(int argc, char* argv[]) {
   std::cout << "Synthetic proxy: swirl field " << grid << "^3 (vs Plume 126x126x512 97MB, Half Cyl 64^3) — see docs for difference\n";
   std::cout << "Config: grid=" << grid << "^3 block=" << block_cells << " dt=0.05 steps=" << steps
             << " integrator=" << integrator_str << " sweep=" << sweep << "\n";
-  std::cout << "Seeds: uniform in centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] normalized (paper p6)\n";
+  std::cout << "Seeds: " << seed_mode << " (" << (seed_mode=="uniform"?"entire domain [0.05,0.95] Table 3":"centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] paper p6") << ")\n";
+  std::cout << "Field: " << field_type << " (" << (field_type=="plume"?"plume-like buoyant 0.85+z vertical coherence, particles stay 8 steps":"swirl (-y,x,0.15)+turb") << ")\n";
   std::cout << "Timing: warmup 20 + median " << (use_mpmc? "20":"10") << " via cudaEventRecord (paper uses 100), bench reports GM-POP vs legacy CoDATA vs MPMC when --mpmc\n";
   std::cout << "Kernels: GM-POP (simple, 1 thread/particle, global) vs CoDATA persistent (blocklets+shared+rebin) vs CoDATA-MPMC (CSR+Vyukov MPMC, Alg 1-2)\n";
   if(use_mpmc) std::cout << "MPMC: enabled (--mpmc) Q=" << (nQueues_override?nQueues_override:0) << " (auto 4 for A30 38SM, 8 for A100 108SM), 256 threads/worker, M=4096, g=1 Euler/g=2 RK4\n";
@@ -525,14 +547,14 @@ int main(int argc, char* argv[]) {
   std::vector<int> Ns_full  = {100,1000,5000,20000,35000,50000,80000,100000,500000,1000000};
   std::vector<int> Ns = (sweep=="full" ? Ns_full : Ns_quick);
   if (single_n > 0) Ns = {single_n};
-  // For full 1M with 10k steps, need extra time — user can set --steps 10000
+  // For full 1M with 10k steps (paper default), --steps override for quick tests; 10 steps insufficient (0.1% workload, see docs S3.5)
   const double dt = (dt_override>0? dt_override : 0.05);
   const int warmup = (warmup_override>=0? warmup_override : 20);
   const int repeats = (repeats_override>=0? repeats_override : 10);
 
   std::ofstream csv(csv_path);
-  if(use_mpmc) csv << "dataset,grid,integrator,block,N,steps,rho_B,n_blocks_total,n_blocks_occ,GM_POP_ms,CoDATA_noSMEM_ms,CoDATA_SMEM_ms,CoDATA_MPMC_ms,speedup_SMEM_vs_POP,speedup_MPMC_vs_POP,speedup_noSMEM_vs_POP,paper_POP_ms,paper_CoDATA_SMEM_ms,paper_speedup,rho_star,nQueues,note\n";
-  else csv << "dataset,grid,integrator,block,N,steps,rho_B,n_blocks_total,n_blocks_occ,GM_POP_ms,CoDATA_noSMEM_ms,CoDATA_SMEM_ms,speedup_SMEM_vs_POP,speedup_noSMEM_vs_POP,paper_POP_ms,paper_CoDATA_SMEM_ms,paper_speedup,rho_star,note\n";
+  if(use_mpmc) csv << "dataset,grid,integrator,block,seed,field,N,steps,rho_B,n_blocks_total,n_blocks_occ,GM_POP_ms,CoDATA_noSMEM_ms,CoDATA_SMEM_ms,CoDATA_MPMC_ms,speedup_SMEM_vs_POP,speedup_MPMC_vs_POP,speedup_noSMEM_vs_POP,paper_POP_ms,paper_CoDATA_SMEM_ms,paper_speedup,rho_star,nQueues,note\n";
+  else csv << "dataset,grid,integrator,block,seed,field,N,steps,rho_B,n_blocks_total,n_blocks_occ,GM_POP_ms,CoDATA_noSMEM_ms,CoDATA_SMEM_ms,speedup_SMEM_vs_POP,speedup_noSMEM_vs_POP,paper_POP_ms,paper_CoDATA_SMEM_ms,paper_speedup,rho_star,note\n";
 
   // Markdown accumulator
   std::ostringstream md;
@@ -540,7 +562,7 @@ int main(int argc, char* argv[]) {
   md << "**Branch:** `codata-verify` (from `gpu-measure` 01f2755)  \n";
   md << "**Paper:** [CoDATA SC'25 arXiv:2612.18765](https://arxiv.org/abs/2612.18765) — persistent thread blocks, shared-mem staging, 10.22× GPU POP, rho* 122 (Plume) / 181 (Half Cylinder).  \n";
   md << "**Date:** 2026-12-24 — A30 (Ampere 24 GB, driver 580.178, CUDA 13.0, nvcc 12.9.1, arch 80)  \n";
-  md << "**Config:** `dt=0.05`, `steps=" << steps << "` (paper 10000, verification uses 2000 for time; full 10000 via `--steps 10000`), `b=" << block_cells << "` (paper Table 1 optimal, tile 9³×24=17496 B < 48 KB, 3 workers/SM; old b=32 => 33³×24=862 kB spill caused inversion).  \n";
+  md << "**Config:** `dt=0.05`, `steps=" << steps << "` (paper Table 2 max_steps=10000 dt=0.05 default; ` --steps` override for quick tests, 10 steps=0.1% workload insufficient - see S3.5), `b=" << block_cells << "` (paper Table 1 optimal, tile 9³×24=17496 B < 48 KB, 3 workers/SM; old b=32 => 33³×24=862 kB spill caused inversion).  \n";
   md << "**Seeds:** uniform in centered box [0.30,0.45]×[0.30,0.45]×[0.10,0.15] normalized (paper p.6).  \n";
   md << "**Timing:** warmup 20 + median of 10 via `cudaEventRecord` (paper uses 100 runs, CI uses 10). GPU kernel time only, not host alloc.  \n\n";
   md << "## Synthetic Proxy vs Paper Datasets\n\n";
@@ -560,7 +582,7 @@ int main(int argc, char* argv[]) {
     int g = ds.grid;
     RegularSimplicialMesh mesh({(uint64_t)g,(uint64_t)g,(uint64_t)g});
     std::map<std::string, ftk::ndarray<double>> vel;
-    build_synthetic_field(g, vel, mesh);
+    build_synthetic_field(g, vel, mesh, field_type);
     // Flatten velocities for GPU
     size_t nverts = (size_t)g*g*g;
     std::vector<double> h_u(nverts), h_v(nverts), h_w(nverts);
@@ -595,7 +617,7 @@ int main(int argc, char* argv[]) {
       }
 
       for (int N: Ns) {
-        if (N==1000000 && g==128 && steps>2000) {
+        if (N==1000000 && g==128) { // OOM guard for 1M (paper Table 3: 1M*10k=10B steps total, 9909M actual)
           // Check OOM guard — reduce if needed
           size_t est = (size_t)N * 7 * 8 + nverts*3*8;
           if (est > (size_t)20<<30) {
@@ -603,15 +625,24 @@ int main(int argc, char* argv[]) {
             continue;
           }
         }
-        // Generate seeds in centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] normalized -> grid index space
+        // Generate seeds: centered (paper p6) or uniform (entire domain Table 3)
         std::mt19937 rng(42 + N);
-        std::uniform_real_distribution<double> dx(0.30,0.45), dy(0.30,0.45), dz(0.10,0.15);
         std::vector<double> sx(N), sy(N), sz(N);
-        for(int i=0;i<N;++i){
-          double nx = dx(rng), ny = dy(rng), nz = dz(rng);
-          sx[i] = nx * (g-1);
-          sy[i] = ny * (g-1);
-          sz[i] = nz * (g-1);
+        if (seed_mode=="uniform") {
+          std::uniform_real_distribution<double> ux(0.05,0.95), uy(0.05,0.95), uz(0.05,0.95);
+          for(int i=0;i<N;++i){
+            sx[i] = ux(rng) * (g-1);
+            sy[i] = uy(rng) * (g-1);
+            sz[i] = uz(rng) * (g-1);
+          }
+        } else {
+          std::uniform_real_distribution<double> dx(0.30,0.45), dy(0.30,0.45), dz(0.10,0.15);
+          for(int i=0;i<N;++i){
+            double nx = dx(rng), ny = dy(rng), nz = dz(rng);
+            sx[i] = nx * (g-1);
+            sy[i] = ny * (g-1);
+            sz[i] = nz * (g-1);
+          }
         }
 
         GpuTiming gt{};
@@ -643,7 +674,7 @@ int main(int argc, char* argv[]) {
                     << std::setw(9)<<std::fixed<<std::setprecision(2)<<speedup_pop_over_codata
                     << std::setw(9)<<speedup_mpmc
                     << std::setw(8)<< (p_speed>0? std::to_string(p_speed).substr(0,4): "-") << "\n";
-          csv << ds.name << "," << g << "," << iname << "," << block_cells << "," << N << "," << steps << ","
+          csv << ds.name << "," << g << "," << iname << "," << block_cells << "," << seed_mode << "," << field_type << "," << N << "," << steps << ","
               << gt.rho_B << "," << gt.n_blocks_total << "," << gt.n_blocks_occ << ","
               << gt.pop_ms << "," << gt.codata_no_smem_ms << "," << gt.codata_ms << "," << gt.codata_mpmc_ms << ","
               << speedup_pop_over_codata << "," << speedup_mpmc << "," << speedup_no_smem << ","
@@ -670,7 +701,7 @@ int main(int argc, char* argv[]) {
                     << std::setw(12)<< (p_pop>0? std::to_string((int)p_pop) : "-")
                     << std::setw(12)<< (p_cod>0? std::to_string((int)p_cod) : "-")
                     << std::setw(8)<< (p_speed>0? std::to_string(p_speed).substr(0,4): "-") << "\n";
-          csv << ds.name << "," << g << "," << iname << "," << block_cells << "," << N << "," << steps << ","
+          csv << ds.name << "," << g << "," << iname << "," << block_cells << "," << seed_mode << "," << field_type << "," << N << "," << steps << ","
               << gt.rho_B << "," << gt.n_blocks_total << "," << gt.n_blocks_occ << ","
               << gt.pop_ms << "," << gt.codata_no_smem_ms << "," << gt.codata_ms << ","
               << speedup_pop_over_codata << "," << speedup_no_smem << ","
@@ -727,8 +758,8 @@ int main(int argc, char* argv[]) {
     out << "  -DCMAKE_CUDA_COMPILER=/nfs/gce/projects/PEDAL-GCE/hguo/ci/cuda-12.9.1/bin/nvcc \\\n";
     out << "  -DCMAKE_CUDA_ARCHITECTURES=80 -DFTK_ENABLE_BENCHMARKS=ON -DCMAKE_BUILD_TYPE=Release\n";
     out << "cmake --build /scratch/hguo/build-codata-verify -j4 --target bench_codata_gpu_verify\n";
-    out << "# Quick crossover check (100–100K, 2000 steps, ~2 min):\n";
-    out << "./build-codata-verify/benchmarks/bench_codata_gpu_verify --sweep quick --steps 2000 --csv /tmp/codata_verify.csv\n";
+    out << "# Quick crossover check (100–100K, 10000 steps paper default, ~8 min; use --steps 100 for CI quick):\n";
+    out << "./build-codata-verify/benchmarks/bench_codata_gpu_verify --sweep quick --steps 10000 --csv /tmp/codata_verify.csv  // paper default 10000\n";
     out << "# Full 1M verification (500K,1M, 10000 steps, ~10 min):\n";
     out << "./build-codata-verify/benchmarks/bench_codata_gpu_verify --sweep full --steps 10000 --csv /tmp/codata_verify_full.csv\n";
     out << "nvidia-smi # ensure A30 available\n";
