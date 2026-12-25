@@ -593,6 +593,7 @@ int main(int argc, char* argv[]) {
   std::string integrator_str = "both"; // Euler, RK4, both
   std::string field_str = "plume"; // plume (paper-coherent) or swirl (legacy divergence)
   std::string dataset_str = ""; // ""=synthetic proxy, "ctbl"=CTBL 384x384x130, "nyx"=Nyx 512^3, "halfcyl"=re320 (if available)
+  std::string seed_str = "centered"; // centered (paper box 0.30-0.45 etc 0.34% vol) or uniform (entire domain)
   std::string sweep = "quick"; // quick or full
   std::string csv_path = "/tmp/codata_verify.csv";
   std::string md_path = "docs/CODATA_VERIFICATION.md";
@@ -611,6 +612,7 @@ int main(int argc, char* argv[]) {
     else if(!strcmp(argv[i],"--integrator") && i+1<argc) integrator_str=argv[++i];
     else if(!strcmp(argv[i],"--field") && i+1<argc) field_str=argv[++i];
     else if(!strcmp(argv[i],"--dataset") && i+1<argc) dataset_str=argv[++i];
+    else if(!strcmp(argv[i],"--seed") && i+1<argc) seed_str=argv[++i];
     else if(!strcmp(argv[i],"--sweep") && i+1<argc) sweep=argv[++i];
     else if(!strcmp(argv[i],"--csv") && i+1<argc) csv_path=argv[++i];
     else if(!strcmp(argv[i],"--md") && i+1<argc) md_path=argv[++i];
@@ -621,23 +623,30 @@ int main(int argc, char* argv[]) {
     else if(!strcmp(argv[i],"--repeats") && i+1<argc) repeats_override=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--warmup") && i+1<argc) warmup_override=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--help") || !strcmp(argv[i],"-h")){
-      std::cout << "Usage: " << argv[0] << " [--grid 128] [--steps 10000]  // paper default 10000, override --steps for quick [--block 8] [--integrator both|RK4|Euler] [--field plume|swirl] [--dataset ctbl|nyx|halfcyl] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--nqueues N] [--n N] [--dt 0.05] [--repeats 5] [--warmup 5]\n";
+      std::cout << "Usage: " << argv[0] << " [--grid 128] [--steps 10000]  // paper default 10000, override --steps for quick [--block 8] [--integrator both|RK4|Euler] [--field plume|swirl] [--dataset ctbl|nyx|halfcyl|synth --seed centered|uniform] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--nqueues N] [--n N] [--dt 0.05] [--repeats 5] [--warmup 5]\n";
       std::cout << "  --mpmc: enable CoDATA-MPMC work queue (CSR + Vyukov MPMC, fixes O(nBlocks*N) scan bottleneck, paper Alg 1-2)\n";
       std::cout << "  --nqueues N: override number of MPMC queues (0=auto: 4 for A30 38SM, 8 for A100 108SM)\n";
       std::cout << "  --n N: single-N mode (paper scale: 100000, 500000). Overrides --sweep.\n";
-      std::cout << "  --dataset ctbl|nyx: use exact CTBL 384x384x130 (39168 blocks) or Nyx 512^3 (262144 blocks) from /scratch/hguo/codata_datasets/\n";
-      std::cout << "  --field plume|swirl: plume-coherent (paper vertical 0.85, stay 8 steps) vs swirl divergent (legacy 0.8/r, exit 1 step)\n";
+      std::cout << "  --dataset ctbl|nyx|halfcyl|synth: ctbl 384x384x130 39168 230MB, nyx 512^3 262144 2.7GB, synth=proxy grid^3\n";
+      std::cout << "  --field plume|swirl: plume-coherent w0*exp(-r^2/2sig^2) stay 8 steps/M4096 vs swirl divergent\n";
+      std::cout << "  --seed centered|uniform: centered [0.30,0.45]x[0.30,0.45]x[0.10,0.15] 0.34% vol rho_B=N/32 vs uniform entire domain 96% occ rho_B=N/3957\n";
       return 0;
     }
   }
+
+  // Normalize dataset_str: synth alias means synthetic proxy
+  if (dataset_str=="synth" || dataset_str=="synthetic") dataset_str="";
+  // Validate seed_str
+  if (seed_str!="centered" && seed_str!="uniform") { fprintf(stderr,"Unknown --seed %s (expected centered|uniform)\n", seed_str.c_str()); return 1; }
 
   std::cout << "=== CoDATA GPU-vs-GPU verification (paper-accurate b=" << block_cells << ") ===\n";
   std::cout << "Paper: https://arxiv.org/abs/2612.18765 — persistent blocks + shared staging, 10.22x GPU POP, rho* 122/181\n";
   if (!dataset_str.empty()) std::cout << "Dataset: exact " << dataset_str << " from /scratch/hguo/codata_datasets/ (CTBL 384x384x130 39168 blocks, Nyx 512^3 262144 blocks)\n";
   else std::cout << "Synthetic proxy: " << field_str << " field " << grid << "^3 (vs Plume 126x126x512 97MB, Half Cyl 64^3) — plume=coherent vertical, swirl=divergent legacy\n";
   std::cout << "Config: grid=" << grid << "^3 block=" << block_cells << " dt=0.05 steps=" << steps
-            << " integrator=" << integrator_str << " field=" << field_str << (dataset_str.empty()?"":" dataset="+dataset_str) << " sweep=" << sweep << "\n";
-  std::cout << "Seeds: uniform in centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] normalized (paper p6)\n";
+            << " integrator=" << integrator_str << " field=" << field_str << " seed=" << seed_str << (dataset_str.empty()?"":" dataset="+dataset_str) << " sweep=" << sweep << "\n";
+  if (seed_str=="centered") std::cout << "Seeds: centered [0.30,0.45]x[0.30,0.45]x[0.10,0.15] 0.34% vol rho_B=N/32 (128^3 4096) paper p6\n";
+  else std::cout << "Seeds: uniform entire domain 96% occ rho_B=N/3957 (128^3 4096)\n";
   std::cout << "Timing: warmup 20 + median " << (repeats_override>=0?repeats_override:100) << " (paper 100 after 20 warmup; CI use --repeats 10 --warmup 5)  via cudaEventRecord, bench reports GM-POP vs legacy CoDATA vs MPMC when --mpmc\n";
   std::cout << "Kernels: GM-POP (simple, 1 thread/particle, global) vs CoDATA persistent (blocklets+shared+rebin) vs CoDATA-MPMC (CSR+Vyukov MPMC, Alg 1-2)\n";
   if(use_mpmc) std::cout << "MPMC: enabled (--mpmc) Q=" << (nQueues_override?nQueues_override:0) << " (auto 4 for A30 38SM, 8 for A100 108SM), 256 threads/worker, M=4096, g=1 Euler/g=2 RK4\n";
@@ -701,11 +710,12 @@ int main(int argc, char* argv[]) {
   // Markdown accumulator
   std::ostringstream md;
   md << "# CoDATA GPU-vs-GPU Verification — A30 Measured\n\n";
-  md << "**Branch:** `codata-verify` (from `gpu-measure` 01f2755)  \n";
+  md << "**Branch:** `codata-sweep2` (roofline2 7234cc0 + seed uniform/centered + dataset ctbl|nyx|synth)  \n";
   md << "**Paper:** [CoDATA SC'25 arXiv:2612.18765](https://arxiv.org/abs/2612.18765) — persistent thread blocks, shared-mem staging, 10.22× GPU POP, rho* 122 (Plume) / 181 (Half Cylinder).  \n";
-  md << "**Date:** 2026-12-24 — A30 (Ampere 24 GB, driver 580.178, CUDA 13.0, nvcc 12.9.1, arch 80)  \n";
+  md << "**Date:** 2026-12-25 — A30 (Ampere 24 GB, driver 580.178, CUDA 13.0, nvcc 12.9.1, arch 80) 56SM  \n";
   md << "**Config:** `dt=0.05`, `steps=" << steps << "` (paper Table 2 max_steps=10000 dt=0.05 default; ` --steps` override for quick tests, 10 steps=0.1% workload insufficient - see S3.5), `b=" << block_cells << "` (paper Table 1 optimal, tile 9³×24=17496 B < 48 KB, 3 workers/SM; old b=32 => 33³×24=862 kB spill caused inversion).  \n";
-  md << "**Seeds:** uniform in centered box [0.30,0.45]×[0.30,0.45]×[0.10,0.15] normalized (paper p.6).  \n";
+  if (seed_str=="centered") md << "**Seeds:** centered [0.30,0.45]×[0.30,0.45]×[0.10,0.15] 0.34% vol rho_B=N/32 for 128³ 4096 (paper p.6).  \n";
+  else md << "**Seeds:** uniform entire domain 96% occ rho_B=N/3957 for 128³ 4096.  \n";
   md << "**Timing:** warmup 20 + median 100 via `cudaEventRecord` (paper-accurate; audit 7001ffa 10->100). GPU kernel time only — excludes H2D field upload (one-time, before event) and CSR alloc (preallocated outside timed loop). See caveat below.    \n\n";
   md << "## Synthetic Proxy vs Paper Datasets\n\n";
   md << "Paper uses Plume 126×126×512 (~97 MB, 15.8 M verts, 16×16×64=16384 blocklets at b=8) and Half Cylinder 64³ (~1 MB, 8³=512 blocklets at b=8).  \n";
@@ -817,15 +827,26 @@ int main(int argc, char* argv[]) {
             continue;
           }
         }
-        // Generate seeds in centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] normalized -> grid index space
+        // Generate seeds: centered box vs uniform entire domain
         std::mt19937 rng(42 + N);
-        std::uniform_real_distribution<double> dx(0.30,0.45), dy(0.30,0.45), dz(0.10,0.15);
         std::vector<double> sx(N), sy(N), sz(N);
-        for(int i=0;i<N;++i){
-          double nx = dx(rng), ny = dy(rng), nz = dz(rng);
-          sx[i] = nx * (g-1);
-          sy[i] = ny * (g-1);
-          sz[i] = nz * (g-1);
+        if (seed_str=="centered") {
+          std::uniform_real_distribution<double> dx(0.30,0.45), dy(0.30,0.45), dz(0.10,0.15);
+          for(int i=0;i<N;++i){
+            double nx = dx(rng), ny = dy(rng), nz = dz(rng);
+            sx[i] = nx * (g-1);
+            sy[i] = ny * (g-1);
+            sz[i] = nz * (g-1);
+          }
+        } else {
+          // uniform entire domain [0, g-1] (paper uniform alternative, 96% occ)
+          std::uniform_real_distribution<double> dx(0.0, 1.0), dy(0.0, 1.0), dz(0.0, 1.0);
+          for(int i=0;i<N;++i){
+            double nx = dx(rng), ny = dy(rng), nz = dz(rng);
+            sx[i] = nx * (g-1);
+            sy[i] = ny * (g-1);
+            sz[i] = nz * (g-1);
+          }
         }
 
         GpuTiming gt{};
