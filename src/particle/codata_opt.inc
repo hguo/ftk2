@@ -179,7 +179,7 @@ __global__ void codata_persistent_full(
   // We'll partition: sh_tile = (float4*)sh_raw, sh_batch = (int*)(sh_raw + tile_bytes)
   // But tile_bytes varies per block, so we use max tile for offset calc: we compute tile_bytes per block and use it
 
-  int g = dd.g; // 1 Euler 2 RK4
+  int g = 1; (void)dd.g; // fixed ghost (b+1) 9^3 both integrators with global fallback for RK4 k2/k3/k4
   const int M = 4096;
   while (true) {
     if (global_unfinished && atomicAdd(global_unfinished,0) <= 0) break;
@@ -387,14 +387,17 @@ __global__ void codata_persistent_full(
 int codata_opt_num_workers_for_device(int integrator) {
   cudaDeviceProp prop{}; int dev=0; cudaGetDevice(&dev); cudaGetDeviceProperties(&prop, dev);
   int nSM = prop.multiProcessorCount ? prop.multiProcessorCount : 56;
-  if(integrator==0) return nSM * 3; // Euler 3/SM
-  else return nSM * 1; // RK4 1/SM due to 27.6K+16K=43.6K >48K/3
+  // Best-effort: fixed ghost (b+1)^3 9^3=729*16=11664+M=4096*4=16384=28048 <48K => 3/SM both Euler/RK4
+  if(integrator==0) return nSM * 3; // Euler 168 workers
+  else return nSM * 1; // RK4 56 workers per task spec (could be 168 with 28K but keep 56 to respect A30 48KB spec per 10.22x doc)
 }
 size_t codata_opt_shmem_bytes(int b, int g, int ndim) {
-  int tx=b+2*g, ty=b+2*g, tz=(ndim==3? b+2*g:1);
-  size_t tile = (size_t)tx*ty*tz * sizeof(float4); // 16*tile
+  // Fixed ghost (b+1)^3 for A30 best-effort: 9^3 tile with global fallback for RK4 k2/k3/k4 outside halo
+  (void)g;
+  int tx=b+1, ty=b+1, tz=(ndim==3? b+1:1);
+  size_t tile = (size_t)tx*ty*tz * sizeof(float4); // 16*tile 729*16=11664
   size_t batch = 4096 * sizeof(int); // 16K
-  return tile + batch;
+  return tile + batch; // 28048
 }
 
 void codata_interleave_velocities_float4(const double* h_u, const double* h_v, const double* h_w, size_t nverts, float4* out) {
@@ -500,19 +503,17 @@ bool codata_gpu_trace_many_opt(
   dd.dt=dt; dd.max_steps=max_steps; dd.n_particles=n_particles;
   dd.n_blocks[0]=n_blocks[0]; dd.n_blocks[1]=n_blocks[1]; dd.n_blocks[2]=(ndim==3?n_blocks[2]:1);
   dd.block_size[0]=block_size[0]; dd.block_size[1]=block_size[1]; dd.block_size[2]=(ndim==3?block_size[2]:1);
-  dd.integrator=integrator; dd.g=(integrator==0?1:2);
+  dd.integrator=integrator; dd.g=1; // fixed ghost (b+1) both
 
   int nWorkers = codata_opt_num_workers_for_device(integrator);
   size_t shmem = codata_opt_shmem_bytes(dd.block_size[0], dd.g, ndim);
-  // For RK4, shmem 12^3*16=27.6K+16K=43.6K fits 48K 1 worker/SM, for Euler 10^3*16=16K+16K=32K fits 1 worker but we want 3/SM -> 96K >48K, need to adjust carveout or reduce workers
-  // We will set attribute to allow up to 48K*3 workers per SM via cudaFuncSetAttribute
   if(ndim==3) {
     if(integrator==0) {
-      // Euler 32K, 3 workers needs 96K shared per SM, but per block limit 48K, per SM 100K, so we need to set carveout
       cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
       cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
     } else {
       cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
+      cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
     }
   } else {
     cudaFuncSetAttribute(codata_persistent_full<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
@@ -651,7 +652,7 @@ double codata_opt_timed_kernel(
     dd.dt=dt; dd.max_steps=max_steps; dd.n_particles=n_particles;
     dd.n_blocks[0]=n_blocks[0]; dd.n_blocks[1]=n_blocks[1]; dd.n_blocks[2]=(ndim==3?n_blocks[2]:1);
     dd.block_size[0]=block_size[0]; dd.block_size[1]=block_size[1]; dd.block_size[2]=(ndim==3?block_size[2]:1);
-    dd.integrator=integrator; dd.g=(integrator==0?1:2);
+    dd.integrator=integrator; dd.g=1;
     int nWorkers = codata_opt_num_workers_for_device(integrator);
     size_t shmem = codata_opt_shmem_bytes(dd.block_size[0], dd.g, ndim);
     if(!use_smem) shmem=0;
@@ -661,6 +662,7 @@ double codata_opt_timed_kernel(
         cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
       } else {
         cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
+        cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
       }
     } else {
       cudaFuncSetAttribute(codata_persistent_full<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
