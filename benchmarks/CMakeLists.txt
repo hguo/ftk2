@@ -64,6 +64,7 @@ if(FTK_ENABLE_BENCHMARKS)
     message(STATUS "Benchmark bench_codata_gpu_verify enabled (GPU-vs-GPU b=8 verification)")
   endif()
 
+
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_codata_endloc.cu")
     add_executable(bench_codata_endloc bench_codata_endloc.cu)
     target_link_libraries(bench_codata_endloc PRIVATE ftk2_particle ftk2)
