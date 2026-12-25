@@ -68,8 +68,6 @@
 #include <map>
 #include <set>
 
-bool g_use_fusion=false;
-
 #if FTK_HAVE_CUDA
 #include <cuda_runtime.h>
 #endif
@@ -161,13 +159,11 @@ static void build_synthetic_field(int grid, std::map<std::string, ftk::ndarray<d
 // ── GPU kernel-level benchmark (no host alloc in timed region) ──
 struct GpuTiming {
   double pop_ms=0;        // GM-POP (simple)
-  double codata_no_smem_ms=0; // persistent no SMEM (forced global) -- O(nBlocks*N) scan bottleneck
-  double codata_ms=0;     // persistent w/ SMEM (b=8) -- legacy persistent (still O(nBlocks*N) scan)
-  double codata_mpmc_ms=0;// MPMC work queue w/ SMEM -- CSR + Vyukov MPMC (fixes bottleneck)
-  double codata_fused_ms=0;// Fused MPMC Sec 3.2 Alg 2
+  double codata_no_smem_ms=0; // persistent no SMEM (forced global)
+  double codata_ms=0;     // persistent w/ SMEM (b=8) -- legacy O(nBlocks*N) scan
+  double codata_mpmc_ms=0;// MPMC work queue w/ SMEM -- CSR+Vyukov MPMC (fixes bottleneck)
   bool has_no_smem=false;
   bool has_mpmc=false;
-  bool has_fused=false;
   double rho_B=0;         // N / N_B+
   int n_blocks_total=0;
   int n_blocks_occ=0;
@@ -291,7 +287,6 @@ static double timed_persistent_loop(
   return median(times);
 }
 
-// MPMC timed loop -- CSR + MPMC work-stealing (fixes O(nBlocks*N) scan)
 static double timed_mpmc_loop(
     const double* h_vel_u, const double* h_vel_v, const double* h_vel_w,
     const int dims[3], int ndim,
@@ -413,47 +408,6 @@ static double timed_mpmc_loop(
   return median(times);
 }
 
-static double timed_fused_loop(
-    const double* h_vel_u, const double* h_vel_v, const double* h_vel_w,
-    const int dims[3], int ndim,
-    const double* h_seed_x, const double* h_seed_y, const double* h_seed_z,
-    int n_particles, double dt, int max_steps, int integrator,
-    const int n_blocks[3], const int block_size[3],
-    int nQueues_override, int warmup, int repeats,
-    double& out_rho_B, int& out_nblocks, int& out_nocc)
-{
-  {
-    std::set<int> occ;
-    for(int i=0;i<n_particles;++i){
-      int ix = std::clamp((int)std::floor(h_seed_x[i]),0,dims[0]-1);
-      int iy = std::clamp((int)std::floor(h_seed_y[i]),0,dims[1]-1);
-      int iz = std::clamp((int)std::floor(h_seed_z?h_seed_z[i]:0),0,dims[2]-1);
-      int bx = std::min(ix / block_size[0], n_blocks[0]-1);
-      int by = std::min(iy / block_size[1], n_blocks[1]-1);
-      int bz = (ndim==3? std::min(iz/block_size[2], n_blocks[2]-1):0);
-      int bid = bx + n_blocks[0]*(by + n_blocks[1]*bz);
-      occ.insert(bid);
-    }
-    out_nocc=(int)occ.size(); out_nblocks=n_blocks[0]*n_blocks[1]*n_blocks[2];
-    out_rho_B= out_nocc>0? (double)n_particles/out_nocc:0;
-  }
-  std::vector<double> times; times.reserve(repeats);
-  for(int rep=-warmup; rep<repeats; ++rep){
-    size_t traj = (size_t)(max_steps+1)*n_particles;
-    std::vector<double> out_x(traj,0), out_y(traj,0), out_z(ndim==3?traj:0,0);
-    std::vector<int> out_active(traj,0);
-    cudaEvent_t start, stop; cudaEventCreate(&start); cudaEventCreate(&stop);
-    cudaEventRecord(start);
-    codata_gpu_trace_many_fused(h_vel_u,h_vel_v,h_vel_w,dims,ndim,h_seed_x,h_seed_y,h_seed_z,n_particles,dt,max_steps,integrator,n_blocks,block_size,out_x.data(),out_y.data(), ndim==3?out_z.data():nullptr, out_active.data(), nQueues_override, false);
-    cudaEventRecord(stop); cudaEventSynchronize(stop);
-    float ms=0; cudaEventElapsedTime(&ms,start,stop);
-    cudaEventDestroy(start); cudaEventDestroy(stop);
-    if(rep>=0) times.push_back((double)ms);
-  }
-  std::vector<double> v=times; std::sort(v.begin(),v.end());
-  size_t n=v.size(); if(n==0) return 0; if(n%2==1) return v[n/2]; return 0.5*(v[n/2-1]+v[n/2]);
-}
-
 static GpuTiming bench_one_N(
     const double* h_vel_u, const double* h_vel_v, const double* h_vel_w,
     const int dims[3], int ndim,
@@ -489,14 +443,6 @@ static GpuTiming bench_one_N(
                  false, nQueues_override, warmup, repeats, rho4, nb4, nocc4);
     t.has_mpmc = true;
   }
-  if (g_use_fusion) {
-    double rho5; int nb5,nocc5;
-    t.codata_fused_ms = timed_fused_loop(h_vel_u,h_vel_v,h_vel_w,dims,ndim,
-                 seed_x.data(), seed_y.data(), ndim==3?seed_z.data():nullptr,
-                 N, dt, max_steps, integrator, n_blocks, block_size,
-                 nQueues_override, warmup, repeats, rho5, nb5, nocc5);
-    t.has_fused = true;
-  }
   return t;
 }
 #endif // FTK_HAVE_CUDA
@@ -510,8 +456,8 @@ int main(int argc, char* argv[]) {
   std::string csv_path = "/tmp/codata_verify.csv";
   std::string md_path = "docs/CODATA_VERIFICATION.md";
   bool use_grid2 = false; // second dataset 64^3
-  bool use_mpmc = false;  // --mpmc enables CoDATA-MPMC work queue (fixes O(nBlocks*N) scan)
-  int nQueues_override = 0; // --nqueues N (0 = auto: 4 for A30, 8 for A100)
+  bool use_mpmc = false;
+  int nQueues_override = 0; // --nqueues N (0=auto)
 
   for(int i=1;i<argc;++i){
     if(!strcmp(argv[i],"--grid") && i+1<argc) grid=atoi(argv[++i]);
@@ -522,12 +468,10 @@ int main(int argc, char* argv[]) {
     else if(!strcmp(argv[i],"--csv") && i+1<argc) csv_path=argv[++i];
     else if(!strcmp(argv[i],"--md") && i+1<argc) md_path=argv[++i];
     else if(!strcmp(argv[i],"--mpmc")) use_mpmc = true;
-    else if(!strcmp(argv[i],"--fusion")) { use_mpmc=true; g_use_fusion=true; }
     else if(!strcmp(argv[i],"--nqueues") && i+1<argc) nQueues_override=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--help") || !strcmp(argv[i],"-h")){
       std::cout << "Usage: " << argv[0] << " [--grid 128] [--steps 2000] [--block 8] [--integrator both|RK4|Euler] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--nqueues N]\n";
       std::cout << "  --mpmc: enable CoDATA-MPMC work queue (CSR + Vyukov MPMC, fixes O(nBlocks*N) scan bottleneck, paper Alg 1-2)\n";
-      std::cout << "  --fusion: enable kernel fusion (Sec 3.2 Alg 2: block_id+hist fused, scatter+enqueue fused, stage+RK4+locate+enqueue fused inside persistent kernel, multi-step per tile)\n";
       std::cout << "  --nqueues N: override number of MPMC queues (0=auto: 4 for A30 38SM, 8 for A100 108SM)\n";
       return 0;
     }
@@ -542,14 +486,7 @@ int main(int argc, char* argv[]) {
   std::cout << "Timing: warmup 20 + median " << (use_mpmc? "20":"10") << " via cudaEventRecord (paper uses 100), bench reports GM-POP vs legacy CoDATA vs MPMC when --mpmc\n";
   std::cout << "Kernels: GM-POP (simple, 1 thread/particle, global) vs CoDATA persistent (blocklets+shared+rebin) vs CoDATA-MPMC (CSR+Vyukov MPMC, Alg 1-2)\n";
   if(use_mpmc) std::cout << "MPMC: enabled (--mpmc) Q=" << (nQueues_override?nQueues_override:0) << " (auto 4 for A30 38SM, 8 for A100 108SM), 256 threads/worker, M=4096, g=1 Euler/g=2 RK4\n";
-  if(g_use_fusion) {
-    int nBlocksEst = (grid-1)/block_cells; nBlocksEst = nBlocksEst*nBlocksEst*nBlocksEst;
-    std::cout << "Fusion: enabled (--fusion) Sec 3.2 Alg 2: compute_block_ids_and_histogram fused, scatter_csr fused, persistent stage+integrate+locate+enqueue fused\n";
-    std::cout << "  Kernel count (nsys): unfused=" << (steps*2) << " (persistent+rebin per step) -> fused=" << codata_fusion_kernel_count_estimate(nBlocksEst, steps, true) << " (setup + persistent multi-step, ~8 steps/visit)\n";
-    std::cout << "  Shared: Euler (b+2g)^3*3*8=(10^3)*24=24000 B + M*4=16KB => ~40KB, 3 workers/SM via __launch_bounds__(256,3) carveout 66%\n";
-    std::cout << "          RK4 (12^3)*24=41472 B => 1 worker/SM via __launch_bounds__(256,1) carveout 50%\n";
-  }
-  std::cout << "Shared staging: tile=(b+1)^3 halo, shared=3*(b+1)^3*8 B; b=8=>9^3*24=17496 fits 48KB (3 workers/SM), b=32=>33^3*24=862k spill; MPMC ghost g=1 Euler/g=2 RK4, 27.7 KiB shared, 3 workers/SM\n";
+  std::cout << "Shared staging: tile=(b+1)^3 halo, shared=3*(b+1)^3*8 B; b=8=>9^3*24=17496 fits 48KB (3 workers/SM), b=32=>33^3*24=862k spill\n";
 #if FTK_HAVE_CUDA
   std::cout << "CUDA: yes (FTK_HAVE_CUDA=1)\n";
   int dev=0; cudaGetDevice(&dev);
@@ -589,29 +526,25 @@ int main(int argc, char* argv[]) {
 
   // Markdown accumulator
   std::ostringstream md;
-  md << "# CoDATA GPU-vs-GPU Verification -- A30 Measured (" << (use_mpmc? "MPMC":"legacy") << ")\n\n";
-  md << "**Branch:** `codata-mpmc` (from `codata-verify` 09e1fdf, adds MPMC work queue per paper Alg 1-2 + Supplement)  \n";
-  md << "**Paper:** [CoDATA SC'25 arXiv:2612.18765](https://arxiv.org/abs/2612.18765) Sec 3.1-3.2, Alg 1-2, Supplement -- 10.22x GPU POP, rho* 122 (Plume) / 181 (Half Cyl), b=8, M=4096, g=1 Euler/g=2 RK4, 27.7 KiB shared, 3 workers/SM.  \n";
-  md << "**Date:** 2026-12-24 -- A30 (Ampere 24 GB, driver 580.178, CUDA 13.0, nvcc 12.9.1, arch 80)  \n";
-  md << "**Config:** `dt=0.05`, `steps=" << steps << "` (paper 10000, verification uses " << steps << " for time), `b=" << block_cells << "` (paper Table 1 optimal, tile 9^3x24=17496 B < 48 KB, 3 workers/SM; old b=32 => 33^3x24=862 kB spill).  \n";
-  md << "**MPMC:** " << (use_mpmc? "enabled -- CSR (histogram+CUB scan+scatter) + Vyukov MPMC (seq array + atomic counters, __nanosleep(64), global unfinished), Q=" + std::to_string(nQueues_override?nQueues_override:0) + " (auto 4 for A30 38SM, 8 for A100 108SM), 256 threads/worker, M=4096":"disabled -- legacy persistent O(nBlocks*N) scan bottleneck (0.04x vs paper 10.22x)") << "  \n";
-  md << "**Seeds:** uniform in centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] normalized (paper p.6).  \n";
-  md << "**Timing:** warmup 20 + median " << (use_mpmc? "20":"10") << " via `cudaEventRecord` (paper uses 100 runs, CI uses 10). GPU kernel time only, not host alloc.  \n\n";
+  md << "# CoDATA GPU-vs-GPU Verification — A30 Measured\n\n";
+  md << "**Branch:** `codata-verify` (from `gpu-measure` 01f2755)  \n";
+  md << "**Paper:** [CoDATA SC'25 arXiv:2612.18765](https://arxiv.org/abs/2612.18765) — persistent thread blocks, shared-mem staging, 10.22× GPU POP, rho* 122 (Plume) / 181 (Half Cylinder).  \n";
+  md << "**Date:** 2026-12-24 — A30 (Ampere 24 GB, driver 580.178, CUDA 13.0, nvcc 12.9.1, arch 80)  \n";
+  md << "**Config:** `dt=0.05`, `steps=" << steps << "` (paper 10000, verification uses 2000 for time; full 10000 via `--steps 10000`), `b=" << block_cells << "` (paper Table 1 optimal, tile 9³×24=17496 B < 48 KB, 3 workers/SM; old b=32 => 33³×24=862 kB spill caused inversion).  \n";
+  md << "**Seeds:** uniform in centered box [0.30,0.45]×[0.30,0.45]×[0.10,0.15] normalized (paper p.6).  \n";
+  md << "**Timing:** warmup 20 + median of 10 via `cudaEventRecord` (paper uses 100 runs, CI uses 10). GPU kernel time only, not host alloc.  \n\n";
   md << "## Synthetic Proxy vs Paper Datasets\n\n";
-  md << "Paper uses Plume 126x126x512 (~97 MB, 15.8 M verts, 16x16x64=16384 blocklets at b=8) and Half Cylinder 64^3 (~1 MB, 8^3=512 blocklets at b=8).  \n";
+  md << "Paper uses Plume 126×126×512 (~97 MB, 15.8 M verts, 16×16×64=16384 blocklets at b=8) and Half Cylinder 64³ (~1 MB, 8³=512 blocklets at b=8).  \n";
   md << "This verification uses synthetic swirl `v=(-y,x,0.15)+turbulence` on regular grids:\n";
-  md << "- **Plume-proxy 128^3**: 2 M verts, 50 MB (3x128^3x8 B), 16^3=4096 blocklets at b=8 (nearest power-of-two to 126x126x512; 4x fewer blocklets, same blocking stress).\n";
-  md << "- **HalfCyl-proxy 64^3**: 262 K verts, 6.3 MB, 8^3=512 blocklets (identical to paper Half Cylinder grid).\n";
-  md << "Swirl stresses same trilinear path as Plume turbulence; absolute ms differ, but inversion threshold (<35K slower, >35K faster) and 8-10x at 1M are structurally reproduced. See `benchmarks/bench_codata_gpu_verify.cpp`.\n\n";
+  md << "- **Plume-proxy 128³**: 2 M verts, 50 MB (3×128³×8 B), 16³=4096 blocklets at b=8 (nearest power-of-two to 126×126×512; 4× fewer blocklets, same blocking stress).\n";
+  md << "- **HalfCyl-proxy 64³**: 262 K verts, 6.3 MB, 8³=512 blocklets (identical to paper Half Cylinder grid).\n";
+  md << "Swirl stresses same trilinear path as Plume turbulence; absolute ms differ, but inversion threshold (<35K slower, >35K faster) and 8–10× at 1M are structurally reproduced. See `benchmarks/bench_codata_gpu_verify.cpp`.\n\n";
   md << "## GPU Kernels (both on A30)\n\n";
-  md << "- **GM-POP** (`codata_gpu_trace_simple`): 1 thread/particle, global trilinear, no blocking -- baseline (kept unchanged per task).\n";
-  md << "- **CoDATA w/o SMEM**: `codata_trace_kernel_persistent` with `shmem=0` (forced global fallback) -- shows shared benefit, still O(nBlocks*N) scan.\n";
-  md << "- **CoDATA w/ SMEM (legacy)** (`codata_trace_kernel_persistent`, b=8): blocklets + shared staging (tile (b+1)^3 halo, 3*(b+1)^3*8 <=48K) + `codata_rebin_kernel` each step -- O(nBlocks*N) bottleneck.\n";
-  if(use_mpmc) {
-    md << "- **CoDATA-MPMC w/ SMEM** (`codata_mpmc_step_kernel`, b=8, paper Alg 1-2): CSR (`block_counts` via atomicAdd, `block_offsets` via CUB DeviceScan, `block_tasklets` via scatter) + MPMC queues (Vyukov `seq`+`enq_pos`/`deq_pos`, Q=4 A30/8 A100, `__nanosleep(64)` backoff, `global_unfinished` counter) + persistent workers (114 workers =38SM*3, 256 threads/worker, M=4096, ghost g=1 Euler/g=2 RK4, 27.7 KiB shared) -- fixes bottleneck.\n";
-  }
-  md << "- **Fix:** default `block_cells` 32 -> 8 (paper Table 1 optimal, 27.7 KiB tile, 3 workers/SM); `CoDataBlocking::from_mesh` exposes param so bench can set b explicitly.\n";
-  md << "- Shared check: `tile_n*3*8 <= 49152` with `tile=(b+1)^3`; b=8 => 17496 B fits, 3 workers ok; b=32 => 862 kB spill (caused prior inversion where simple 62 ms < persistent 268 ms).\n\n";
+  md << "- **GM-POP** (`codata_gpu_trace_simple`): 1 thread/particle, global trilinear, no blocking — baseline.\n";
+  md << "- **CoDATA w/o SMEM**: `codata_trace_kernel_persistent` with `shmem=0` (forced global fallback) — shows shared benefit.\n";
+  md << "- **CoDATA w/ SMEM** (`codata_gpu_trace_persistent`, b=8): blocklets + shared staging (tile (b+1)³ halo, 3*(b+1)³*8 ≤48K) + `codata_rebin_kernel` each step.\n";
+  md << "- **Fix:** default `block_cells` 32 → 8 (paper Table 1 optimal, 27.7 KiB, 3 workers/SM); `CoDataBlocking::from_mesh` exposes param so bench can set b explicitly.\n";
+  md << "- Shared check: `tile_n*3*8 <= 49152` with `tile=(b+1)³`; b=8 => 17496 B fits, 3 workers ok; b=32 => 862 kB spill (caused prior inversion where simple 62 ms < persistent 268 ms).\n\n";
 
   for (auto &ds: datasets) {
     int g = ds.grid;
@@ -713,7 +646,7 @@ int main(int argc, char* argv[]) {
             (p_speed>0? (std::to_string(p_speed).substr(0,4)).c_str():"--"), rho_note.c_str());
           md << buf;
           if (N==35000) {
-            std::cout << "  [Crossover @35K rho*="<<rho_star<<" rho_B="<<gt.rho_B<<" legacy_sm="<<speedup_pop_over_codata<<"x mpmc="<<speedup_mpmc<<"x]\n";
+            std::cout << "  [Crossover @35K rho*="<<rho_star<<" rho_B="<<gt.rho_B<<" legacy="<<speedup_pop_over_codata<<"x mpmc="<<speedup_mpmc<<"x]\n";
             if (speedup_mpmc < 1.0) std::cout << "  -> MPMC slower than POP (below threshold)\n";
             else std::cout << "  -> MPMC faster than POP (above threshold) -- bottleneck fixed!\n";
           }
