@@ -28,6 +28,16 @@ if(FTK_ENABLE_BENCHMARKS)
     message(STATUS "Benchmark bench_fff_scaling enabled")
   endif()
 
+  # XGC ITER full-scale streaming: 57k tets *16 slabs via DeformingUnstructuredMesh append_slab
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_xgc_16slab.cpp")
+    add_executable(bench_xgc_16slab bench_xgc_16slab.cpp)
+    target_link_libraries(bench_xgc_16slab PRIVATE ftk2)
+    target_include_directories(bench_xgc_16slab PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+    set_target_properties(bench_xgc_16slab PROPERTIES CXX_STANDARD 17)
+    message(STATUS "Benchmark bench_xgc_16slab enabled (XGC ITER full-scale 16 slabs)")
+  endif()
+
   # Future benchmarks (placeholders, gated same way):
   # - bench_gpu_speedup.cpp (regular 128^3x100 CPU vs CUDA)
   # - bench_mpi_weak_scaling.cpp (64^3 per rank P=1..16)
