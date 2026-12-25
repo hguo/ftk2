@@ -14,6 +14,9 @@ bounds; the sentinel path is total (no partial remainder).
 No floats.  No Sturm; all decisions via PRS/CRT/GCD.
 -/
 
+import Mathlib
+
+
 -- ---------------------------------------------------------------------------
 -- 1. Integer polynomial model (degree ≤ 7 — covers 1280-bit PRS §9.1)
 -- ---------------------------------------------------------------------------

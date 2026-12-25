@@ -20,6 +20,8 @@ Real primes from C++ (parallel_vector_solver.hpp:1706):
 No floats.  Odd-T is always a bug.
 -/
 
+import Mathlib
+
 set_option exponentiation.threshold 2048
 set_option maxRecDepth 4096
 
@@ -140,29 +142,27 @@ theorem crt_signed_correct (D : Int) (x : Nat)
       have h3 : crtModulus = listProd crtPrimes := (crt_modulus_is_product).1
       rw [h3]
       have h4 : ∀ n ∈ crtPrimes, 0 < n := by
-        intro n hn
-        have h5 := (crt_primes_distinct_31bit).2.1 n hn
-        omega
-      have h5 : listProd crtPrimes > 0 := by
-        induction crtPrimes with
-        | nil => simp [listProd]
-        | cons hd tl ih =>
-          simp only [listProd]
-          have h6 : 0 < hd := h4 hd List.mem_cons_self
-          have h8 : 0 < listProd tl := ih (fun n hn => h4 n (List.mem_cons_of_mem hd hn))
-          omega
-      omega
+        intro n hn; have := (crt_primes_distinct_31bit).2.1 n hn; omega
+      exact Nat.lt_of_le_of_lt (Nat.zero_le _) (by
+        have aux : ∀ l : List Nat, (∀ n ∈ l, 0 < n) → 0 < listProd l := by
+          intro l h; induction l with
+          | nil => simp [listProd]
+          | cons hd tl ih =>
+            simp only [listProd]
+            exact Nat.mul_pos (h hd (by simp)) (ih (fun n hn => h n (by simp [hn])))
+        exact aux crtPrimes h4)
     exact_mod_cast h2
-  have h2 : (crtModulus : Int) ∣ D - (x : Int) := by
-    rwa [Int.emod_eq_0_iff_dvd] at hCong
-  obtain ⟨k, hk⟩ := h2
+  have h_dvd_keep : (crtModulus : Int) ∣ D - (x : Int) := Int.dvd_iff_emod_eq_zero.mpr hCong
+  have h_dvd : (crtModulus : Int) ∣ D - (x : Int) := h_dvd_keep
+  obtain ⟨k, hk⟩ := h_dvd
   have hk' : D - (x : Int) = k * (crtModulus : Int) := by linarith
   have hx_int : (x : Int) < (crtModulus : Int) := by exact_mod_cast hx
   have hx_nonneg : (0 : Int) ≤ (x : Int) := by exact_mod_cast Nat.zero_le x
   by_cases h6 : (x : Int) < (crtModulusHalf : Int)
   · -- x < M/2 ⇒ crtSigned x = x
     have h7 : crtSigned x = (x : Int) := by
-      simp [crtSigned, crtModulusHalf, h6]
+      have h_lt_nat : x < crtModulusHalf := by omega
+      simp [crtSigned, h_lt_nat]
     rw [h7]
     have hBound' : D.natAbs < (crtModulusHalf : Int) := by exact_mod_cast hBound
     -- |D - x| < M and M ∣ (D - x) ⇒ D - x = 0
@@ -172,11 +172,9 @@ theorem crt_signed_correct (D : Int) (x : Nat)
       have h11 : (crtModulusHalf : Int) + (crtModulusHalf : Int) ≤ (crtModulus : Int) := by
         have : crtModulusHalf = crtModulus / 2 := rfl
         omega
-      -- |D - x| ≤ |D| + |x| < M/2 + M/2 ≤ M
       calc ((D - (x : Int)).natAbs : Int) ≤ (D.natAbs : Int) + (x : Int) := by
-            -- triangle inequality for natAbs
-            have : (D - (x : Int)).natAbs ≤ D.natAbs + x.natAbs := Int.natAbs_sub_le D (x : Int)
-            have : x.natAbs = x := by simp [Int.natAbs_ofNat]
+            have h_tri : (D - (x : Int)).natAbs ≤ D.natAbs + (x : Int).natAbs := Int.natAbs_sub_le D (x : Int)
+            have h_xNat : (x : Int).natAbs = x := by simp
             omega
         _ < (crtModulusHalf : Int) + (crtModulusHalf : Int) := by linarith
         _ ≤ (crtModulus : Int) := h11
@@ -186,9 +184,8 @@ theorem crt_signed_correct (D : Int) (x : Nat)
         have : (D - (x : Int)).natAbs ≠ 0 := by
           intro heq; apply h_ne; omega
         omega
-      have h_dvd_nat : (crtModulus : Nat) ∣ (D - (x : Int)).natAbs := by
-        have : (crtModulus : Int) ∣ D - (x : Int) := h2
-        exact_mod_cast this
+      have h_dvd_nat : (crtModulus : Nat) ∣ (D - (x : Int)).natAbs :=
+        (Int.natCast_dvd (m := crtModulus)).mp h_dvd_keep
       have h_le : (crtModulus : Nat) ≤ (D - (x : Int)).natAbs :=
         Nat.le_of_dvd (by omega) h_dvd_nat
       have : (crtModulus : Int) ≤ ((D - (x : Int)).natAbs : Int) := by exact_mod_cast h_le
@@ -196,24 +193,25 @@ theorem crt_signed_correct (D : Int) (x : Nat)
     linarith
   · -- x ≥ M/2 ⇒ crtSigned x = x - M
     have h7 : crtSigned x = (x : Int) - (crtModulus : Int) := by
-      simp [crtSigned, crtModulusHalf]
-      split
-      · exfalso; exact h6 ‹_›
-      · rfl
+      have h_not : ¬ (x < crtModulusHalf) := by
+        intro h_lt
+        have : (x : Int) < (crtModulusHalf : Int) := by exact_mod_cast h_lt
+        exact h6 this
+      simp [crtSigned, h_not]
     rw [h7]
     have hx_ge : (crtModulusHalf : Int) ≤ (x : Int) := by omega
     have hBound' : D.natAbs < (crtModulusHalf : Int) := by exact_mod_cast hBound
-    -- D - x ∈ (-2M, 0) and divisible by M ⇒ D - x = -M
     have h_neg : D - (x : Int) < 0 := by
-      have : (D : Int) < (crtModulusHalf : Int) := by
-        have : (D.natAbs : Int) < (crtModulusHalf : Int) := by exact_mod_cast hBound
-        have : D ≤ (D.natAbs : Int) := by exact_mod_cast Nat.le_natAbs D
+      have hD_lt : (D : Int) < (crtModulusHalf : Int) := by
+        have h1 : (D.natAbs : Int) < (crtModulusHalf : Int) := by exact_mod_cast hBound
+        have h2_le : D ≤ (D.natAbs : Int) := by
+          exact_mod_cast (Int.le_natAbs (a := D))
         linarith
       linarith
     have h_gt : D - (x : Int) > -(2 : Int) * (crtModulus : Int) := by
       have hD_lo : -(crtModulusHalf : Int) < D := by
-        have : (D.natAbs : Int) < (crtModulusHalf : Int) := by exact_mod_cast hBound
-        have : -(D.natAbs : Int) ≤ D := by exact Int.neg_natAbs_le_self D
+        have h1 : (D.natAbs : Int) < (crtModulusHalf : Int) := by exact_mod_cast hBound
+        have h2 : -(D.natAbs : Int) ≤ D := by omega
         linarith
       have : (x : Int) < (crtModulus : Int) := hx_int
       linarith
@@ -221,7 +219,8 @@ theorem crt_signed_correct (D : Int) (x : Nat)
       have hk'' : D - (x : Int) = k * (crtModulus : Int) := hk'
       have hk_neg : k < 0 := by nlinarith
       have hk_gt : k > -2 := by nlinarith
-      have : k = -1 := by omega
+      have hk_is : k = -1 := by omega
+      rw [hk_is] at hk''
       linarith
     linarith
 
@@ -251,17 +250,16 @@ theorem crt_resultant_exact (D : Int) (x : Nat)
   have hM_pos : 0 < crtModulus := by
     have h1 : crtModulus = listProd crtPrimes := crt_modulus_is_product.1
     rw [h1]
-    have h2 : ∀ n ∈ crtPrimes, 0 < n := by
-      intro n hn; have := (crt_primes_distinct_31bit).2.1 n hn; omega
-    induction crtPrimes with
-    | nil => simp [listProd]
-    | cons hd tl ih =>
-      simp only [listProd]
-      exact Nat.mul_pos (h2 hd List.mem_cons_self) (ih (fun n hn => h2 n (List.mem_cons_of_mem hd hn)))
-  have h_log_val : Nat.log2 crtModulus = 991 := by omega
-  have h_pow_le : (2 : Nat) ^ 991 ≤ crtModulus := Nat.two_pow_log2_le hM_pos
+    decide
+  have h_log_val : Nat.log2 crtModulus = 991 := by
+    have h1 : Nat.log2 crtModulus + 1 = 992 := hM_log
+    omega
+  have h_pow_le : (2 : Nat) ^ 991 ≤ crtModulus := by
+    have h1 : (2 : Nat) ^ 991 ≤ listProd crtPrimes := by decide
+    have h2' : listProd crtPrimes = crtModulus := (crt_modulus_is_product).1.symm
+    linarith
   have h_pow_half : (2 : Nat) ^ 990 ≤ crtModulus / 2 := by
-    have h1 : 2 * (2 : Nat) ^ 990 = (2 : Nat) ^ 991 := by ring
+    have h1 : 2 * (2 : Nat) ^ 990 = (2 : Nat) ^ 991 := by decide
     have h2 : 2 * (2 : Nat) ^ 990 ≤ crtModulus := by linarith
     omega
   have h_hadamard_half : (2 : Nat) ^ hadamardLog2 < crtModulus / 2 := by
@@ -286,19 +284,21 @@ theorem pvs_uint1024_holds_modulus :
 theorem garner_accumulation_fits :
     crtModulus < 2 ^ pvsUint1024Bits := by
   have h1 : Nat.log2 crtModulus + 1 = crtModulusLog2 := crt_modulus_is_product.2
-  have h2 : Nat.log2 crtModulus = 991 := by omega
+  have h2 : Nat.log2 crtModulus = 991 := by
+    have : Nat.log2 crtModulus + 1 = 992 := h1
+    omega
   have h3 : 0 < crtModulus := by
     have h_eq : crtModulus = listProd crtPrimes := crt_modulus_is_product.1
     rw [h_eq]
-    have h_pos : ∀ n ∈ crtPrimes, 0 < n := by
-      intro n hn; have := (crt_primes_distinct_31bit).2.1 n hn; omega
-    -- induction: product of positives > 0
-    induction crtPrimes with
-    | nil => simp [listProd]
-    | cons hd tl ih =>
-      simp only [listProd]
-      exact Nat.mul_pos (h_pos hd List.mem_cons_self) (ih (fun n hn => h_pos n (List.mem_cons_of_mem hd hn)))
-  have h4 : crtModulus < 2 ^ (Nat.log2 crtModulus + 1) := Nat.lt_two_pow_log2_add_one h3
+    decide
+  have h4 : crtModulus < 2 ^ (Nat.log2 crtModulus + 1) := by
+    have h_pow : crtModulus < 2 ^ 992 := by
+      have : listProd crtPrimes < 2 ^ 992 := by decide
+      have : listProd crtPrimes = crtModulus := (crt_modulus_is_product).1.symm
+      linarith
+    have : Nat.log2 crtModulus + 1 = 992 := by omega
+    rw [this]
+    exact h_pow
   rw [h2] at h4
   have h5 : (2 : Nat) ^ 992 < 2 ^ pvsUint1024Bits := by decide
   exact Nat.lt_trans h4 h5

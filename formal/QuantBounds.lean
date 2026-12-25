@@ -10,6 +10,8 @@ Source: `parallel_vector_solver.hpp` § QUANT_BITS / QUANT_BITS_TET / det3_i128
 No floats.  Odd-T from overflow is a bug.
 -/
 
+import Mathlib.Tactic
+
 def scale1e6 : Nat := 1_000_000
 def QUANT_BITS     : Nat := 20
 def QUANT_BITS_TET : Nat := 16
@@ -55,13 +57,94 @@ def det3Int (a : Fin 3 → Fin 3 → Int) : Int :=
   + a 0 2 * (a 1 0 * a 2 1 - a 2 0 * a 1 1)
 
 -- Triangle bound: pure Int ring identity via Leibniz expansion.
--- Proof sketch: expand det3Int into 6 Leibniz terms, apply Int.natAbs triangle
+-- Proof: expand det3Int into 6 Leibniz terms, apply Int.natAbs triangle
 -- inequality (|x - y| ≤ |x|+|y|, |x+y| ≤ |x|+|y|) and |a*b| = |a|*|b|,
--- each term bounded by M^3, sum of 6 terms ≤ 6*M^3.  With Mathlib `ring` closes.
-axiom det3Int_abs_le_6_M3
+-- each term bounded by M^3, sum of 6 terms ≤ 6*M^3.
+theorem det3Int_abs_le_6_M3
     (a : Fin 3 → Fin 3 → Int) (M : Nat)
     (h : ∀ i j, (a i j).natAbs ≤ M) :
-    (det3Int a).natAbs ≤ 6 * M ^ 3
+    (det3Int a).natAbs ≤ 6 * M ^ 3 := by
+  have h_eq : det3Int a =
+      a 0 0 * a 1 1 * a 2 2
+      - a 0 0 * a 2 1 * a 1 2
+      - a 0 1 * a 1 0 * a 2 2
+      + a 0 1 * a 2 0 * a 1 2
+      + a 0 2 * a 1 0 * a 2 1
+      - a 0 2 * a 2 0 * a 1 1 := by
+    simp only [det3Int]; ring
+  have h00 : (a 0 0).natAbs ≤ M := h 0 0
+  have h01 : (a 0 1).natAbs ≤ M := h 0 1
+  have h02 : (a 0 2).natAbs ≤ M := h 0 2
+  have h10 : (a 1 0).natAbs ≤ M := h 1 0
+  have h11 : (a 1 1).natAbs ≤ M := h 1 1
+  have h12 : (a 1 2).natAbs ≤ M := h 1 2
+  have h20 : (a 2 0).natAbs ≤ M := h 2 0
+  have h21 : (a 2 1).natAbs ≤ M := h 2 1
+  have h22 : (a 2 2).natAbs ≤ M := h 2 2
+  have ht1 : (a 0 0 * a 1 1 * a 2 2).natAbs ≤ M ^ 3 := by
+    rw [Int.natAbs_mul, Int.natAbs_mul]
+    have h1 : (a 0 0).natAbs * (a 1 1).natAbs ≤ M * M := Nat.mul_le_mul h00 h11
+    have h2 : (a 0 0).natAbs * (a 1 1).natAbs * (a 2 2).natAbs ≤ M * M * M := Nat.mul_le_mul h1 h22
+    have hm3 : M * M * M = M ^ 3 := by ring
+    omega
+  have ht2 : (a 0 0 * a 2 1 * a 1 2).natAbs ≤ M ^ 3 := by
+    rw [Int.natAbs_mul, Int.natAbs_mul]
+    have h1 : (a 0 0).natAbs * (a 2 1).natAbs ≤ M * M := Nat.mul_le_mul h00 h21
+    have h2 : (a 0 0).natAbs * (a 2 1).natAbs * (a 1 2).natAbs ≤ M * M * M := Nat.mul_le_mul h1 h12
+    have hm3 : M * M * M = M ^ 3 := by ring
+    omega
+  have ht3 : (a 0 1 * a 1 0 * a 2 2).natAbs ≤ M ^ 3 := by
+    rw [Int.natAbs_mul, Int.natAbs_mul]
+    have h1 : (a 0 1).natAbs * (a 1 0).natAbs ≤ M * M := Nat.mul_le_mul h01 h10
+    have h2 : (a 0 1).natAbs * (a 1 0).natAbs * (a 2 2).natAbs ≤ M * M * M := Nat.mul_le_mul h1 h22
+    have hm3 : M * M * M = M ^ 3 := by ring
+    omega
+  have ht4 : (a 0 1 * a 2 0 * a 1 2).natAbs ≤ M ^ 3 := by
+    rw [Int.natAbs_mul, Int.natAbs_mul]
+    have h1 : (a 0 1).natAbs * (a 2 0).natAbs ≤ M * M := Nat.mul_le_mul h01 h20
+    have h2 : (a 0 1).natAbs * (a 2 0).natAbs * (a 1 2).natAbs ≤ M * M * M := Nat.mul_le_mul h1 h12
+    have hm3 : M * M * M = M ^ 3 := by ring
+    omega
+  have ht5 : (a 0 2 * a 1 0 * a 2 1).natAbs ≤ M ^ 3 := by
+    rw [Int.natAbs_mul, Int.natAbs_mul]
+    have h1 : (a 0 2).natAbs * (a 1 0).natAbs ≤ M * M := Nat.mul_le_mul h02 h10
+    have h2 : (a 0 2).natAbs * (a 1 0).natAbs * (a 2 1).natAbs ≤ M * M * M := Nat.mul_le_mul h1 h21
+    have hm3 : M * M * M = M ^ 3 := by ring
+    omega
+  have ht6 : (a 0 2 * a 2 0 * a 1 1).natAbs ≤ M ^ 3 := by
+    rw [Int.natAbs_mul, Int.natAbs_mul]
+    have h1 : (a 0 2).natAbs * (a 2 0).natAbs ≤ M * M := Nat.mul_le_mul h02 h20
+    have h2 : (a 0 2).natAbs * (a 2 0).natAbs * (a 1 1).natAbs ≤ M * M * M := Nat.mul_le_mul h1 h11
+    have hm3 : M * M * M = M ^ 3 := by ring
+    omega
+  have h_le6 : (a 0 0 * a 1 1 * a 2 2
+      - a 0 0 * a 2 1 * a 1 2
+      - a 0 1 * a 1 0 * a 2 2
+      + a 0 1 * a 2 0 * a 1 2
+      + a 0 2 * a 1 0 * a 2 1
+      - a 0 2 * a 2 0 * a 1 1).natAbs ≤ 6 * M ^ 3 := by
+    have step1 : (a 0 0 * a 1 1 * a 2 2 - a 0 0 * a 2 1 * a 1 2).natAbs ≤ M ^ 3 + M ^ 3 := by
+      calc _ ≤ (a 0 0 * a 1 1 * a 2 2).natAbs + (a 0 0 * a 2 1 * a 1 2).natAbs := Int.natAbs_sub_le _ _
+           _ ≤ M ^ 3 + M ^ 3 := Nat.add_le_add ht1 ht2
+    have step2 : (a 0 0 * a 1 1 * a 2 2 - a 0 0 * a 2 1 * a 1 2 - a 0 1 * a 1 0 * a 2 2).natAbs ≤ 3 * M ^ 3 := by
+      calc _ ≤ (a 0 0 * a 1 1 * a 2 2 - a 0 0 * a 2 1 * a 1 2).natAbs + (a 0 1 * a 1 0 * a 2 2).natAbs := Int.natAbs_sub_le _ _
+           _ ≤ (M ^ 3 + M ^ 3) + M ^ 3 := Nat.add_le_add step1 ht3
+           _ = 3 * M ^ 3 := by ring
+    have step3 : (a 0 0 * a 1 1 * a 2 2 - a 0 0 * a 2 1 * a 1 2 - a 0 1 * a 1 0 * a 2 2 + a 0 1 * a 2 0 * a 1 2).natAbs ≤ 4 * M ^ 3 := by
+      calc _ ≤ (a 0 0 * a 1 1 * a 2 2 - a 0 0 * a 2 1 * a 1 2 - a 0 1 * a 1 0 * a 2 2).natAbs + (a 0 1 * a 2 0 * a 1 2).natAbs := Int.natAbs_add_le _ _
+           _ ≤ 3 * M ^ 3 + M ^ 3 := Nat.add_le_add step2 ht4
+           _ = 4 * M ^ 3 := by ring
+    have step4 : (a 0 0 * a 1 1 * a 2 2 - a 0 0 * a 2 1 * a 1 2 - a 0 1 * a 1 0 * a 2 2 + a 0 1 * a 2 0 * a 1 2 + a 0 2 * a 1 0 * a 2 1).natAbs ≤ 5 * M ^ 3 := by
+      calc _ ≤ (a 0 0 * a 1 1 * a 2 2 - a 0 0 * a 2 1 * a 1 2 - a 0 1 * a 1 0 * a 2 2 + a 0 1 * a 2 0 * a 1 2).natAbs + (a 0 2 * a 1 0 * a 2 1).natAbs := Int.natAbs_add_le _ _
+           _ ≤ 4 * M ^ 3 + M ^ 3 := Nat.add_le_add step3 ht5
+           _ = 5 * M ^ 3 := by ring
+    have step5 : (a 0 0 * a 1 1 * a 2 2 - a 0 0 * a 2 1 * a 1 2 - a 0 1 * a 1 0 * a 2 2 + a 0 1 * a 2 0 * a 1 2 + a 0 2 * a 1 0 * a 2 1 - a 0 2 * a 2 0 * a 1 1).natAbs ≤ 6 * M ^ 3 := by
+      calc _ ≤ (a 0 0 * a 1 1 * a 2 2 - a 0 0 * a 2 1 * a 1 2 - a 0 1 * a 1 0 * a 2 2 + a 0 1 * a 2 0 * a 1 2 + a 0 2 * a 1 0 * a 2 1).natAbs + (a 0 2 * a 2 0 * a 1 1).natAbs := Int.natAbs_sub_le _ _
+           _ ≤ 5 * M ^ 3 + M ^ 3 := Nat.add_le_add step4 ht6
+           _ = 6 * M ^ 3 := by ring
+    exact step5
+  calc (det3Int a).natAbs = (a 0 0 * a 1 1 * a 2 2 - a 0 0 * a 2 1 * a 1 2 - a 0 1 * a 1 0 * a 2 2 + a 0 1 * a 2 0 * a 1 2 + a 0 2 * a 1 0 * a 2 1 - a 0 2 * a 2 0 * a 1 1).natAbs := by rw [h_eq]
+       _ ≤ 6 * M ^ 3 := h_le6
 
 theorem det3_quant_overflow_free
     (a : Fin 3 → Fin 3 → Int)

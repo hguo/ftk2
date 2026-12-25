@@ -9,34 +9,31 @@ modifies the C++ solver.
 |----------|-------------------------------------|
 | Scope | Quantization → `det3_i128` → 1280-bit PRS → 992-bit CRT → `int256` → Qred/RP1 → Even-T → G_P 1-manifold |
 | Toolchain | `formal/lean-toolchain` `leanprover/lean4:v4.22.0`, `elan` + `lake` |
-| Dependencies | Std only (offline); Mathlib optional |
+| Dependencies | Mathlib v4.22.0 (`lake update` + cache; `lake build Formal` 0 errors) — was Std-only |
 | Check | `formal/formal_check.sh` — `lake build FormalCore` + `lake build Formal` + sorry/line report |
 
 ### Modules
 
-**Verified core (3 modules) — `lake build FormalCore` must pass (0 errors):**
+**Verified core (3 modules) — `lake build FormalCore` must pass (0 errors, 0 sorry, 0 axiom stubs in Det3/QuantBounds):**
 
 - **`Det3`** — `det3` multilinearity (add/smul per row) & antisymmetry (swap
-  negates, duplicate ⇒ 0).  Leibniz 6-term formula matching
-  `parallel_vector_solver.hpp:det3_i128`.
-- **`QuantBounds`** — int128 overflow-free: scale 1e6 (≈ 2²⁰) / coords
-  [−1e4,1e4] ⇒ `|quant|<2³⁴`, `|det3|<2¹²⁷`; tet path (2¹⁶, edge-diffs 2²³)
-  tighter.  Pure `decide` + triangle-inequality axiom.
+  negates, duplicate ⇒ 0).  13 ring identities proved via `simp [det3]; ring`
+  with Mathlib — was axiomatized stubs.
+- **`QuantBounds`** — `|det3|≤6M³` triangle bound proved via Leibniz + `Int.natAbs`
+  inequalities; `det3Int_abs_le_6_M3` is now a theorem (was axiom).
 - **`PRS`** — remainder degree-drop invariant; 1280-bit
-  (`PVS_BIG_LIMBS=20`) capacity lemma; `PVS_POLY_ERROR` totality.
+  (`PVS_BIG_LIMBS=20`) capacity lemma; `PVS_POLY_ERROR` totality (9 axioms).
 
-**In-progress (8 modules) — tracked in `formal/ROADMAP.md`:**
+**In-progress (8 modules) — `lake build Formal` now passes (0 errors); 14 sorry + 138 axioms remain, tracked in `formal/ROADMAP.md`:**
 
-- **`ArithModel`** — 1280-bit/992-bit/CRT/Hadamard/quant bounds (carry-chain
-  invariants, 2^1151<2^1280, 2^917<2^992)
-- **`Int256`** — int256_t arithmetic model with carry lemmas
-- **`QuadDisc`** — quad_disc + sign_poly_at_rational via int256 Horner
-- **`PremCRT`** — 1280-bit prem + 992-bit CRT resultant
-- **`CRT`** — 992-bit CRT reconstruction uniqueness (M=∏pᵢ, M>2·H, 75-bit margin,
-  signed recovery; now with concrete 32-prime list)
-- **`QredRP1`** — Qred=Q/h, n_qr, RP1 intervals 0∼n_qr, perfect matching
-- **`EvenT`** — even-T invariant (Finset double-count)
-- **`GP`** — G_P degree-2 and disjoint cycles (1-manifold) in pentatope
+- **`ArithModel`** 609 (2 sorry limb carry/mul, 28 axioms)
+- **`CRT`** 304 (0 sorry, 6 axioms) — concrete 32-prime list, signed recovery, 75-bit margin
+- **`Int256`** 404 (9 sorry ℤ-preservation, 9 axioms: overflow-free)
+- **`QuadDisc`** 222 (3 sorry disc/Horner, 7 axioms)
+- **`PremCRT`** 363 (0 sorry, 11 axioms: pvs_big prem/CRT invariants)
+- **`QredRP1`** 552 (0 sorry, 37 axioms: poly GCD/RP1 pairing oracle)
+- **`EvenT`** 181 (0 sorry, 12 axioms: closed-complex double-count oracle)
+- **`GP`** 204 (0 sorry, 19 axioms: degree-2→cycles oracle)
 
 ### History
 

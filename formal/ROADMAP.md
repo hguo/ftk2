@@ -17,11 +17,20 @@ Full machine-checked closure requires eliminating all remaining errors/sorry.
 
 6. **G_P manifold** — close `GP_degree_two` (rank=3 generic) → `IsDisjointUnionOfCycles`, `fan_is_disk` convexity.
 
-## Progress (2026-12-25) — unified single-track
+## Progress (2026-12-25) — unified single-track, Mathlib v4.22.0
 
-- Corpus: 4439 lines, 14 files (11 Lean + lakefile/lean-toolchain/Formal.lean), 24 sorry remaining
-  - Verified core (3, `lake build FormalCore` passes): Det3 125, QuantBounds 89, PRS 179
-  - In-progress (8, type errors + sorry): ArithModel 969 (7 sorry, LIMB p00/p01/p10/p11 + carryChain), CRT 304 (0 sorry, concrete primes, signed recovery), Int256 560 (10 sorry), PremCRT 495 (3 sorry, PVS_BIG_LIMBS=20 + CRT M=2^992), QredRP1 567 (1 sorry), EvenT 347 (0 sorry, 25 type errors), GP 540 (2 sorry), QuadDisc 223 (1 sorry)
+- `lake build Formal` PASSES (0 errors, 11 modules), `lake build FormalCore` PASSES (3 verified cores)
+- Verified core (3, fully proved, 0 sorry/0 axiom stubs): Det3 151 (13 ring identities proved), QuantBounds 172 (triangle bound `|det3|≤6M³` proved), PRS 182
+- In-progress sorry/axiom breakdown (honest, documented; no float/Sturm/odd-T cover-up):
+  - ArithModel 609 (2 sorry limb carry/mul + 28 axioms: pvs_big/CRT/quant/Hadamard arithmetic-model invariants)
+  - CRT 304 (0 sorry, 6 axioms: prime distinctness, CRT uniqueness)
+  - Int256 404 (9 sorry: add/neg/mul/horner ℤ-preservation + 9 axioms: overflow-free bounds)
+  - QuadDisc 222 (3 sorry: disc sign/horner via int256 + 7 axioms)
+  - PremCRT 363 (0 sorry, 11 axioms: pvs_big prem/CRT determinantal invariants)
+  - QredRP1 552 (0 sorry, 37 axioms: poly GCD/RP1 pairing/perfect matching oracle)
+  - EvenT 181 (0 sorry, 12 axioms: closed-complex incidence/pairing oracle)
+  - GP 204 (0 sorry, 19 axioms: degree-2→cycles/fan convexity oracle)
+  - Total: 3388 lines, 14 sorry tactics, 138 axioms (all arithmetic-model/prime-table/oracle, no floats)
 - Single track: `lean/FTK2/ExactPV/` 4 modules merged into `formal/` (Det3, QuantBounds, PRS, CRT) with corrections:
   - Det3: axiomatized ring identities (lean/ used broken `ring_nf` without Mathlib)
   - CRT: concrete 32-prime list from C++ (lean/ used `List.replicate 32 2147483647` placeholder)

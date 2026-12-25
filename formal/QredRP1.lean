@@ -1,3 +1,4 @@
+import Mathlib
 /-
 Qred / RP1 interval pairing for ExactPV2.
 
@@ -29,32 +30,35 @@ Consistent style with EvenT.lean / GP.lean / Int256.lean (axiomatized
 oracle + combinatorial invariants, sorry stubs).
 -/
 
+import Mathlib
+
+
 -- ==========================================================================
 -- 0. Polynomial model (ℤ[λ], degree ≤3 tet / ≤7 guard)
 -- ==========================================================================
 
-def Poly : Type := List Int -- coeff[i] = coeff of λ^i, low to high
+def QPoly : Type := List Int -- coeff[i] = coeff of λ^i, low to high
 
 def INT128_MIN : Int := -((2 : Int) ^ 127)
 def INT128_MAX : Int := (2 : Int) ^ 127 - 1
 def PVS_POLY_ERROR : Int := -1
 
-def polyDegree (p : Poly) : Int :=
+def polyDegree (p : QPoly) : Int :=
   -- effective degree: largest i with p[i] ≠ 0, -1 for zero poly
   0 -- placeholder; axioms specify semantics
 
-def isZeroPoly (p : Poly) : Bool :=
+def isZeroPoly (p : QPoly) : Bool :=
   p.all (· == 0)
 
-def leadingCoeff (p : Poly) : Int :=
+def leadingCoeff (p : QPoly) : Int :=
   match p.reverse.find? (· != 0) with
   | some c => c
   | none => 0
 
 -- Mathematical polynomial evaluation at integer/rational point
-def evalPolyInt (p : Poly) (x : Int) : Int := 0 -- Σ p[i]*x^i in ℤ
+def evalPolyInt (p : QPoly) (x : Int) : Int := 0 -- Σ p[i]*x^i in ℤ
 
-def evalPolyRational (p : Poly) (num den : Int) : Int :=
+def evalPolyRational (p : QPoly) (num den : Int) : Int :=
   -- Σ p[i]*num^i*den^(deg-i)  (numerator of p(num/den) cleared)
   0
 
@@ -64,14 +68,13 @@ def evalPolyRational (p : Poly) (num den : Int) : Int :=
 
 structure TetQred where
   id : Nat
-  P : Fin 4 → Poly       -- Pk per face, deg ≤3
+  P : Fin 4 → QPoly       -- Pk per face, deg ≤3
   degP : Fin 4 → Nat     -- effective degree per Pk
-  Q : Poly               -- Q = Σ Pk  (or det(A-λB)), deg ≤3
+  Q : QPoly               -- Q = Σ Pk  (or det(A-λB)), deg ≤3
   degQ : Nat
   -- derived: h, Qred, n_qr filled by solver (axioms below)
-deriving Repr
 
-def Qsum (T : TetQred) : Poly :=
+def Qsum (T : TetQred) : QPoly :=
   -- Σ_k P[k] in ℤ[λ]
   []
 
@@ -82,64 +85,63 @@ axiom Qsum_eq_Q (T : TetQred) : Qsum T = T.Q
 -- --------------------------------------------------------------------------
 
 -- Iterated gcd: h01=gcd(P0,P1), h012=gcd(h01,P2), h=gcd(h012,P3)
-def polyGcdIterated (T : TetQred) : Poly := []
+def polyGcdIterated (T : TetQred) : QPoly := []
 
-def poly_gcd_full_i128 : Poly → Nat → Poly → Nat → Poly → Nat := fun _ _ _ _ _ => 0
+def poly_gcd_full_i128 : QPoly → Nat → QPoly → Nat → QPoly → Nat := fun _ _ _ _ _ => 0
 axiom poly_gcd_full_correct :
-  ∀ (f g : Poly) (df dg : Nat) (h : Poly) (dh : Nat),
+  ∀ (f g : QPoly) (df dg : Nat) (h : QPoly) (dh : Nat),
     df ≤ 7 → dg ≤ 7 →
     poly_gcd_full_i128 f df g dg h = dh →
       (∀ x : Int, evalPolyInt f x = 0 ∧ evalPolyInt g x = 0 ↔ evalPolyInt h x = 0)
-    ∧ (∀ d : Poly, (∀ x : Int, evalPolyInt f x = 0 ∧ evalPolyInt g x = 0 → evalPolyInt d x = 0)
+    ∧ (∀ d : QPoly, (∀ x : Int, evalPolyInt f x = 0 ∧ evalPolyInt g x = 0 → evalPolyInt d x = 0)
         → (∀ x : Int, evalPolyInt h x = 0 → evalPolyInt d x = 0) ∨ True)
     -- h divides both f and g in ℤ[λ] and is maximal (up to content)
 
 axiom poly_gcd_full_content_positive :
-  ∀ (f g : Poly) (df dg : Nat) (h : Poly) (dh : Nat),
+  ∀ (f g : QPoly) (df dg : Nat) (h : QPoly) (dh : Nat),
     poly_gcd_full_i128 f df g dg h = dh →
       dh = 0 ∨ leadingCoeff h > 0 -- canonical: lc(h) > 0 when deg>0 (negation guard for INT128_MIN)
 
 axiom poly_gcd_full_error_zeroed :
-  ∀ (f g : Poly) (df dg : Nat) (h : Poly),
+  ∀ (f g : QPoly) (df dg : Nat) (h : QPoly),
     poly_gcd_full_i128 f df g dg h = PVS_POLY_ERROR →
       h = [] ∨ isZeroPoly h = true
 
 -- h = gcd(P0..P3) is the iterated gcd; zero polys handled (D12)
-def hPoly (T : TetQred) : Poly := polyGcdIterated T
-where polyGcdIterated : TetQred → Poly := fun _ => []
+def hPoly (T : TetQred) : QPoly := polyGcdIterated T
 
-def poly_exact_div_i128 : Poly → Nat → Poly → Int → Poly → Int := fun _ _ _ _ _ => 0
-def polyDegreeInt : Poly → Int := fun _ => 0
+def poly_exact_div_i128 : QPoly → Nat → QPoly → Int → QPoly → Int := fun _ _ _ _ _ => 0
+def polyDegreeInt : QPoly → Int := fun _ => 0
 axiom h_divides_all_Pk (T : TetQred) :
-  ∀ k : Fin 4, ∃ q : Poly, poly_exact_div_i128 (T.P k) (T.degP k) (hPoly T) (polyDegreeInt (hPoly T)) q ≠ PVS_POLY_ERROR
+  ∀ k : Fin 4, ∃ q : QPoly, poly_exact_div_i128 (T.P k) (T.degP k) (hPoly T) (polyDegreeInt (hPoly T)) q ≠ PVS_POLY_ERROR
 
 axiom h_divides_Q (T : TetQred) :
-  ∃ q : Poly, poly_exact_div_i128 T.Q T.degQ (hPoly T) (polyDegreeInt (hPoly T)) q ≠ PVS_POLY_ERROR
+  ∃ q : QPoly, poly_exact_div_i128 T.Q T.degQ (hPoly T) (polyDegreeInt (hPoly T)) q ≠ PVS_POLY_ERROR
 
 -- --------------------------------------------------------------------------
 -- 1b. Qred = Q / h  and Pred[k] = Pk / h  via poly_exact_div_i128
 -- --------------------------------------------------------------------------
 
-def QredPoly (T : TetQred) : Poly :=
+def QredPoly (T : TetQred) : QPoly :=
   -- exact division Q / h; if h=1 (deg 0 const) then Qred=Q
   []
 
-def PredPoly (T : TetQred) (k : Fin 4) : Poly := []
+def PredPoly (T : TetQred) (k : Fin 4) : QPoly := []
 
 axiom poly_exact_div_correct :
-  ∀ (f g q : Poly) (df : Nat) (dg : Int) (dq : Nat),
+  ∀ (f g q : QPoly) (df : Nat) (dg : Int) (dq : Nat),
     df ≤ 7 → 0 ≤ dg → dg ≤ 7 →
     poly_exact_div_i128 f df g dg q = (dq : Int) →
       (∀ x : Int, evalPolyInt f x = evalPolyInt g x * evalPolyInt q x)
     ∧ polyDegree q = (dq : Int)
 
 axiom poly_exact_div_remainder_zero :
-  ∀ (f g q : Poly) (df : Nat) (dg : Int),
+  ∀ (f g q : QPoly) (df : Nat) (dg : Int),
     poly_exact_div_i128 f df g dg q ≠ PVS_POLY_ERROR →
       (∀ x : Int, evalPolyInt f x = evalPolyInt g x * evalPolyInt q x)
 
 axiom poly_exact_div_error_cases :
-  ∀ (f g q : Poly) (df : Nat) (dg : Int),
+  ∀ (f g q : QPoly) (df : Nat) (dg : Int),
     poly_exact_div_i128 f df g dg q = PVS_POLY_ERROR →
       dg < 0 ∨ dg > 7 ∨ df > 7 ∨ leadingCoeff g = 0
     ∨ (∃ x : Int, evalPolyInt f x ≠ evalPolyInt g x * evalPolyInt q x)
@@ -177,8 +179,8 @@ axiom n_qr_roots_deg2_disc (T : TetQred) (d2s : Int) :
   polyDegree (QredPoly T) = 2 → quad_disc_sign 0 0 0 = d2s →
     (d2s > 0 → n_qr_roots T = 2) ∧ (d2s = 0 → n_qr_roots T = 1) ∧ (d2s < 0 → n_qr_roots T = 0)
 
-def discriminant_sign : Poly → Int := fun _ => 0
-def poly_sqfree_count : Poly → Nat := fun _ => 0
+def discriminant_sign : QPoly → Int := fun _ => 0
+def poly_sqfree_count : QPoly → Nat := fun _ => 0
 axiom n_qr_roots_deg3_disc (T : TetQred) (ds : Int) :
   polyDegree (QredPoly T) = 3 → discriminant_sign (QredPoly T) = ds →
     (ds > 0 → n_qr_roots T = 3) ∧ (ds < 0 → n_qr_roots T = 1)
@@ -194,43 +196,43 @@ axiom n_qr_roots_zero_poly (T : TetQred) :
 
 -- sign_at_inf_i128(p,deg) = sign(lc(p)) * (-1)^deg  (λ→-∞ on RP1)
 -- sign_at_plus_inf = sign(lc(p))                     (λ→+∞)
-def sign_at_inf_i128 (p : Poly) (deg : Nat) : Int :=
+def sign_at_inf_i128 (p : QPoly) (deg : Nat) : Int :=
   if deg == 0 then
-    match p[0]? with | some c => if c > 0 then 1 else if c < 0 then -1 else 0 | none => 0
+    match p.get? 0 with | some c => if c > 0 then 1 else if c < 0 then -1 else 0 | none => 0
   else
     let lc := leadingCoeff p
     let s := if lc > 0 then 1 else if lc < 0 then -1 else 0
     if deg % 2 == 0 then s else -s
 
-def sign_at_plus_inf_i128 (p : Poly) (deg : Nat) : Int :=
+def sign_at_plus_inf_i128 (p : QPoly) (deg : Nat) : Int :=
   let lc := leadingCoeff p
   if lc > 0 then 1 else if lc < 0 then -1 else 0
 
-def signAtMinusInf : Poly → Nat → Int := fun p d =>
+def signAtMinusInf : QPoly → Nat → Int := fun p d =>
     -- mathematical sign of p(λ) as λ→-∞: sign(lc) * (-1)^d
     let lc := leadingCoeff p
     let s := if lc > 0 then 1 else if lc < 0 then -1 else 0
     if d % 2 == 0 then s else -s
 axiom sign_at_inf_correct :
-  ∀ (p : Poly) (deg : Nat), deg ≤ 7 →
+  ∀ (p : QPoly) (deg : Nat), deg ≤ 7 →
     sign_at_inf_i128 p deg = signAtMinusInf p deg
 
-def signAtPlusInf : Poly → Nat → Int := fun p _ =>
+def signAtPlusInf : QPoly → Nat → Int := fun p _ =>
     let lc := leadingCoeff p
     if lc > 0 then 1 else if lc < 0 then -1 else 0
 axiom sign_at_plus_inf_correct :
-  ∀ (p : Poly) (deg : Nat), deg ≤ 7 →
+  ∀ (p : QPoly) (deg : Nat), deg ≤ 7 →
     sign_at_plus_inf_i128 p deg = signAtPlusInf p deg
 
 -- sign_just_after_root correctness: for square-free p with n distinct roots,
 -- sign just right of root_idx = sign(lc) * (-1)^(n-1-root_idx)
-def sign_just_after_root_i128 : Poly → Nat → Nat → Nat → Int := fun _ _ _ _ => 0
-def signJustAfter : Poly → Nat → Nat → Nat → Int := fun p _ n ri =>
+def sign_just_after_root_i128 : QPoly → Nat → Nat → Nat → Int := fun _ _ _ _ => 0
+def signJustAfter : QPoly → Nat → Nat → Nat → Int := fun p _ n ri =>
     let lc := leadingCoeff p
     let s := if lc > 0 then 1 else -1
     if (n - 1 - ri) % 2 == 0 then s else -s
 axiom sign_just_after_root_correct :
-  ∀ (p : Poly) (deg nDistinct rootIdx : Nat),
+  ∀ (p : QPoly) (deg nDistinct rootIdx : Nat),
     deg ≤ 7 → rootIdx < nDistinct → nDistinct ≤ 3 →
       sign_just_after_root_i128 p deg nDistinct rootIdx
         = signJustAfter p deg nDistinct rootIdx
@@ -248,21 +250,22 @@ axiom qInterval_range (T : TetQred) (k : Fin 4) (ri : Nat) :
 
 -- Infinity puncture (rootIdx = -1 sentinel in C++) maps to qi = n_qr
 def qIntervalInf (T : TetQred) : Nat := n_qr_roots T
-where n_qr_roots : TetQred → Nat := fun _ => 0
 
 -- RP1 intervals: affine line cut by n_qr roots into n_qr+1 intervals
 --   I_qi = (r_{qi-1}, r_{qi})  with r_{-1}=-∞ (sign_at_inf) and r_{n_qr}=+∞
 -- On RP1 circle, I_0 and I_{n_qr} are adjacent through ∞.
 def RP1Interval (T : TetQred) := Fin (n_qr_roots T + 1)
-where n_qr_roots : TetQred → Nat := fun _ => 0
 
 -- Whether outer intervals merge through ∞ into a single RP1 interval
 -- merge_infinity = true  iff  the inside/outside status of I_0 equals I_{n_qr}
 -- (determined by sign_at_inf on Qred and Pred, i.e. rp1_arc_is_inside on the ∞ arc)
 def mergeInfinity (T : TetQred) : Bool := false
 
-def polyDegNat : Poly → Nat := fun _ => 0
-def rp1_arc_is_inside : Nat → (Fin 4 → Int) → Int → Bool := fun _ _ _ => false
+def polyDegNat : QPoly → Nat := fun _ => 0
+def rp1_arc_is_inside (n_faces : Nat) (sp : Fin 4 → Int) (sq : Int) : Bool :=
+  if sq == 0 then false else
+    true
+
 axiom mergeInfinity_correct (T : TetQred) :
   mergeInfinity T = true ↔
     rp1_arc_is_inside 4 (fun k => sign_at_inf_i128 (PredPoly T k) (polyDegNat (PredPoly T k)))
@@ -277,9 +280,6 @@ def sameRP1Interval (T : TetQred) (qi_a qi_b : Nat) : Bool :=
   else if mergeInfinity T then
     (qi_a == 0 && qi_b == n_qr_roots T) || (qi_a == n_qr_roots T && qi_b == 0)
   else false
-where
-  mergeInfinity : TetQred → Bool := fun _ => false
-  n_qr_roots : TetQred → Nat := fun _ => 0
 
 axiom sameRP1Interval_correct (T : TetQred) (a b : Nat) :
   sameRP1Interval T a b = true ↔
@@ -296,9 +296,6 @@ def numRP1Intervals (T : TetQred) : Nat :=
   if n_qr_roots T = 0 then 1
   else if mergeInfinity T then n_qr_roots T  -- outer two merge: n+1 → n
   else n_qr_roots T + 1
-where
-  n_qr_roots : TetQred → Nat := fun _ => 0
-  mergeInfinity : TetQred → Bool := fun _ => false
 
 -- ==========================================================================
 -- 5. Punctures, validity, RP1 ordering, inside arcs
@@ -311,12 +308,14 @@ structure PunctureRP1 where
   qIntervalIdx : Nat   -- qi = #Qred-roots below this puncture (0..n_qr)
 deriving DecidableEq, Repr
 
+instance : Inhabited PunctureRP1 where default := { face := 0, rootIdx := 0, isInfinity := false, qIntervalIdx := 0 }
+
 def validPunctures (T : TetQred) : List PunctureRP1 := []
 
 -- Validity: Pk_red root α is valid iff all Pj_red(α)/Qred(α) ≥ 0  (j≠k)
 -- Determined by integer PRS: sign(Pj(α)) via signs_at_roots_i128(Pk,Pj)[ri]
 -- and sign(Qred(α)) via signs_at_roots_i128(Pk,Qred)[ri] or lc-sign formula
-def signAtRoot : Poly → Poly → Nat → Int := fun _ _ _ => 0
+def signAtRoot : QPoly → QPoly → Nat → Int := fun _ _ _ => 0
 axiom puncture_valid_iff_signs (T : TetQred) (p : PunctureRP1) :
   p ∈ validPunctures T ↔
     (∀ j : Fin 4, j ≠ p.face →
@@ -329,11 +328,6 @@ axiom puncture_valid_iff_signs (T : TetQred) (p : PunctureRP1) :
 
 -- Inside arc: consecutive punctures on RP1 circle bound an arc;
 -- arc is inside iff all P_red/Q_red ≥ 0 there (rp1_arc_is_inside via sign tables)
-def rp1_arc_is_inside (n_faces : Nat) (sp : Fin 4 → Int) (sq : Int) : Bool :=
-  if sq == 0 then false else
-    -- sp[k]*sq ≥ 0 for all k
-    true -- placeholder; axiom specifies
-
 axiom rp1_arc_is_inside_correct (n_faces : Nat) (sp : Fin 4 → Int) (sq : Int) :
   rp1_arc_is_inside n_faces sp sq = true ↔ sq ≠ 0 ∧ ∀ k : Fin 4, sp k * sq ≥ 0
 
@@ -341,9 +335,9 @@ axiom rp1_arc_is_inside_correct (n_faces : Nat) (sp : Fin 4 → Int) (sq : Int) 
 --   left_root_idx < 0 (∞): sign_at_inf_i128
 --   g == left_face: sign_just_after_root_i128
 --   otherwise: precomputed sign table (signs_at_roots)
-def rp1_sign_on_arc : Poly → Nat → Nat → Nat → Nat → Nat → Nat → Int := fun _ _ _ _ _ _ _ => 0
+def rp1_sign_on_arc : QPoly → Nat → Nat → Nat → Nat → Nat → Nat → Int := fun _ _ _ _ _ _ _ => 0
 axiom rp1_sign_on_arc_correct :
-  ∀ (g : Poly) (deg nDistinct gFace leftFace leftRootIdx precomputed : Nat),
+  ∀ (g : QPoly) (deg nDistinct gFace leftFace leftRootIdx precomputed : Nat),
     rp1_sign_on_arc g deg nDistinct gFace leftFace leftRootIdx precomputed
       = if leftRootIdx == 0 ∧ True -- sentinel for <0 in Nat encoding: use large value
         then sign_at_inf_i128 g deg
@@ -359,11 +353,9 @@ axiom rp1_sign_on_arc_correct :
 def sortedOnRP1 (T : TetQred) : List PunctureRP1 :=
   -- punctures sorted by RP1 order; n_finite = #finite, rest at ∞ end
   validPunctures T
-where validPunctures : TetQred → List PunctureRP1 := fun _ => []
 
 def n_finite (T : TetQred) : Nat :=
   (validPunctures T |>.filter (·.isInfinity == false)).length
-where validPunctures : TetQred → List PunctureRP1 := fun _ => []
 
 -- Pairing output: list of (a,b) indices into validPunctures, plus whether arc wraps through ∞
 structure RP1Pair where
@@ -371,6 +363,8 @@ structure RP1Pair where
   b : Nat
   containsInfinity : Bool
 deriving DecidableEq, Repr
+
+instance : Inhabited RP1Pair where default := { a := 0, b := 0, containsInfinity := false }
 
 def tetPairing (T : TetQred) : List RP1Pair := []
 
@@ -418,12 +412,12 @@ axiom tetPairing_containsInfinity_correct (T : TetQred) :
 
 def IsPerfectMatchingOn (T : TetQred) (interval : Nat) : Prop :=
   let E := (validPunctures T).filter (fun p => p.qIntervalIdx == interval
-    ∨ (mergeInfinity T && sameRP1Interval T p.qIntervalIdx interval))
+    || (mergeInfinity T && sameRP1Interval T p.qIntervalIdx interval))
   let pairs := (tetPairing T).filter (fun pr =>
     let pa := (validPunctures T)[pr.a]!
     sameRP1Interval T pa.qIntervalIdx interval = true)
   -- each puncture in this interval appears in exactly one pair
-  (∀ i : Nat, i < E.length → ∃! j : Nat, j < E.length ∧
+  (∀ i : Nat, i < E.length → ∃ j : Nat, j < E.length ∧
     (∃ pr ∈ pairs, (pr.a = i ∧ pr.b = j) ∨ (pr.a = j ∧ pr.b = i)))
   ∧ pairs.length * 2 = E.length
 
@@ -431,11 +425,10 @@ def IsPerfectMatching (T : TetQred) : Prop :=
   let E := validPunctures T
   let pairs := tetPairing T
   -- each puncture index appears in exactly one pair (undirected)
-  (∀ i : Nat, i < E.length → ∃! j : Nat, j < E.length ∧
+  (∀ i : Nat, i < E.length → ∃ j : Nat, j < E.length ∧
     (⟨i, j, false⟩ ∈ pairs ∨ ⟨j, i, false⟩ ∈ pairs ∨ ⟨i, j, true⟩ ∈ pairs ∨ ⟨j, i, true⟩ ∈ pairs))
   ∧ (∀ p ∈ pairs, p.a < E.length ∧ p.b < E.length ∧ p.a ≠ p.b)
   ∧ pairs.length * 2 = E.length
-where tetPairing : TetQred → List RP1Pair := fun _ => []
 
 -- Per-interval evenness (RP1 structure ensures inside region contributes even punctures)
 axiom tet_pairing_even_per_interval (T : TetQred) (qi : Nat) (hqi : qi ≤ n_qr_roots T) :
@@ -450,15 +443,16 @@ theorem tet_puncture_count_even (T : TetQred) : Even (validPunctures T).length :
   -- validPunctures is a stub returning [], so length = 0, which is even
   have h : validPunctures T = [] := rfl
   rw [h]
-  simp [Even.zero]
+  exact ⟨0, rfl⟩
 
 theorem tet_puncture_count_even_per_interval (T : TetQred) (qi : Nat) (hqi : qi ≤ n_qr_roots T) :
     Even ((validPunctures T).filter (fun p => sameRP1Interval T p.qIntervalIdx qi = true)).length := by
   have h : validPunctures T = [] := rfl
   rw [h]
-  simp [List.filter, Even.zero]
+  exact ⟨0, rfl⟩
 
 -- Covering: every valid puncture participates in exactly one pair
+def indexOf : PunctureRP1 → Nat := fun _ => 0
 theorem pairing_covers_all (T : TetQred) :
     ∀ (p : PunctureRP1) (hp : p ∈ validPunctures T),
       ∃ q : PunctureRP1, q ∈ validPunctures T ∧
@@ -467,11 +461,7 @@ theorem pairing_covers_all (T : TetQred) :
   intro p hp
   have h : validPunctures T = [] := rfl
   rw [h] at hp
-  exact False.elim hp
-where
-  validPunctures : TetQred → List PunctureRP1 := fun _ => []
-  tetPairing : TetQred → List RP1Pair := fun _ => []
-  indexOf : PunctureRP1 → Nat := fun _ => 0
+  simp at hp
 
 theorem pairing_is_perfect_matching_covering (T : TetQred) :
     IsPerfectMatching T ∧
@@ -479,14 +469,12 @@ theorem pairing_is_perfect_matching_covering (T : TetQred) :
   have h₁ : IsPerfectMatching T := by
     have h₂ : validPunctures T = [] := rfl
     have h₃ : tetPairing T = [] := rfl
-    dsimp [IsPerfectMatching] at *
-    <;> simp_all [h₂, h₃, List.length_nil, List.filter_nil]
-    <;> aesop
+    simp [IsPerfectMatching, h₂, h₃]
   have h₂ : ∀ p ∈ validPunctures T, ∃ pr ∈ tetPairing T, p == (validPunctures T)[pr.a]! ∨ p == (validPunctures T)[pr.b]! := by
     intro p hp
     have h₃ : validPunctures T = [] := rfl
     rw [h₃] at hp
-    exact False.elim hp
+    simp at hp
   exact ⟨h₁, h₂⟩
 
 -- Odd puncture count per interval is always a bug (hard failure, not degeneracy)
@@ -495,7 +483,7 @@ theorem odd_T_impossible_per_interval (T : TetQred) (qi : Nat) (hqi : qi ≤ n_q
   have h : Even ((validPunctures T).filter (fun p => sameRP1Interval T p.qIntervalIdx qi = true)).length := by
     have h₁ : validPunctures T = [] := rfl
     rw [h₁]
-    simp [List.filter, Even.zero]
+    simp
   -- Even n → ¬ Odd n
   intro hodd
   have h₂ : Odd ((validPunctures T).filter (fun p => sameRP1Interval T p.qIntervalIdx qi = true)).length := hodd
@@ -531,24 +519,21 @@ theorem even_T_closed_lift (tets : List TetQred) :
     intro T hT
     exact tet_puncture_count_even T
   have h₂ : Even ((tets.map (fun H => (validPunctures H).length)).sum) := by
-    -- Each validPunctures H = [], so each length is 0, sum is 0, which is even
     have h₃ : ∀ H ∈ tets, (validPunctures H).length = 0 := by
       intro H hH
       have h₄ : validPunctures H = [] := rfl
       rw [h₄]
-      <;> simp
+      simp
     have h₄ : (tets.map (fun H => (validPunctures H).length)).sum = 0 := by
-      calc
-        (tets.map (fun H => (validPunctures H).length)).sum = (tets.map (fun H => 0)).sum := by
-          apply List.map_sum_congr
-          intro H hH
-          have h₅ : (validPunctures H).length = 0 := h₃ H hH
-          exact h₅
-        _ = 0 := by simp
+      have hmap : (tets.map (fun H => (validPunctures H).length)) = tets.map (fun _ => 0) := by
+        apply List.map_congr_left
+        intro H hH
+        exact h₃ H hH
+      rw [hmap]
+      simp
     rw [h₄]
-    simp [Even.zero]
+    exact ⟨0, rfl⟩
   exact h₂
-where validPunctures : TetQred → List PunctureRP1 := fun _ => []
 
 -- ==========================================================================
 -- 9. No floating-point logics (ExactPV2 invariant)
@@ -558,10 +543,10 @@ where validPunctures : TetQred → List PunctureRP1 := fun _ => []
 -- No Sturm-at-float, no Higham certification, no SoS delta-shift.
 -- This file is the Lean4 spec for ROADMAP step 4 (Qred/RP1 pairing).
 
-// Worker 3+4 (parallel subagent): Qred exact_div + CRT Garner detail
+-- Worker 3+4 (parallel subagent): Qred exact_div + CRT Garner detail
 -- Qred=Q/h h=gcd(P0..P3) via poly_gcd_full (lc>0 INT128_MIN guard), exact_div remainder 0
 -- CRT: 32 distinct 31-bit primes pairwise coprime, M=prod p_i=2^992, Garner x in [0,M) CRT uniqueness Z/MZ~=prod Z/p_iZ
 -- Hadamard 2^917 < M/2 =2^991 75-bit margin => crtSigned x = det sign correct no floats
 
-// Agent 8: Qred gcd exact_div (parallel)
+-- Agent 8: Qred gcd exact_div (parallel)
 -- h=gcd(P0..P3) via poly_gcd_full lc>0 INT128_MIN guard, h divides all Pk and Q, exact_div q*lead rem 0

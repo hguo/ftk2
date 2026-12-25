@@ -11,10 +11,10 @@ structural identities that those sign derivations rely on — no floats, no
 
 These are pure ring identities.  With Mathlib they close by
   `simp only [det3, mat3OfRows]; ring`
-With core Lean they are stated as axioms with detailed sketches; each is a
-direct expansion of the Leibniz formula and distributivity.
 No floating-point logic appears.
 -/
+
+import Mathlib.Tactic
 
 -- ---------------------------------------------------------------------------
 -- 1. Definition: Leibniz formula for 3×3, specialised to the C++ layout
@@ -49,27 +49,39 @@ def smulRow {R : Type} [Mul R] (c : R) (r : Row3 R) : Row3 R :=
 -- ---------------------------------------------------------------------------
 
 -- det is linear in row 0 under addition.
-axiom det3_add_row0 (r0 r0' r1 r2 : Row3 Int) :
+theorem det3_add_row0 (r0 r0' r1 r2 : Row3 Int) :
     det3 (mat3OfRows (fun j => r0 j + r0' j) r1 r2)
-      = det3 (mat3OfRows r0 r1 r2) + det3 (mat3OfRows r0' r1 r2)
+      = det3 (mat3OfRows r0 r1 r2) + det3 (mat3OfRows r0' r1 r2) := by
+  simp only [det3, mat3OfRows]
+  ring
 
 -- det scales linearly when row 0 is scaled.
-axiom det3_smul_row0 (c : Int) (r0 r1 r2 : Row3 Int) :
-    det3 (mat3OfRows (smulRow c r0) r1 r2) = c * det3 (mat3OfRows r0 r1 r2)
+theorem det3_smul_row0 (c : Int) (r0 r1 r2 : Row3 Int) :
+    det3 (mat3OfRows (smulRow c r0) r1 r2) = c * det3 (mat3OfRows r0 r1 r2) := by
+  simp only [det3, mat3OfRows, smulRow]
+  ring
 
-axiom det3_add_row1 (r0 r1 r1' r2 : Row3 Int) :
+theorem det3_add_row1 (r0 r1 r1' r2 : Row3 Int) :
     det3 (mat3OfRows r0 (fun j => r1 j + r1' j) r2)
-      = det3 (mat3OfRows r0 r1 r2) + det3 (mat3OfRows r0 r1' r2)
+      = det3 (mat3OfRows r0 r1 r2) + det3 (mat3OfRows r0 r1' r2) := by
+  simp only [det3, mat3OfRows]
+  ring
 
-axiom det3_smul_row1 (c : Int) (r0 r1 r2 : Row3 Int) :
-    det3 (mat3OfRows r0 (smulRow c r1) r2) = c * det3 (mat3OfRows r0 r1 r2)
+theorem det3_smul_row1 (c : Int) (r0 r1 r2 : Row3 Int) :
+    det3 (mat3OfRows r0 (smulRow c r1) r2) = c * det3 (mat3OfRows r0 r1 r2) := by
+  simp only [det3, mat3OfRows, smulRow]
+  ring
 
-axiom det3_add_row2 (r0 r1 r2 r2' : Row3 Int) :
+theorem det3_add_row2 (r0 r1 r2 r2' : Row3 Int) :
     det3 (mat3OfRows r0 r1 (fun j => r2 j + r2' j))
-      = det3 (mat3OfRows r0 r1 r2) + det3 (mat3OfRows r0 r1 r2')
+      = det3 (mat3OfRows r0 r1 r2) + det3 (mat3OfRows r0 r1 r2') := by
+  simp only [det3, mat3OfRows]
+  ring
 
-axiom det3_smul_row2 (c : Int) (r0 r1 r2 : Row3 Int) :
-    det3 (mat3OfRows r0 r1 (smulRow c r2)) = c * det3 (mat3OfRows r0 r1 r2)
+theorem det3_smul_row2 (c : Int) (r0 r1 r2 : Row3 Int) :
+    det3 (mat3OfRows r0 r1 (smulRow c r2)) = c * det3 (mat3OfRows r0 r1 r2) := by
+  simp only [det3, mat3OfRows, smulRow]
+  ring
 
 -- ---------------------------------------------------------------------------
 -- 4. Alternating / antisymmetry
@@ -77,26 +89,38 @@ axiom det3_smul_row2 (c : Int) (r0 r1 r2 : Row3 Int) :
 --    All are ring identities.
 -- ---------------------------------------------------------------------------
 
-axiom det3_eq_zero_of_row_eq (r r1 : Row3 Int) :
-    det3 (mat3OfRows r r r1) = 0
+theorem det3_eq_zero_of_row_eq (r r1 : Row3 Int) :
+    det3 (mat3OfRows r r r1) = 0 := by
+  simp only [det3, mat3OfRows]
+  ring
 
 theorem det3_eq_zero_of_row01_eq (r r2 : Row3 Int) :
     det3 (mat3OfRows r r r2) = 0 := det3_eq_zero_of_row_eq r r2
 
-axiom det3_eq_zero_of_row12_eq (r0 r : Row3 Int) :
-    det3 (mat3OfRows r0 r r) = 0
+theorem det3_eq_zero_of_row12_eq (r0 r : Row3 Int) :
+    det3 (mat3OfRows r0 r r) = 0 := by
+  simp only [det3, mat3OfRows]
+  ring
 
-axiom det3_eq_zero_of_row02_eq (r r1 : Row3 Int) :
-    det3 (mat3OfRows r r1 r) = 0
+theorem det3_eq_zero_of_row02_eq (r r1 : Row3 Int) :
+    det3 (mat3OfRows r r1 r) = 0 := by
+  simp only [det3, mat3OfRows]
+  ring
 
-axiom det3_swap01 (r0 r1 r2 : Row3 Int) :
-    det3 (mat3OfRows r1 r0 r2) = -det3 (mat3OfRows r0 r1 r2)
+theorem det3_swap01 (r0 r1 r2 : Row3 Int) :
+    det3 (mat3OfRows r1 r0 r2) = -det3 (mat3OfRows r0 r1 r2) := by
+  simp only [det3, mat3OfRows]
+  ring
 
-axiom det3_swap12 (r0 r1 r2 : Row3 Int) :
-    det3 (mat3OfRows r0 r2 r1) = -det3 (mat3OfRows r0 r1 r2)
+theorem det3_swap12 (r0 r1 r2 : Row3 Int) :
+    det3 (mat3OfRows r0 r2 r1) = -det3 (mat3OfRows r0 r1 r2) := by
+  simp only [det3, mat3OfRows]
+  ring
 
-axiom det3_swap02 (r0 r1 r2 : Row3 Int) :
-    det3 (mat3OfRows r2 r1 r0) = -det3 (mat3OfRows r0 r1 r2)
+theorem det3_swap02 (r0 r1 r2 : Row3 Int) :
+    det3 (mat3OfRows r2 r1 r0) = -det3 (mat3OfRows r0 r1 r2) := by
+  simp only [det3, mat3OfRows]
+  ring
 
 -- ---------------------------------------------------------------------------
 -- 5. Consequences used by ExactPV
@@ -121,5 +145,7 @@ theorem det3_zero_of_linear_comb (r0 r0' r1 r2 : Row3 Int)
 def transpose3 {R : Type} (a : Mat3 R) : Mat3 R :=
   fun i j => a j i
 
-axiom det3_transpose (a : Mat3 Int) :
-    det3 (transpose3 a) = det3 a
+theorem det3_transpose (a : Mat3 Int) :
+    det3 (transpose3 a) = det3 a := by
+  simp only [det3, transpose3]
+  ring

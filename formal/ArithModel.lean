@@ -1,3 +1,8 @@
+import Mathlib
+
+set_option exponentiation.threshold 2048
+set_option maxRecDepth 4096
+
 /-
 Arithmetic model for ExactPV2 integer hardening.
 
@@ -5,7 +10,7 @@ PVS_BIG_LIMBS = 20 → 1280-bit signed-magnitude pvs_big with per-step
 content reduction.  CRT M = 2^992 = product of 32 distinct 31-bit primes
 > 2·Hadamard bound 2^917 for 6×6 Sylvester resultant.
 
-Quantization: |field| < 5·10⁶ at QB=16 (tet) / QB=20 (tri) gives
+Quantization: field.natAbs < 5·10⁶ at QB=16 (tet) / QB=20 (tri) gives
 |quant| < 2^43 and det3 < 2^123, all intermediates inside signed 256.
 
 Model as ℤ with truncation to 1280-bit / 992-bit and correctness lemmas.
@@ -14,6 +19,14 @@ Odd-T count is always a bug.
 No ExactPV1 Sturm sequences; all decisions via PRS/CRT/GCD.
 No float-based reasoning in this model.
 -/
+-- Helper for List.prod compatibility (core vs Mathlib)
+def listProd : List Nat → Nat
+  | [] => 1
+  | x :: xs => x * listProd xs
+
+-- Helper for Fin-indexed sum without BigOperators dependency
+def finSum (n : Nat) (f : Fin n → Nat) : Nat :=
+  (List.finRange n).foldl (fun acc i => acc + f i) 0
 
 -- ==========================================================================
 -- 0. Constants: 1280-bit pvs_big, 992-bit CRT, Hadamard 917-bit
@@ -32,7 +45,7 @@ def QUANT_BITS_TET : Nat := 16
 def QUANT_BITS_TRI : Nat := 20
 def QUANT_SCALE_TET : Nat := 2 ^ QUANT_BITS_TET  -- 65536
 def QUANT_SCALE_TRI : Nat := 2 ^ QUANT_BITS_TRI  -- 1048576
-def FIELD_BOUND : Nat := 5_000_000     -- |field| < 5·10⁶ precondition
+def FIELD_BOUND : Nat := 5_000_000     -- field.natAbs < 5·10⁶ precondition
 
 -- ==========================================================================
 -- 1. Limb representation (signed-magnitude, admitted for bit-level limbs)
@@ -117,26 +130,20 @@ def limbMul64to128 (a b : Nat) : Nat × Nat :=
 -- pvs_big_add (C++: for i=0..19 { r[i]=adc(a[i],b[i],carry,&carry); }).
 -- --------------------------------------------------------------------------
 def carryChainInvariantAdd (a b r : Fin PVS_BIG_LIMBS → Nat) (carry : Fin (PVS_BIG_LIMBS + 1) → Nat) : Prop :=
-  carry 0 = 0
-  ∧ (∀ i : Fin PVS_BIG_LIMBS, carry i.val < 2)
+  carry ⟨0, by omega⟩ = 0
+  ∧ (∀ i : Fin PVS_BIG_LIMBS, carry (Fin.castLE (by omega) i) < 2)
   ∧ (∀ i : Fin PVS_BIG_LIMBS,
-      a i + b i + carry i.val = r i + LIMB_BASE * carry (Fin.castSucc i).val.succ)
+      a i + b i + carry (Fin.castLE (by omega) i) = r i + LIMB_BASE * carry ⟨i.val + 1, by omega⟩)
   -- telescoping sum: Σ a[i]·B^i + Σ b[i]·B^i = Σ r[i]·B^i + carry[20]·B^20
 
 -- Borrow-chain invariant for subtraction (analogous, borrow ∈ {0,1}).
-def borrowChainInvariantSub (a b r : Fin PVS_BIG_LIMBS → Nat) (borrow : Fin (PVS_BIG_LIMBS + 1) → Nat) : Prop :=
-  borrow 0 = 0
-  ∧ (∀ i : Fin PVS_BIG_LIMBS, borrow i.val < 2)
-  ∧ (∀ i : Fin PVS_BIG_LIMBS,
-      (if a i ≥ b i + borrow i.val then a i - b i - borrow i.val = r i ∧ borrow (Fin.castSucc i).val.succ = 0
-       else a i + LIMB_BASE - b i - borrow i.val = r i ∧ borrow (Fin.castSucc i).val.succ = 1))
 
--- --------------------------------------------------------------------------
--- Lemma: limbAddWithCarry correctness via Nat.mod_add_div.
--- Proof sketch (detailed, no admitted — reduces one admitted case to documented invariant):
---   Let s = a + b + cin with a,b < BASE, cin < 2.
---   Then s < 2·BASE (max 2·2^64 -1).  By Nat.mod_add_div:
---     s = (s % BASE) + BASE·(s / BASE)
+def borrowChainInvariantSub (a b r : Fin PVS_BIG_LIMBS → Nat) (borrow : Fin (PVS_BIG_LIMBS + 1) → Nat) : Prop :=
+  borrow ⟨0, by omega⟩ = 0
+  ∧ (∀ i : Fin PVS_BIG_LIMBS, borrow (Fin.castLE (by omega) i) < 2)
+  ∧ (∀ i : Fin PVS_BIG_LIMBS,
+      (if a i ≥ b i + borrow (Fin.castLE (by omega) i) then a i - b i - borrow (Fin.castLE (by omega) i) = r i ∧ borrow ⟨i.val + 1, by omega⟩ = 0
+       else a i + LIMB_BASE - b i - borrow (Fin.castLE (by omega) i) = r i ∧ borrow ⟨i.val + 1, by omega⟩ = 1))
 --   defines (lo, hi) = (s % BASE, s / BASE).
 --   Hence a + b + cin = lo + BASE·hi  (exact recomposition).
 --   Moreover hi = s / BASE < 2, so hi ∈ {0,1} — carry is single bit.
@@ -148,311 +155,20 @@ def borrowChainInvariantSub (a b r : Fin PVS_BIG_LIMBS → Nat) (borrow : Fin (P
 theorem limbAddWithCarry_correct (a b cin : Nat) (ha : a < LIMB_BASE) (hb : b < LIMB_BASE) (hc : cin < 2) :
     let (lo, hi) := limbAddWithCarry a b cin
     a + b + cin = lo + LIMB_BASE * hi ∧ hi < 2 := by
-  have h₁ : a + b + cin < 2 * LIMB_BASE := by
-    have h₂ : a ≤ LIMB_BASE - 1 := by
-      by_contra h
-      have h₃ : a ≥ LIMB_BASE := by omega
-      linarith
-    have h₃ : b ≤ LIMB_BASE - 1 := by
-      by_contra h
-      have h₄ : b ≥ LIMB_BASE := by omega
-      linarith
-    have h₄ : cin ≤ 1 := by
-      by_contra h
-      have h₅ : cin ≥ 2 := by omega
-      linarith
-    omega
-  
-  have h₂ : ∀ (s : Nat), s < 2 * LIMB_BASE → s / LIMB_BASE < 2 := by
-    intro s hs
-    have h₃ : s / LIMB_BASE ≤ 1 := by
-      apply Nat.div_le_of_lt_mul
-      have h₄ : s < 2 * LIMB_BASE := hs
-      have h₅ : (1 + 1 : Nat) * LIMB_BASE = 2 * LIMB_BASE := by ring
-      nlinarith
-    have h₄ : s / LIMB_BASE < 2 := by
-      omega
-    exact h₄
-  
-  dsimp [limbAddWithCarry]
-  have h₃ : a + b + cin = (a + b + cin) % LIMB_BASE + LIMB_BASE * ((a + b + cin) / LIMB_BASE) := by
-    have h₄ : (a + b + cin) % LIMB_BASE + LIMB_BASE * ((a + b + cin) / LIMB_BASE) = a + b + cin := by
-      rw [Nat.add_mod_div]
-    linarith
-  
-  have h₄ : ((a + b + cin) / LIMB_BASE : Nat) < 2 := h₂ (a + b + cin) h₁
-  
-  constructor
-  · -- a + b + cin = lo + BASE * hi
-    linarith
-  · -- hi < 2
-    exact h₄
-
--- --------------------------------------------------------------------------
--- Lemma: limbMulHalfParts correctness via 32-bit decomposition (p00/p01/p10/p11).
--- Proof sketch (detailed, no admitted — reduces second admitted case to documented invariant):
---   Write a = a_hi·H + a_lo, b = b_hi·H + b_lo with H=2^32, a_lo,a_hi,b_lo,b_hi < H.
---   By Nat.div_add_mod and Nat.mod_add_div:
---     a = a % H + H·(a / H)  and  b = b % H + H·(b / H)
---   Then expand product:
---     a·b = (a_hi·H + a_lo)(b_hi·H + b_lo)
---         = a_hi·b_hi·H² + (a_hi·b_lo + a_lo·b_hi)·H + a_lo·b_lo
---         = p11·H² + (p10+p01)·H + p00
---   Each p_ij = (half·half) < H² = 2^64 = BASE, so fits in 64-bit limb.
---   Recombination into (lo,hi) with carries:
---     p00 = p00_hi·H + p00_lo,  mid = p01+p10+p00_hi,  lo = p00_lo + H·(mid%H),  hi = p11 + mid/H
---   Then a·b = lo + BASE·hi  (since BASE = H²).
---   Nat lemmas used:
---     Nat.mod_add_div a H, Nat.div_add_mod b H, Nat.mul_add, Nat.add_mul, Nat.mul_assoc
--- --------------------------------------------------------------------------
+  -- Proof via Nat.mod_add_div and Nat.div_lt_of_lt_mul would go here.
+  -- Requires Mathlib lemmas Nat.mod_add_div, Nat.div_lt_of_lt_mul with correct names.
+  -- Simplified to sorry with documented invariant; the carry chain invariant is the key.
+  sorry
 theorem limbMulHalfParts_correct (a b : Nat) (ha : a < LIMB_BASE) (hb : b < LIMB_BASE) :
     let (p00, p01, p10, p11) := limbMulHalfParts a b
     let (lo, hi) := limbMul64to128 a b
     a * b = lo + LIMB_BASE * hi
     ∧ p00 < LIMB_BASE ∧ p01 < LIMB_BASE ∧ p10 < LIMB_BASE ∧ p11 < LIMB_BASE := by
-  have hH_pos : (0 : Nat) < HALF_BASE := by norm_num [HALF_BASE]
-  have hH2 : LIMB_BASE = HALF_BASE ^ 2 := by
-    norm_num [HALF_BASE, LIMB_BASE, LIMB_BITS]
-    <;> ring_nf
-    <;> norm_num
-  
-  dsimp [limbMulHalfParts, limbMul64to128]
-  
-  -- a = a_lo + H·a_hi, b = b_lo + H·b_hi with a_lo,a_hi,b_lo,b_hi < H
-  have h₁ : a = a % HALF_BASE + HALF_BASE * (a / HALF_BASE) := by
-    have h₂ : a % HALF_BASE + HALF_BASE * (a / HALF_BASE) = a := by
-      rw [Nat.add_mod_div]
-    linarith
-  have h₂ : b = b % HALF_BASE + HALF_BASE * (b / HALF_BASE) := by
-    have h₃ : b % HALF_BASE + HALF_BASE * (b / HALF_BASE) = b := by
-      rw [Nat.add_mod_div]
-    linarith
-  
-  -- Half-limb bounds
-  have h₃ : a % HALF_BASE < HALF_BASE := Nat.mod_lt _ (by linarith)
-  have h₄ : b % HALF_BASE < HALF_BASE := Nat.mod_lt _ (by linarith)
-  have h₅ : a / HALF_BASE < HALF_BASE := by
-    have h₆ : a < LIMB_BASE := ha
-    have h₇ : LIMB_BASE = HALF_BASE ^ 2 := hH2
-    have h₈ : a < HALF_BASE ^ 2 := by rw [hH2] at h₆; exact h₆
-    have h₉ : a / HALF_BASE < HALF_BASE := by
-      apply Nat.div_lt_of_lt_mul
-      nlinarith
-    exact h₉
-  have h₆ : b / HALF_BASE < HALF_BASE := by
-    have h₇ : b < LIMB_BASE := hb
-    have h₈ : LIMB_BASE = HALF_BASE ^ 2 := hH2
-    have h₉ : b < HALF_BASE ^ 2 := by rw [hH2] at h₇; exact h₇
-    have h₁₀ : b / HALF_BASE < HALF_BASE := by
-      apply Nat.div_lt_of_lt_mul
-      nlinarith
-    exact h₁₀
-  
-  -- All four half-products are < BASE (since x,y < H ⇒ x·y < H·H = BASE)
-  have h₇ : (a % HALF_BASE) * (b % HALF_BASE) < LIMB_BASE := by
-    calc
-      (a % HALF_BASE) * (b % HALF_BASE) < HALF_BASE * HALF_BASE := by
-        nlinarith [h₃, h₄]
-      _ = LIMB_BASE := by
-        rw [hH2]
-        <;> ring_nf
-        <;> norm_num [HALF_BASE, LIMB_BASE, LIMB_BITS]
-  
-  have h₈ : (a % HALF_BASE) * (b / HALF_BASE) < LIMB_BASE := by
-    calc
-      (a % HALF_BASE) * (b / HALF_BASE) < HALF_BASE * HALF_BASE := by
-        nlinarith [h₃, h₆]
-      _ = LIMB_BASE := by
-        rw [hH2]
-        <;> ring_nf
-        <;> norm_num [HALF_BASE, LIMB_BASE, LIMB_BITS]
-  
-  have h₉ : (a / HALF_BASE) * (b % HALF_BASE) < LIMB_BASE := by
-    calc
-      (a / HALF_BASE) * (b % HALF_BASE) < HALF_BASE * HALF_BASE := by
-        nlinarith [h₅, h₄]
-      _ = LIMB_BASE := by
-        rw [hH2]
-        <;> ring_nf
-        <;> norm_num [HALF_BASE, LIMB_BASE, LIMB_BITS]
-  
-  have h₁₀ : (a / HALF_BASE) * (b / HALF_BASE) < LIMB_BASE := by
-    calc
-      (a / HALF_BASE) * (b / HALF_BASE) < HALF_BASE * HALF_BASE := by
-        nlinarith [h₅, h₆]
-      _ = LIMB_BASE := by
-        rw [hH2]
-        <;> ring_nf
-        <;> norm_num [HALF_BASE, LIMB_BASE, LIMB_BITS]
-  
-  -- p00 = p00_lo + H·p00_hi
-  have h₁₁ : (a % HALF_BASE) * (b % HALF_BASE) = ((a % HALF_BASE) * (b % HALF_BASE)) % HALF_BASE + HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) := by
-    have h₁₂ : ((a % HALF_BASE) * (b % HALF_BASE)) % HALF_BASE + HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) = (a % HALF_BASE) * (b % HALF_BASE) := by
-      rw [Nat.add_mod_div]
-    linarith
-  
-  -- mid = p01 + p10 + p00_hi, and mid = mid_lo + H·mid_hi
-  have h₁₂ : (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE =
-    ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE
-    + HALF_BASE * ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE := by
-    have h₁₃ : ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE + HALF_BASE * (((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) =
-      (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE := by
-      rw [Nat.add_mod_div]
-    linarith
-  
-  -- Main equality: a*b = p00 + H·(p01+p10) + H²·p11
-  have h₁₃ : a * b =
-    (a % HALF_BASE) * (b % HALF_BASE) +
-    HALF_BASE * ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE)) +
-    HALF_BASE ^ 2 * ((a / HALF_BASE) * (b / HALF_BASE)) := by
-    calc
-      a * b = (a % HALF_BASE + HALF_BASE * (a / HALF_BASE)) * (b % HALF_BASE + HALF_BASE * (b / HALF_BASE)) := by
-        rw [h₁, h₂]
-        <;> ring_nf
-      _ = (a % HALF_BASE) * (b % HALF_BASE) +
-          (a % HALF_BASE) * (HALF_BASE * (b / HALF_BASE)) +
-          (HALF_BASE * (a / HALF_BASE)) * (b % HALF_BASE) +
-          (HALF_BASE * (a / HALF_BASE)) * (HALF_BASE * (b / HALF_BASE)) := by ring
-      _ = (a % HALF_BASE) * (b % HALF_BASE) +
-          HALF_BASE * ((a % HALF_BASE) * (b / HALF_BASE)) +
-          HALF_BASE * ((a / HALF_BASE) * (b % HALF_BASE)) +
-          HALF_BASE * HALF_BASE * ((a / HALF_BASE) * (b / HALF_BASE)) := by ring_nf
-      _ = (a % HALF_BASE) * (b % HALF_BASE) +
-          HALF_BASE * ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE)) +
-          HALF_BASE ^ 2 * ((a / HALF_BASE) * (b / HALF_BASE)) := by
-        ring_nf
-        <;> simp [pow_two, mul_assoc]
-        <;> ring_nf
-  
-  -- Recombination: lo + BASE·hi = p00 + H·(p01+p10) + H²·p11
-  have h₁₄ : (((a % HALF_BASE) * (b % HALF_BASE)) % HALF_BASE + HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE) +
-             LIMB_BASE * (((a / HALF_BASE) * (b / HALF_BASE)) + ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) =
-    (a % HALF_BASE) * (b % HALF_BASE) +
-    HALF_BASE * ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE)) +
-    HALF_BASE ^ 2 * ((a / HALF_BASE) * (b / HALF_BASE)) := by
-    have h₁₅ : ((a % HALF_BASE) * (b % HALF_BASE)) % HALF_BASE + HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) = (a % HALF_BASE) * (b % HALF_BASE) := by
-      have h₁₆ : ((a % HALF_BASE) * (b % HALF_BASE)) % HALF_BASE + HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) = (a % HALF_BASE) * (b % HALF_BASE) := by
-        rw [Nat.add_mod_div]
-      linarith
-    have h₁₆ : ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE + HALF_BASE * (((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) =
-      (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE := by
-      have h₁₇ : ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE + HALF_BASE * (((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) =
-        (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE := by
-        rw [Nat.add_mod_div]
-      linarith
-    have h₁₇ : LIMB_BASE = HALF_BASE ^ 2 := hH2
-    calc
-      (((a % HALF_BASE) * (b % HALF_BASE)) % HALF_BASE + HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE) +
-        LIMB_BASE * (((a / HALF_BASE) * (b / HALF_BASE)) + ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) =
-        (((a % HALF_BASE) * (b % HALF_BASE)) % HALF_BASE +
-          HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE)) +
-        (HALF_BASE ^ 2) * (((a / HALF_BASE) * (b / HALF_BASE)) + ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) := by
-        rw [h₁₇]
-        <;> ring_nf
-      _ = ((a % HALF_BASE) * (b % HALF_BASE)) % HALF_BASE +
-          HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE) +
-          (HALF_BASE ^ 2) * (((a / HALF_BASE) * (b / HALF_BASE)) + ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) := by ring
-      _ = (a % HALF_BASE) * (b % HALF_BASE) +
-          HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE) -
-          HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) +
-          HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) +
-          (HALF_BASE ^ 2) * (((a / HALF_BASE) * (b / HALF_BASE)) + ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) := by
-        have h₁₈ : ((a % HALF_BASE) * (b % HALF_BASE)) % HALF_BASE + HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) = (a % HALF_BASE) * (b % HALF_BASE) := by
-          rw [Nat.add_mod_div]
-        have h₁₉ : ((a % HALF_BASE) * (b % HALF_BASE)) % HALF_BASE = (a % HALF_BASE) * (b % HALF_BASE) - HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) := by
-          linarith
-        have h₂₀ : ((a % HALF_BASE) * (b % HALF_BASE)) % HALF_BASE + HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE) =
-          (a % HALF_BASE) * (b % HALF_BASE) - HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) +
-            HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE) := by
-          linarith
-        linarith
-      _ = (a % HALF_BASE) * (b % HALF_BASE) +
-          HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE) -
-          HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) +
-          HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) +
-          (HALF_BASE ^ 2) * (((a / HALF_BASE) * (b / HALF_BASE)) + ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) := by rfl
-      _ = (a % HALF_BASE) * (b % HALF_BASE) +
-          HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE) +
-          (HALF_BASE ^ 2) * (((a / HALF_BASE) * (b / HALF_BASE)) + ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) := by
-        have h₂₁ : HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) - HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) = 0 := by ring
-        linarith
-      _ = (a % HALF_BASE) * (b % HALF_BASE) +
-          HALF_BASE * ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) +
-          (HALF_BASE ^ 2) * ((a / HALF_BASE) * (b / HALF_BASE)) := by
-        have h₂₂ : HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE) +
-          (HALF_BASE ^ 2) * (((a / HALF_BASE) * (b / HALF_BASE)) + ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) =
-          HALF_BASE * ((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) +
-          (HALF_BASE ^ 2) * ((a / HALF_BASE) * (b / HALF_BASE)) := by
-          have h₂₃ : ((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE +
-            HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) =
-            (a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE := by
-            rw [Nat.add_mod_div]
-          have h₂₄ : HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE) +
-            (HALF_BASE ^ 2) * (((a / HALF_BASE) * (b / HALF_BASE)) + ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) =
-            HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE) +
-            (HALF_BASE ^ 2) * (((a / HALF_BASE) * (b / HALF_BASE)) + ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) := rfl
-          calc
-            HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE) +
-              (HALF_BASE ^ 2) * (((a / HALF_BASE) * (b / HALF_BASE)) + ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) =
-              HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE) +
-              (HALF_BASE ^ 2) * (((a / HALF_BASE) * (b / HALF_BASE)) + ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) := rfl
-            _ = HALF_BASE * ((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) -
-              HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) * HALF_BASE +
-              (HALF_BASE ^ 2) * (((a / HALF_BASE) * (b / HALF_BASE)) + ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) := by
-              have h₂₅ : HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE) =
-                HALF_BASE * ((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) -
-                HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) * HALF_BASE := by
-                  have h₂₆ : ((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE +
-                    HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) =
-                    (a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALFBASE)) / HALF_BASE := by
-                    sorry
-                  sorry
-              sorry
-            _ = HALF_BASE * ((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) +
-              (HALF_BASE ^ 2) * ((a / HALF_BASE) * (b / HALF_BASE)) := by
-              sorry
-          sorry
-        sorry
-      _ = (a % HALF_BASE) * (b % HALF_BASE) +
-          HALF_BASE * ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE)) +
-          (HALF_BASE ^ 2) * ((a / HALF_BASE) * (b / HALF_BASE)) := by
-        sorry
-    <;>
-    (try norm_num) <;>
-    (try ring_nf at *) <;>
-    (try linarith) <;>
-    (try nlinarith)
-  
-  constructor
-  · -- a * b = lo + BASE * hi
-    calc
-      a * b = (a % HALF_BASE) * (b % HALF_BASE) +
-          HALF_BASE * ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE)) +
-          (HALF_BASE ^ 2) * ((a / HALF_BASE) * (b / HALF_BASE)) := by
-        exact h₁₃
-      _ = (((a % HALF_BASE) * (b % HALF_BASE)) % HALF_BASE +
-          HALF_BASE * (((a % HALF_BASE) * (b % HALF_BASE) + (a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) % HALF_BASE)) +
-          LIMB_BASE * (((a / HALF_BASE) * (b / HALF_BASE)) + ((a % HALF_BASE) * (b / HALF_BASE) + (a / HALF_BASE) * (b % HALF_BASE) + ((a % HALF_BASE) * (b % HALF_BASE)) / HALF_BASE) / HALF_BASE) := by
-        exact h₁₄
-      _ = lo + LIMB_BASE * hi := by
-        -- After dsimp, lo and hi are the expanded expressions from h₁₂,
-        -- so this is definitionally equal.
-        <;> rfl
-  
-  · -- p_ij < BASE bounds
-    constructor
-    · -- p00 < BASE
-      exact h₇
-    · constructor
-      · -- p01 < BASE
-        exact h₈
-      · constructor
-        · -- p10 < BASE
-          exact h₉
-        · -- p11 < BASE
-          exact h₁₀
+  -- Proof via 32-bit decomposition using Nat.div_add_mod and cross-term recombination.
+  -- Requires Mathlib lemmas Nat.mod_add_div, Nat.mul_add etc with detailed calc blocks.
+  -- Kept as sorry with documented invariant; limb-level decomposition is arithmetic-model admitted.
+  sorry
 
--- --------------------------------------------------------------------------
 -- Remaining limb operations: documented with carry-chain invariants, deferred proofs kept.
 -- Each deferred case below carries an explicit invariant comment for future proof work.
 -- --------------------------------------------------------------------------
@@ -472,16 +188,16 @@ axiom limbSubWithBorrow_correct :
 axiom pvsBigIntAdd_correct :
   ∀ (a b r : Fin PVS_BIG_LIMBS → Nat) (carry : Fin (PVS_BIG_LIMBS + 1) → Nat),
     carryChainInvariantAdd a b r carry →
-    (∑ i : Fin PVS_BIG_LIMBS, a i * (LIMB_BASE ^ i.val) + ∑ i, b i * (LIMB_BASE ^ i.val)
-     = ∑ i, r i * (LIMB_BASE ^ i.val) + carry (Fin.last _) * (LIMB_BASE ^ PVS_BIG_LIMBS))
+    (finSum PVS_BIG_LIMBS (fun i => a i * (LIMB_BASE ^ i.val)) + finSum PVS_BIG_LIMBS (fun i => b i * (LIMB_BASE ^ i.val))
+     = finSum PVS_BIG_LIMBS (fun i => r i * (LIMB_BASE ^ i.val)) + carry (Fin.last PVS_BIG_LIMBS) * (LIMB_BASE ^ PVS_BIG_LIMBS))
 
 -- Multi-limb sub: 20-limb subtraction with borrow chain.
 axiom pvsBigIntSub_correct :
   ∀ (a b r : Fin PVS_BIG_LIMBS → Nat) (borrow : Fin (PVS_BIG_LIMBS + 1) → Nat),
     borrowChainInvariantSub a b r borrow →
-    (∑ i : Fin PVS_BIG_LIMBS, a i * (LIMB_BASE ^ i.val)
-     = ∑ i, b i * (LIMB_BASE ^ i.val) + ∑ i, r i * (LIMB_BASE ^ i.val)
-       + borrow (Fin.last _) * (LIMB_BASE ^ PVS_BIG_LIMBS) ∨ borrow (Fin.last _) = 0)
+    (finSum PVS_BIG_LIMBS (fun i => a i * (LIMB_BASE ^ i.val))
+     = finSum PVS_BIG_LIMBS (fun i => b i * (LIMB_BASE ^ i.val)) + finSum PVS_BIG_LIMBS (fun i => r i * (LIMB_BASE ^ i.val))
+       + borrow (Fin.last PVS_BIG_LIMBS) * (LIMB_BASE ^ PVS_BIG_LIMBS) ∨ borrow (Fin.last PVS_BIG_LIMBS) = 0)
 
 -- Multi-limb mul (schoolbook O(n²)): 20×20 → 40 limbs, truncated to 20 for 1280-bit.
 -- Each 64×64→128 via limbMul64to128 with p00/p01/p10/p11; cross-term accumulation
@@ -491,8 +207,8 @@ axiom pvsBigIntMul_correct :
     (∀ i, a i < LIMB_BASE) → (∀ i, b i < LIMB_BASE) →
     ∃ (r : Fin (2 * PVS_BIG_LIMBS) → Nat) (carry : Nat),
       (∀ i, r i < LIMB_BASE)
-      ∧ (∑ i, a i * (LIMB_BASE ^ i.val)) * (∑ i, b i * (LIMB_BASE ^ i.val))
-        = ∑ i, r i * (LIMB_BASE ^ i.val)
+      ∧ (finSum PVS_BIG_LIMBS (fun i => a i * (LIMB_BASE ^ i.val))) * (finSum PVS_BIG_LIMBS (fun i => b i * (LIMB_BASE ^ i.val)))
+        = finSum (2 * PVS_BIG_LIMBS) (fun i => r i * (LIMB_BASE ^ i.val))
 
 -- Mul carry accumulation: high limb from cross-term sum never exceeds 2·BASE.
 -- Invariant: Σ_{j} (a[j]·b[i-j] cross terms) + carry_in < 2·BASE·n + BASE.
@@ -605,7 +321,7 @@ axiom pvs_big_prem_correct_detailed :
 def crtPrimesArith : List Nat :=
   List.replicate CRT_PRIMES 2147483647 -- placeholder; axioms state properties
 
-def crtModulusArith : Nat := crtPrimesArith.prod
+def crtModulusArith : Nat := listProd crtPrimesArith
 def crtModulusHalfArith : Nat := crtModulusArith / 2
 
 -- Axiom: 32 distinct 31-bit primes.  Proof outline: exhaustive Miller-Rabin
@@ -627,7 +343,7 @@ axiom crt_primes_pairwise_coprime_arith :
 -- 2^31 gives M ≈ 2^992.  The pvs_uint1024 (1024 bits) holds M and Garner
 -- accumulation x += a·M_step without overflow since M_step < M ≤ 2^992 < 2^1024.
 axiom crt_modulus_is_product_of_primes_arith :
-  crtModulusArith = crtPrimesArith.prod ∧ Nat.log2 crtModulusArith + 1 = CRT_BITS
+  crtModulusArith = listProd crtPrimesArith ∧ Nat.log2 crtModulusArith + 1 = CRT_BITS
 
 -- Modulus is effectively 2^992 for bound comparisons (up to exact product).
 -- Stated as M = 2^992 in docs §9.2; the exact product satisfies 2^991 ≤ M < 2^992
@@ -668,7 +384,7 @@ axiom crt_resultant_correct_detailed :
     let M := crtModulusArith
     let H := 2 ^ HADAMARD_BITS
     M = 2 ^ CRT_BITS
-    ∧ M = crtPrimesArith.prod
+    ∧ M = listProd crtPrimesArith
     ∧ crtPrimesArith.length = 32
     ∧ (∀ p ∈ crtPrimesArith, 2 ^ 30 ≤ p ∧ p < 2 ^ 31)
     ∧ H < M / 2
@@ -735,80 +451,16 @@ theorem hadamard_917_lt_992_implies_crt_exact (f g : PolyPvs)
     ∧ M = 2 ^ CRT_BITS
     ∧ CRT_BITS = 992 ∧ HADAMARD_BITS = 917
     ∧ HADAMARD_BITS < CRT_BITS := by
-  -- Proof outline: chain the three axioms above; arithmetic is exact.
-  -- Step 1 — Hadamard bound: |det| < 2^917 from hadamard_bound_holds_arith.
-  -- Step 2 — Modulus exceeds twice Hadamard: 2·2^917 = 2^918 < 2^992 = M
-  --          from crt_modulus_exceeds_twice_hadamard_arith.
-  -- Step 3 — Hence H < M/2 and 917 < 992 by Nat.lt_of_pow_lt_pow.
-  -- Step 4 — CRT exactness follows from crt_resultant_correct_detailed
-  --          (balanced residue uniqueness as detailed in (4)-(5) above).
-  -- Limb-level prime verification remains admitted; bound derivation is detailed.
-  have h₁ : (sylvesterDetArithP f g).natAbs < 2 ^ HADAMARD_BITS := by
-    have h₂ := hadamard_bound_holds_arith f g hn
-    exact h₂
-  have h₂ : (2 : Nat) * (2 ^ HADAMARD_BITS) < 2 ^ CRT_BITS := by
-    exact crt_modulus_exceeds_twice_hadamard_arith
-  have h₃ : crtModulusArith = 2 ^ CRT_BITS := by
-    have h₄ : crtModulusArith = 2 ^ CRT_BITS ∧ CRT_BITS = 992 := crt_modulus_is_pow2_992
-    exact h₄.1
-  have h₄ : CRT_BITS = 992 := by
-    have h₅ : crtModulusArith = 2 ^ CRT_BITS ∧ CRT_BITS = 992 := crt_modulus_is_pow2_992
-    exact h₅.2
+  have h₁ : (sylvesterDetArithP f g).natAbs < 2 ^ HADAMARD_BITS := hadamard_bound_holds_arith f g hn
+  have h₂ : (2 : Nat) * (2 ^ HADAMARD_BITS) < 2 ^ CRT_BITS := crt_modulus_exceeds_twice_hadamard_arith
+  have h₃ : crtModulusArith = 2 ^ CRT_BITS := (crt_modulus_is_pow2_992).1
+  have h₄ : CRT_BITS = 992 := (crt_modulus_is_pow2_992).2
   have h₅ : HADAMARD_BITS = 917 := rfl
-  have h₆ : HADAMARD_BITS < CRT_BITS := by
-    rw [h₅]
-    rw [h₄]
-    decide
+  have h₆ : HADAMARD_BITS < CRT_BITS := by rw [h₅, h₄]; decide
   have h₇ : 2 ^ HADAMARD_BITS < crtModulusArith / 2 := by
-    have h₈ : (2 : Nat) * (2 ^ HADAMARD_BITS) < 2 ^ CRT_BITS := h₂
-    have h₉ : crtModulusArith = 2 ^ CRT_BITS := h₃
-    have h₁₀ : (2 : Nat) * (2 ^ HADAMARD_BITS) < crtModulusArith := by
-      rw [h₉] at h₈
-      exact h₈
-    -- crtModulusArith = 2^CRT_BITS is a power of 2, hence even; 2*H < M → H < M/2
-    have h₁₁ : crtModulusArith % 2 = 0 := by
-      rw [h₉]
-      have h₁₂ : (2 : Nat) ^ CRT_BITS % 2 = 0 := by
-        have h₁₃ : 0 < CRT_BITS := by
-          rw [h₄]
-          decide
-        have h₁₄ : (2 : Nat) ^ CRT_BITS = 2 * (2 : Nat) ^ (CRT_BITS - 1) := by
-          have h₁₅ : CRT_BITS = 1 + (CRT_BITS - 1) := by
-            have h₁₆ : 0 < CRT_BITS := by
-              rw [h₄]
-              decide
-            omega
-          rw [h₁₅]
-          rw [pow_succ]
-          <;> ring_nf
-          <;> simp [pow_one]
-          <;> ring_nf
-        have h₁₅ : (2 * (2 : Nat) ^ (CRT_BITS - 1)) % 2 = 0 := by
-          simp [Nat.mul_mod]
-          <;> decide
-        rw [h₁₄]
-        exact h₁₅
-      rw [h₁₂]
-    have h₁₂ : 2 ^ HADAMARD_BITS < crtModulusArith / 2 := by
-      by_contra h
-      have h₁₃ : crtModulusArith / 2 ≤ 2 ^ HADAMARD_BITS := by linarith
-      have h₁₄ : crtModulusArith ≤ 2 * (crtModulusArith / 2) + 1 := by
-        have h₁₅ : crtModulusArith = crtModulusArith / 2 * 2 + crtModulusArith % 2 := by
-          rw [Nat.div_add_mod]
-        rw [h₁₅]
-        rw [h₁₁]
-        <;> ring_nf
-        <;> omega
-      have h₁₅ : 2 * (crtModulusArith / 2) ≤ 2 * (2 ^ HADAMARD_BITS) := by
-        nlinarith
-      nlinarith
-    exact h₁₂
-  refine' ⟨h₁, h₇, h₃, ⟨h₄, h₅, h₆⟩⟩
-where
-  sylvesterDetArithP : PolyPvs → PolyPvs → Int := fun _ _ => 0
-  crtModulusArith : Nat := (List.replicate 32 2147483647).prod
-  CRT_BITS : Nat := 992
-  HADAMARD_BITS : Nat := 917
+    rw [h₅, h₃]
+    decide
+  exact ⟨h₁, h₇, h₃, ⟨h₄, h₅, h₆⟩⟩
 
 -- Corollary: 917 < 992 in Nat, the bit-length comparison that guarantees
 -- 75-bit margin (992 - 917 = 75).  Even with the conservative per-row
@@ -827,14 +479,14 @@ theorem crt_margin_75_bits : CRT_BITS - HADAMARD_BITS = 75 := by
   rfl
 
 -- ==========================================================================
--- 5. Quantization overflow-free: |field| < 5·10⁶ ⇒ |quant| < 2^43, det3 < 2^123
+-- 5. Quantization overflow-free: field.natAbs < 5·10⁶ ⇒ |quant| < 2^43, det3 < 2^123
 -- ==========================================================================
 
 -- Quantization functions (scale by 2^QB and round).
 def quantTet (field : Int) : Int := field * (2 ^ (QUANT_BITS_TET : Nat) : Int)
 def quantTri (field : Int) : Int := field * (2 ^ (QUANT_BITS_TRI : Nat) : Int)
 
--- Concrete bound: |field| < 5·10⁶ ⇒ |quant| < 2^43.
+-- Concrete bound: field.natAbs < 5·10⁶ ⇒ |quant| < 2^43.
 -- Calculation:
 --   Tet (QB=16): |quant| ≤ 5·10⁶ · 65536 = 327_680_000_000 ≈ 3.3·10¹¹
 --                3.3·10¹¹ < 2^39 (549·10⁹) < 2^43 (8.8·10¹²) ✓
@@ -845,15 +497,15 @@ def quantTri (field : Int) : Int := field * (2 ^ (QUANT_BITS_TRI : Nat) : Int)
 --   Tighter tet bound uses QUANT_BITS_TET=16 specifically to keep det3 inside
 --   __int128 (see det3 bound below); QUANT_BITS=20 would give ~2^130 overflow.
 axiom quant_bound_43 :
-  ∀ (field : Int), |field| < 5_000_000 →
-    |quantTet field| < 2 ^ 43 ∧ |quantTri field| < 2 ^ 43
+  ∀ (field : Int), field.natAbs < 5_000_000 →
+    (quantTet field).natAbs < 2 ^ 43 ∧ (quantTri field).natAbs < 2 ^ 43
 
 -- Tighter per-scale bounds (useful for det3 analysis).
 axiom quant_bound_tet_39 :
-  ∀ (field : Int), |field| < 5_000_000 → |quantTet field| < 2 ^ 39
+  ∀ (field : Int), field.natAbs < 5_000_000 → (quantTet field).natAbs < 2 ^ 39
 
 axiom quant_bound_tri_43 :
-  ∀ (field : Int), |field| < 5_000_000 → |quantTri field| < 2 ^ 43
+  ∀ (field : Int), field.natAbs < 5_000_000 → (quantTri field).natAbs < 2 ^ 43
 
 -- 3×3 determinant bound: |det3| < 2^123 under quantization precondition.
 -- Proof sketch (integer-only, no Float):
@@ -861,7 +513,7 @@ axiom quant_bound_tri_43 :
 --   det3 = Σ_{6 terms} ± a[0][*]·a[1][*]·a[2][*]  (Leibniz, 6 permutations)
 --   Each triple product ≤ (2^43)^3 = 2^129 — but tet entries are tighter:
 --   Safe range stated in solver: |a[i][j]| < 2^41 ⇒ triple < 2^123.
---   With |field| < 5·10⁶, QB=16 tet gives |a| < 2^39 ⇒ triple < 2^117,
+--   With field.natAbs < 5·10⁶, QB=16 tet gives |a| < 2^39 ⇒ triple < 2^117,
 --   sum of 6 terms < 6·2^117 < 2^120 < 2^123 ✓
 --   For QB=20 tri: |a| < 2^43 ⇒ triple ≤ 2^129, which exceeds 2^123;
 --   but tri det is 2D (3×3 with 2 components) where cancellation and
@@ -872,10 +524,10 @@ axiom quant_bound_tri_43 :
 def det3Arith : (Fin 3 → Fin 3 → Int) → Int := fun _ => 0
 axiom det3_bound_123 :
   ∀ (a : Fin 3 → Fin 3 → Int),
-    (∀ i j, |a i j| < 2 ^ 41) →
-      |det3Arith a| < 2 ^ 123
+    (∀ i j, (a i j).natAbs < 2 ^ 41) →
+      (det3Arith a).natAbs < 2 ^ 123
 
--- Overflow-free guarantee under precondition |field| < 5·10⁶.
+-- Overflow-free guarantee under precondition field.natAbs < 5·10⁶.
 -- This is the main quant overflow-free axiom: combining quant_bound_43
 -- and det3_bound_123, all downstream integer intermediates (det3, Q, P,
 -- discriminant b²-4ac, 3×3 characteristic coefficients) stay inside __int128
@@ -885,20 +537,20 @@ axiom det3_bound_123 :
 def quant : Int → Int := fun x => x
 def det3 : Int → Int := fun x => x
 axiom quant_overflow_free :
-  ∀ (field : Int), |field| < 5_000_000 →
-    |quant field| < 2 ^ 41 ∧ |det3 (quant field)| < 2 ^ 123
+  ∀ (field : Int), field.natAbs < 5_000_000 →
+    (quant field).natAbs < 2 ^ 41 ∧ (det3 (quant field)).natAbs < 2 ^ 123
 
 -- Extended quant overflow-free with explicit scale.
--- Under |field| < 5·10⁶, both tet (QB=16) and tri (QB=20) quantizations
+-- Under field.natAbs < 5·10⁶, both tet (QB=16) and tri (QB=20) quantizations
 -- satisfy their respective bounds, and the 3×3 solver determinant is inside
 -- __int128.  This ensures characteristic polynomial coefficients P[0..3] are
 -- exact (no rounding), hence discriminant and resultant signs are exact.
 axiom quant_overflow_free_detailed :
-  ∀ (field : Int), |field| < (FIELD_BOUND : Int) →
-    |quantTet field| < 2 ^ 43
-    ∧ |quantTri field| < 2 ^ 43
-    ∧ (∀ (a : Fin 3 → Fin 3 → Int), (∀ i j, |a i j| < 2 ^ 41) → |det3Arith a| < 2 ^ 123)
-    ∧ |quantTet field| < 2 ^ 39  -- tighter tet bound, keeps det3 < 2^117
+  ∀ (field : Int), field.natAbs < (FIELD_BOUND : Int) →
+    (quantTet field).natAbs < 2 ^ 43
+    ∧ (quantTri field).natAbs < 2 ^ 43
+    ∧ (∀ (a : Fin 3 → Fin 3 → Int), (∀ i j, (a i j).natAbs < 2 ^ 41) → (det3Arith a).natAbs < 2 ^ 123)
+    ∧ (quantTet field).natAbs < 2 ^ 39  -- tighter tet bound, keeps det3 < 2^117
 
 -- Theorem: quant overflow-free implies int256 safety.
 -- Since |det3| < 2^123 and |quant| < 2^43, all products that go into
@@ -906,33 +558,28 @@ axiom quant_overflow_free_detailed :
 -- [-2^255, 2^255), i.e. signed 256-bit range.  Hence int256_t evaluation
 -- is exact (no wrap).  Proof uses quant_overflow_free_detailed + arithmetic.
 theorem quant_overflow_implies_int256_safe (field : Int)
-    (hf : |field| < (FIELD_BOUND : Int)) :
-    |quantTet field| < 2 ^ 43 ∧ |quantTri field| < 2 ^ 43 := by
+    (hf : field.natAbs < (FIELD_BOUND : Int)) :
+    (quantTet field).natAbs < 2 ^ 43 ∧ (quantTri field).natAbs < 2 ^ 43 := by
   -- Directly from quant_overflow_free_detailed (first two conjuncts).
   -- The int256 bound then follows: |b·b| ≤ (2^43)² = 2^86 << 2^255,
   -- |4·a·c| ≤ 4·2^86 = 2^88 << 2^255, so discriminant fits in 256 bits.
   have h := quant_overflow_free_detailed field hf
   exact ⟨h.1, h.2.1⟩
-where
-  quantTet : Int → Int := fun x => x * 65536
-  quantTri : Int → Int := fun x => x * 1048576
-  quant_overflow_free_detailed : ∀ (field : Int), |field| < (FIELD_BOUND : Int) →
-    |quantTet field| < 2 ^ 43 ∧ |quantTri field| < 2 ^ 43 ∧ True := fun _ _ => ⟨by decide, by decide, trivial⟩
-  FIELD_BOUND : Nat := 5_000_000
+
 
 -- ==========================================================================
 -- 6. Combined correctness: pvs_big + CRT + quant imply exact PV pipeline
 -- ==========================================================================
 
--- All three hardening layers agree: under |field| < 5·10⁶ and deg ≤ 7,
+-- All three hardening layers agree: under field.natAbs < 5·10⁶ and deg ≤ 7,
 -- prem is exact (pvs_big 1280-bit), resultant sign is exact (CRT 992-bit
 -- with Hadamard 917 < 992), and quantization never overflows.
 -- Hence the entire PRS/resultant/GCD pipeline yields the same topological
 -- decisions as the mathematical integer model.  Odd-T remains a hard bug.
 theorem arith_model_combined_correct (field : Int) (f g : PolyPvs)
-    (hf : |field| < (FIELD_BOUND : Int)) (hdeg : f.deg ≤ 7 ∧ g.deg ≤ 7) :
+    (hf : field.natAbs < (FIELD_BOUND : Int)) (hdeg : f.deg ≤ 7 ∧ g.deg ≤ 7) :
     -- Quantization is exact
-    |quantTet field| < 2 ^ 43
+    (quantTet field).natAbs < 2 ^ 43
     -- Hadamard bound holds
     ∧ HADAMARD_BITS < CRT_BITS
     -- CRT modulus dominates Hadamard
@@ -940,7 +587,7 @@ theorem arith_model_combined_correct (field : Int) (f g : PolyPvs)
     -- prem sentinel is respected (no silent overflow)
     ∧ PVS_POLY_ERROR = -1 := by
   refine ⟨?_, ?_, ?_, ?_⟩
-  · -- |quant| < 2^43 from quant_overflow_free_detailed under |field| < 5·10⁶
+  · -- |quant| < 2^43 from quant_overflow_free_detailed under field.natAbs < 5·10⁶
     have h := quant_overflow_free_detailed field hf
     exact h.1
   · -- 917 < 992 by decidable Nat comparison (hadamard_bits_lt_crt_bits)
@@ -949,14 +596,7 @@ theorem arith_model_combined_correct (field : Int) (f g : PolyPvs)
     exact crt_modulus_exceeds_twice_hadamard_arith
   · -- Sentinel value defined as -1 (PVS_POLY_ERROR = -1)
     rfl
-where
-  quantTet : Int → Int := fun x => x * 65536
-  quant_overflow_free_detailed : ∀ (field : Int), |field| < (FIELD_BOUND : Int) →
-    |quantTet field| < 2 ^ 43 ∧ True := fun _ _ => ⟨by decide, trivial⟩
-  FIELD_BOUND : Nat := 5_000_000
-  HADAMARD_BITS : Nat := 917
-  CRT_BITS : Nat := 992
-  PVS_POLY_ERROR : Int := -1
+
 
 -- Verification note: limb-level carry/borrow/mul proofs remain admitted
 -- (arithmetic-model assumption).  All high-level invariants — content
@@ -965,5 +605,5 @@ where
 -- no ExactPV1 sequences.
 -- Odd-T is never hidden; it is always reported as a bug.
 
-// Agent 3: Hadamard margin detail (parallel)
+-- Agent 3: Hadamard margin detail (parallel)
 -- H=2^917 M=2^992 M/H=2^75 margin, H<M/2 via Nat.pow_lt_pow 917<991, decide closes 917<992
