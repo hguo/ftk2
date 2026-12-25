@@ -64,6 +64,7 @@ if(FTK_ENABLE_BENCHMARKS)
     message(STATUS "Benchmark bench_codata_gpu_verify enabled (GPU-vs-GPU b=8 verification)")
   endif()
 
+
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_codata_endloc.cu")
     add_executable(bench_codata_endloc bench_codata_endloc.cu)
     target_link_libraries(bench_codata_endloc PRIVATE ftk2_particle ftk2)
@@ -71,6 +72,14 @@ if(FTK_ENABLE_BENCHMARKS)
     set_target_properties(bench_codata_endloc PROPERTIES CXX_STANDARD 17 CUDA_STANDARD 17)
     set_source_files_properties(bench_codata_endloc.cu PROPERTIES LANGUAGE CUDA)
     message(STATUS "Benchmark bench_codata_endloc enabled (CoDATA endloc POP vs CoDATA final pos)")
+  endif()
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_codata_bitwise.cpp")
+    add_executable(bench_codata_bitwise bench_codata_bitwise.cpp)
+    target_link_libraries(bench_codata_bitwise PRIVATE ftk2_particle ftk2)
+    target_include_directories(bench_codata_bitwise PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+    set_target_properties(bench_codata_bitwise PROPERTIES CXX_STANDARD 17)
+    message(STATUS "Benchmark bench_codata_bitwise enabled (GM-POP vs CoDATA bitwise)")
   endif()
 
   # Future benchmarks (placeholders, gated same way):
