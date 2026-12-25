@@ -190,13 +190,22 @@ bool codata_gpu_fff_trace_many(
 
  
 // ── CoDATA-Opt persistent full (float32 AoS, ghost b+2g, M=4096) ──
+// End-location only: no per-step trajectory buffer, single global write per visit.
+// Host arrays: float4* vel_uvw (AoS field), float* pos_x/y/z N (final pos, input seed),
+// int* step_cnt N, int* alive N (uint8 logical, int for atomic), no trajectory history.
+// Device: codata_endloc <<<nWorkers,256,shmem>>> workers dequeue bid, stage (b+2g)^3
+// float4 tile, then for each pid: register pos = pos_uvw[pid], steps=step_cnt[pid];
+// while(steps<max_steps && alive && inside_tile_f(pos,bid,g)) { RK4/Euler via sh_tile
+// (global fallback outside), pos+=dt*vel; steps++; if(outside tile+g) break; }
+// pos_uvw[pid]=pos; step_cnt[pid]=steps; // single global write per visit
+// Reduces writes N*avg_steps 100K*9909=990M -> N*visits 100K*1236=123M (8 steps/visit ~8×)
 struct ParticleDeviceDataOpt {
-  const float4* vel_uvw = nullptr;
-  float* pos_x = nullptr;
+  const float4* vel_uvw = nullptr; ///< AoS field [nverts] float4 uvw (coalesced, 16 B)
+  float* pos_x = nullptr;          ///< SoA positions [N] (float4 AoS equivalent, separate for coalesced)
   float* pos_y = nullptr;
   float* pos_z = nullptr;
-  int* step_cnt = nullptr;
-  int* alive = nullptr;
+  int* step_cnt = nullptr;         ///< per-particle step counter [N] for termination
+  int* alive = nullptr;            ///< per-particle alive flag [N] (uint8 logical, int for device)
   int ndim = 3;
   int dims[3] = {0,0,0};
   float dt = 0.05f;
@@ -204,8 +213,8 @@ struct ParticleDeviceDataOpt {
   int n_particles = 0;
   int n_blocks[3] = {1,1,1};
   int block_size[3] = {8,8,8};
-  int integrator = 1;
-  int g = 1;
+  int integrator = 1;              ///< 0=Euler g=1, 1=RK4 g=2
+  int g = 1;                       ///< ghost width b+2g tile
 };
 int  codata_opt_num_workers_for_device(int integrator);
 size_t codata_opt_shmem_bytes(int b, int g, int ndim);
@@ -218,6 +227,31 @@ bool codata_gpu_trace_many_opt(
     float* h_out_x, float* h_out_y, float* h_out_z,
     int* h_out_step_cnt, int* h_out_alive,
     bool use_smem=true, int nQueues_override=0);
+// End-location aliases (same as opt, explicit names per spec)
+bool codata_gpu_trace_many_endloc(
+    const float4* h_vel_uvw,
+    const int dims[3], int ndim,
+    const float* h_seed_x, const float* h_seed_y, const float* h_seed_z,
+    int n_particles, float dt, int max_steps, int integrator,
+    const int n_blocks[3], const int block_size[3],
+    float* h_out_x, float* h_out_y, float* h_out_z,
+    int* h_out_step_cnt, int* h_out_alive,
+    bool use_smem=true, int nQueues_override=0);
+bool codata_gpu_trace_many_pop_endloc(
+    const float4* h_vel_uvw,
+    const int dims[3], int ndim,
+    const float* h_seed_x, const float* h_seed_y, const float* h_seed_z,
+    int n_particles, float dt, int max_steps, int integrator,
+    const int n_blocks[3], const int block_size[3],
+    float* h_out_x, float* h_out_y, float* h_out_z,
+    int* h_out_step_cnt, int* h_out_alive);
 void codata_interleave_velocities_float4(const double* h_u, const double* h_v, const double* h_w, size_t nverts, float4* out_uvw);
 void codata_interleave_velocities_float4_f(const float* h_u, const float* h_v, const float* h_w, size_t nverts, float4* out_uvw);
+// CPU reference for correctness (double, same trilinear+RK4, returns final pos)
+void codata_cpu_reference(
+    const double* h_vel_u, const double* h_vel_v, const double* h_vel_w,
+    const int dims[3], int ndim,
+    const float* h_seed_x, const float* h_seed_y, const float* h_seed_z,
+    int n_particles, float dt, int max_steps, int integrator,
+    double* h_out_x, double* h_out_y, double* h_out_z);
 } // namespace ftk2

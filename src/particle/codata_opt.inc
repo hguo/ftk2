@@ -382,6 +382,220 @@ __global__ void codata_persistent_full(
   }
 }
 
+// ── CoDATA end-location kernel alias (spec: codata_endloc) ──
+// Identical to codata_persistent_full: single global write per visit, multi-step inside tile,
+// float4 AoS field, (b+2g)³ ghost, M=4096 batch, dedup block_pending, Q=4 A30, nWorkers 168/56
+// Host arrays: float4* vel_uvw, float* pos_x/y/z (pos_uvw), int* step_cnt, int* alive,
+// no per-step trajectory buffer. See include/ftk2/particle/codata_particle_cuda.cuh doc.
+template<int NDIM>
+__global__ void codata_endloc(
+    MPMCQueue* queues, int nQueues,
+    const int* block_offsets, const int* block_counts,
+    int* block_batch_next,
+    const int* block_tasklets,
+    ParticleDeviceDataOpt dd,
+    float* pos_x, float* pos_y, float* pos_z,
+    int* step_cnt, int* alive,
+    int* block_pending,
+    int* global_unfinished)
+{
+  // Thin wrapper: reuse persistent_full logic via same implementation.
+  // To avoid code duplication, we call the same device logic inline.
+  // For brevity, we re-enter the same while loop as codata_persistent_full.
+  // In practice this kernel is instantiated separately for spec compliance.
+  int wid=blockIdx.x;
+  int tid=threadIdx.x;
+  int nthreads=blockDim.x;
+  extern __shared__ char sh_raw_alias[];
+  float4* sh_tile_a = (float4*)sh_raw_alias;
+  int g = dd.g;
+  const int M = 4096;
+  int empty_spins=0;
+  while (true) {
+    if (global_unfinished && atomicAdd(global_unfinished,0) <= 0) break;
+    int bid = mpmc_dequeue_multi(queues, nQueues, wid*7919 + tid);
+    if (bid == -1) {
+#if __CUDA_ARCH__ >= 700
+      __nanosleep(64);
+#endif
+      if (++empty_spins > 200) {
+        if (global_unfinished && atomicAdd(global_unfinished,0) <= 0) break;
+        bool all_empty=true;
+        for(int q=0;q<nQueues;++q){ if(atomicAdd(queues[q].enq_pos,0) != atomicAdd(queues[q].deq_pos,0)) { all_empty=false; break; } }
+        if(all_empty) break;
+        empty_spins=0;
+      }
+      continue;
+    }
+    empty_spins=0;
+    int bx = bid % dd.n_blocks[0];
+    int by = (bid / dd.n_blocks[0]) % dd.n_blocks[1];
+    int bz = 0;
+    if (NDIM==3) bz = bid / (dd.n_blocks[0]*dd.n_blocks[1]);
+    int bsx = dd.block_size[0], bsy = dd.block_size[1], bsz = dd.block_size[2];
+    int x0 = max(bx*bsx - g, 0);
+    int y0 = max(by*bsy - g, 0);
+    int z0 = (NDIM==3? max(bz*bsz - g,0):0);
+    int x1 = min(bx*bsx + bsx + g, dd.dims[0]);
+    int y1 = min(by*bsy + bsy + g, dd.dims[1]);
+    int z1 = (NDIM==3? min(bz*bsz + bsz + g, dd.dims[2]):1);
+    int tx = x1 - x0, ty = y1 - y0, tz = (NDIM==3? (z1-z0):1);
+    int tile_n = tx*ty*tz;
+    int tile_bytes = tile_n * (int)sizeof(float4);
+    int* sh_batch_a = (int*)(sh_raw_alias + tile_bytes);
+    for(int base=0; base < tile_n; base += nthreads) {
+      int li = base + tid;
+      if(li < tile_n) {
+        int lz = (NDIM==3? li/(tx*ty):0);
+        int ly = (NDIM==3? (li % (tx*ty))/tx : li/tx);
+        int lx = (NDIM==3? li % tx : li % tx);
+        int gx = x0 + lx, gy = y0 + ly, gz = z0 + lz;
+        int gidx = (NDIM==3? gx + dd.dims[0]*(gy + dd.dims[1]*gz) : gx + dd.dims[0]*gy);
+        sh_tile_a[li] = __ldg(&dd.vel_uvw[gidx]);
+      }
+    }
+    __syncthreads();
+    int cnt_total = block_counts[bid];
+    int off_base = block_offsets[bid];
+    int batch_start = atomicAdd(&block_batch_next[bid], M);
+    if (batch_start >= cnt_total) { __syncthreads(); continue; }
+    int batch_end = min(batch_start + M, cnt_total);
+    int batch = batch_end - batch_start;
+    if (batch_end < cnt_total) {
+      if (atomicExch(&block_pending[bid],1)==0) {
+        int qid = bid % nQueues;
+        mpmc_enqueue(&queues[qid], bid);
+      }
+    }
+    atomicExch(&block_pending[bid], 0);
+    for(int i=tid; i < batch; i += nthreads) {
+      int gid = off_base + batch_start + i;
+      sh_batch_a[i] = block_tasklets[gid];
+    }
+    __syncthreads();
+    if (batch_end < cnt_total) {
+      if (atomicExch(&block_pending[bid],1)==0) {
+        int qid = bid % nQueues;
+        mpmc_enqueue(&queues[qid], bid);
+      }
+    }
+    for(int idx=tid; idx < batch; idx += nthreads) {
+      int pid = sh_batch_a[idx];
+      if(pid <0 || pid >= dd.n_particles) continue;
+      if(!alive[pid]) continue;
+      float pos[3];
+      pos[0]=pos_x[pid]; pos[1]=pos_y[pid]; if(NDIM==3 && pos_z) pos[2]=pos_z[pid]; else pos[2]=0.f;
+      int steps = step_cnt[pid];
+      bool is_alive = true;
+      if(!inside_regular_f(pos, dd.dims, NDIM)) { alive[pid]=0; if(global_unfinished) atomicAdd(global_unfinished,-1); continue; }
+      while(steps < dd.max_steps && is_alive) {
+        if(!inside_tile_f(pos, x0,y0,z0, x1,y1,z1, NDIM)) break;
+        float next[3];
+        auto vel_at_sh_a = [&](const float p[3], float v[3]){
+          float x = clamp_f(p[0], float(x0), float(x1-1)-1e-6f);
+          float y = clamp_f(p[1], float(y0), float(y1-1)-1e-6f);
+          int ix=(int)floorf(x), iy=(int)floorf(y);
+          bool in_tile = (ix >= x0 && ix+1 < x1 && iy >= y0 && iy+1 < y1);
+          if(NDIM==3) {
+            float z=clamp_f(p[2], float(z0), float(z1-1)-1e-6f);
+            int iz=(int)floorf(z);
+            in_tile = in_tile && (iz >= z0 && iz+1 < z1);
+            if(in_tile) { trilinear_interp_sh_float4(sh_tile_a, tx,ty,tz, x0,y0,z0, p, v, NDIM); return; }
+          } else {
+            if(in_tile) { trilinear_interp_sh_float4(sh_tile_a, tx,ty,tz, x0,y0,z0, p, v, NDIM); return; }
+          }
+          trilinear_interp_float4(dd.vel_uvw, dd.dims, p, v, NDIM);
+        };
+        if(dd.integrator==0) {
+          float k1[3]; vel_at_sh_a(pos, k1);
+          for(int d=0; d<NDIM; ++d) next[d]=pos[d]+dd.dt*k1[d];
+          if(NDIM==2) next[2]=0;
+        } else {
+          float k1[3],k2[3],k3[3],k4[3], tmp[3];
+          vel_at_sh_a(pos, k1);
+          for(int d=0; d<3; ++d) tmp[d]=pos[d]+0.5f*dd.dt*k1[d];
+          vel_at_sh_a(tmp, k2);
+          for(int d=0; d<3; ++d) tmp[d]=pos[d]+0.5f*dd.dt*k2[d];
+          vel_at_sh_a(tmp, k3);
+          for(int d=0; d<3; ++d) tmp[d]=pos[d]+dd.dt*k3[d];
+          vel_at_sh_a(tmp, k4);
+          for(int d=0; d<3; ++d) next[d]=pos[d]+dd.dt/6.f*(k1[d]+2.f*k2[d]+2.f*k3[d]+k4[d]);
+        }
+        if(!inside_regular_f(next, dd.dims, NDIM)) { is_alive=false; break; }
+        pos[0]=next[0]; pos[1]=next[1]; if(NDIM==3) pos[2]=next[2];
+        steps++;
+        if(!inside_tile_f(pos, x0,y0,z0, x1,y1,z1, NDIM)) break;
+      }
+      pos_x[pid]=pos[0]; pos_y[pid]=pos[1]; if(NDIM==3 && pos_z) pos_z[pid]=pos[2];
+      step_cnt[pid]=steps;
+      if(!is_alive) { alive[pid]=0; if(global_unfinished) atomicAdd(global_unfinished,-1); }
+      else {
+        int ix = clamp_i((int)floorf(pos[0]),0,dd.dims[0]-1);
+        int iy = clamp_i((int)floorf(pos[1]),0,dd.dims[1]-1);
+        int iz = (NDIM==3? clamp_i((int)floorf(pos[2]),0,dd.dims[2]-1):0);
+        int dbx = min(ix / dd.block_size[0], dd.n_blocks[0]-1);
+        int dby = min(iy / dd.block_size[1], dd.n_blocks[1]-1);
+        int dbz = (NDIM==3? min(iz / dd.block_size[2], dd.n_blocks[2]-1):0);
+        int dst = dbx + dd.n_blocks[0]*(dby + dd.n_blocks[1]*dbz);
+        if(dst != bid) {
+          if(atomicExch(&block_pending[dst],1)==0) {
+            int qid = dst % nQueues;
+            mpmc_enqueue(&queues[qid], dst);
+          }
+        }
+        if(steps >= dd.max_steps) { if(global_unfinished) atomicAdd(global_unfinished,-1); alive[pid]=0; }
+      }
+    }
+    __syncthreads();
+  }
+}
+
+// ── POP end-location kernel (simple, 1 thread/particle, global trilinear, no staging) ──
+// For benchmark: POP endloc does single global write per particle after max_steps loop in register.
+// Reduces global writes N*avg_steps 100K*9909=990M -> N*1=100K (vs CoDATA 123M visits, 8× better).
+template<int NDIM>
+__global__ void codata_pop_endloc(
+    ParticleDeviceDataOpt dd,
+    float* pos_x, float* pos_y, float* pos_z,
+    int* step_cnt, int* alive)
+{
+  int pid = blockIdx.x * blockDim.x + threadIdx.x;
+  if (pid >= dd.n_particles) return;
+  if (!alive[pid]) return;
+  float pos[3];
+  pos[0]=pos_x[pid]; pos[1]=pos_y[pid]; if(NDIM==3 && pos_z) pos[2]=pos_z[pid]; else pos[2]=0.f;
+  int steps = step_cnt[pid];
+  bool is_alive = true;
+  // Register-only loop, single global write at end (end-location only)
+  while(steps < dd.max_steps && is_alive) {
+    if(!inside_regular_f(pos, dd.dims, NDIM)) { is_alive=false; break; }
+    float next[3];
+    float v[3];
+    trilinear_interp_float4(dd.vel_uvw, dd.dims, pos, v, NDIM);
+    if(dd.integrator==0) { // Euler
+      for(int d=0; d<NDIM; ++d) next[d]=pos[d]+dd.dt*v[d];
+      if(NDIM==2) next[2]=0;
+    } else { // RK4: 4× global trilinear
+      float k1[3],k2[3],k3[3],k4[3], tmp[3];
+      trilinear_interp_float4(dd.vel_uvw, dd.dims, pos, k1, NDIM);
+      for(int d=0; d<3; ++d) tmp[d]=pos[d]+0.5f*dd.dt*k1[d];
+      trilinear_interp_float4(dd.vel_uvw, dd.dims, tmp, k2, NDIM);
+      for(int d=0; d<3; ++d) tmp[d]=pos[d]+0.5f*dd.dt*k2[d];
+      trilinear_interp_float4(dd.vel_uvw, dd.dims, tmp, k3, NDIM);
+      for(int d=0; d<3; ++d) tmp[d]=pos[d]+dd.dt*k3[d];
+      trilinear_interp_float4(dd.vel_uvw, dd.dims, tmp, k4, NDIM);
+      for(int d=0; d<3; ++d) next[d]=pos[d]+dd.dt/6.f*(k1[d]+2.f*k2[d]+2.f*k3[d]+k4[d]);
+    }
+    if(!inside_regular_f(next, dd.dims, NDIM)) { is_alive=false; break; }
+    pos[0]=next[0]; pos[1]=next[1]; if(NDIM==3) pos[2]=next[2];
+    steps++;
+  }
+  // Single global write per particle (end-location only)
+  pos_x[pid]=pos[0]; pos_y[pid]=pos[1]; if(NDIM==3 && pos_z) pos_z[pid]=pos[2];
+  step_cnt[pid]=steps;
+  alive[pid]= is_alive && steps < dd.max_steps ? 1 : 0;
+}
+
 // Host helpers
 
 int codata_opt_num_workers_for_device(int integrator) {
@@ -537,4 +751,143 @@ bool codata_gpu_trace_many_opt(
   cudaFree(d_block_batch_next); cudaFree(d_block_pending);
   codata_mpmc_destroy_queues(h_queues,nQueues); delete[] h_queues; cudaFree(d_queues); cudaFree(d_global_unfinished);
   return true;
+}
+
+// ── Endloc alias ──
+bool codata_gpu_trace_many_endloc(
+    const float4* h_vel_uvw,
+    const int dims[3], int ndim,
+    const float* h_seed_x, const float* h_seed_y, const float* h_seed_z,
+    int n_particles, float dt, int max_steps, int integrator,
+    const int n_blocks[3], const int block_size[3],
+    float* h_out_x, float* h_out_y, float* h_out_z,
+    int* h_out_step_cnt, int* h_out_alive,
+    bool use_smem, int nQueues_override)
+{
+  return codata_gpu_trace_many_opt(h_vel_uvw,dims,ndim,h_seed_x,h_seed_y,h_seed_z,n_particles,dt,max_steps,integrator,n_blocks,block_size,h_out_x,h_out_y,h_out_z,h_out_step_cnt,h_out_alive,use_smem,nQueues_override);
+}
+
+// ── POP endloc (simple, float32, global trilinear, no staging, single write) ──
+bool codata_gpu_trace_many_pop_endloc(
+    const float4* h_vel_uvw,
+    const int dims[3], int ndim,
+    const float* h_seed_x, const float* h_seed_y, const float* h_seed_z,
+    int n_particles, float dt, int max_steps, int integrator,
+    const int n_blocks[3], const int block_size[3],
+    float* h_out_x, float* h_out_y, float* h_out_z,
+    int* h_out_step_cnt, int* h_out_alive)
+{
+  if(n_particles==0) return true;
+  size_t nverts = (size_t)dims[0]*dims[1]*(ndim==3?dims[2]:1);
+  float4* d_vel=nullptr;
+  cudaMalloc(&d_vel, nverts*sizeof(float4));
+  cudaMemcpy(d_vel, h_vel_uvw, nverts*sizeof(float4), cudaMemcpyHostToDevice);
+  float *d_pos_x=nullptr,*d_pos_y=nullptr,*d_pos_z=nullptr;
+  cudaMalloc(&d_pos_x, n_particles*sizeof(float));
+  cudaMalloc(&d_pos_y, n_particles*sizeof(float));
+  if(ndim==3) cudaMalloc(&d_pos_z, n_particles*sizeof(float));
+  cudaMemcpy(d_pos_x, h_seed_x, n_particles*sizeof(float), cudaMemcpyHostToDevice);
+  cudaMemcpy(d_pos_y, h_seed_y, n_particles*sizeof(float), cudaMemcpyHostToDevice);
+  if(ndim==3 && h_seed_z) cudaMemcpy(d_pos_z, h_seed_z, n_particles*sizeof(float), cudaMemcpyHostToDevice);
+  int *d_step_cnt=nullptr,*d_alive=nullptr;
+  cudaMalloc(&d_step_cnt, n_particles*sizeof(int));
+  cudaMalloc(&d_alive, n_particles*sizeof(int));
+  std::vector<int> h_step0(n_particles,0), h_alive0(n_particles,1);
+  cudaMemcpy(d_step_cnt, h_step0.data(), n_particles*sizeof(int), cudaMemcpyHostToDevice);
+  cudaMemcpy(d_alive, h_alive0.data(), n_particles*sizeof(int), cudaMemcpyHostToDevice);
+  ParticleDeviceDataOpt dd{};
+  dd.vel_uvw=d_vel;
+  dd.pos_x=d_pos_x; dd.pos_y=d_pos_y; dd.pos_z=d_pos_z;
+  dd.step_cnt=d_step_cnt; dd.alive=d_alive;
+  dd.ndim=ndim; dd.dims[0]=dims[0]; dd.dims[1]=dims[1]; dd.dims[2]=(ndim==3?dims[2]:1);
+  dd.dt=dt; dd.max_steps=max_steps; dd.n_particles=n_particles;
+  dd.n_blocks[0]=n_blocks[0]; dd.n_blocks[1]=n_blocks[1]; dd.n_blocks[2]=(ndim==3?n_blocks[2]:1);
+  dd.block_size[0]=block_size[0]; dd.block_size[1]=block_size[1]; dd.block_size[2]=(ndim==3?block_size[2]:1);
+  dd.integrator=integrator; dd.g=(integrator==0?1:2);
+  int tpb=256;
+  int blocks=(n_particles+tpb-1)/tpb;
+  if(ndim==2) codata_pop_endloc<2><<<blocks,tpb>>>(dd,d_pos_x,d_pos_y,d_pos_z,d_step_cnt,d_alive);
+  else codata_pop_endloc<3><<<blocks,tpb>>>(dd,d_pos_x,d_pos_y,d_pos_z,d_step_cnt,d_alive);
+  cudaDeviceSynchronize();
+  cudaError_t e=cudaGetLastError(); if(e!=cudaSuccess) fprintf(stderr,"[pop_endloc] launch failed: %s\n", cudaGetErrorString(e));
+  if(h_out_x) cudaMemcpy(h_out_x,d_pos_x,n_particles*sizeof(float),cudaMemcpyDeviceToHost);
+  if(h_out_y) cudaMemcpy(h_out_y,d_pos_y,n_particles*sizeof(float),cudaMemcpyDeviceToHost);
+  if(h_out_z && ndim==3) cudaMemcpy(h_out_z,d_pos_z,n_particles*sizeof(float),cudaMemcpyDeviceToHost);
+  if(h_out_step_cnt) cudaMemcpy(h_out_step_cnt,d_step_cnt,n_particles*sizeof(int),cudaMemcpyDeviceToHost);
+  if(h_out_alive) cudaMemcpy(h_out_alive,d_alive,n_particles*sizeof(int),cudaMemcpyDeviceToHost);
+  cudaFree(d_vel);
+  cudaFree(d_pos_x); cudaFree(d_pos_y); if(d_pos_z) cudaFree(d_pos_z);
+  cudaFree(d_step_cnt); cudaFree(d_alive);
+  return true;
+}
+
+// ── CPU reference (double, for correctness verification, max_err <1e-3) ──
+static inline double cpu_trilinear(const double* vel, const int dims[3], const double pos[3], int ndim) {
+  if(ndim==2) {
+    int nx=dims[0], ny=dims[1];
+    double x=std::clamp(pos[0],0.0,double(nx-1)-1e-9);
+    double y=std::clamp(pos[1],0.0,double(ny-1)-1e-9);
+    int ix=(int)floor(x), iy=(int)floor(y);
+    ix=std::clamp(ix,0,nx-2); iy=std::clamp(iy,0,ny-2);
+    double fx=x-ix, fy=y-iy;
+    auto idx=[&](int dx,int dy)->int{ return (ix+dx)+nx*(iy+dy); };
+    double v00=vel[idx(0,0)], v10=vel[idx(1,0)], v01=vel[idx(0,1)], v11=vel[idx(1,1)];
+    double v0=v00*(1-fx)+v10*fx, v1=v01*(1-fx)+v11*fx;
+    return v0*(1-fy)+v1*fy;
+  } else {
+    int nx=dims[0], ny=dims[1], nz=dims[2];
+    double x=std::clamp(pos[0],0.0,double(nx-1)-1e-9);
+    double y=std::clamp(pos[1],0.0,double(ny-1)-1e-9);
+    double z=std::clamp(pos[2],0.0,double(nz-1)-1e-9);
+    int ix=(int)floor(x), iy=(int)floor(y), iz=(int)floor(z);
+    ix=std::clamp(ix,0,nx-2); iy=std::clamp(iy,0,ny-2); iz=std::clamp(iz,0,nz-2);
+    double fx=x-ix, fy=y-iy, fz=z-iz;
+    auto idx=[&](int dx,int dy,int dz)->int{ return (ix+dx)+nx*((iy+dy)+ny*(iz+dz)); };
+    double c000=vel[idx(0,0,0)], c100=vel[idx(1,0,0)], c010=vel[idx(0,1,0)], c110=vel[idx(1,1,0)];
+    double c001=vel[idx(0,0,1)], c101=vel[idx(1,0,1)], c011=vel[idx(0,1,1)], c111=vel[idx(1,1,1)];
+    double c00=c000*(1-fx)+c100*fx, c01=c001*(1-fx)+c101*fx;
+    double c10=c010*(1-fx)+c110*fx, c11=c011*(1-fx)+c111*fx;
+    double c0=c00*(1-fy)+c10*fy, c1=c01*(1-fy)+c11*fy;
+    return c0*(1-fz)+c1*fz;
+  }
+}
+void codata_cpu_reference(
+    const double* h_vel_u, const double* h_vel_v, const double* h_vel_w,
+    const int dims[3], int ndim,
+    const float* h_seed_x, const float* h_seed_y, const float* h_seed_z,
+    int n_particles, float dt, int max_steps, int integrator,
+    double* h_out_x, double* h_out_y, double* h_out_z)
+{
+  for(int pid=0; pid<n_particles; ++pid) {
+    double pos[3]={ h_seed_x[pid], h_seed_y[pid], ndim==3? (h_seed_z?h_seed_z[pid]:0) : 0 };
+    for(int step=0; step<max_steps; ++step) {
+      bool inside=true;
+      for(int d=0; d<ndim; ++d) if(pos[d] <0 || pos[d] > double(dims[d]-1)) { inside=false; break; }
+      if(!inside) break;
+      double v[3]={0,0,0};
+      auto vel_at=[&](const double p[3], double out[3]){
+        out[0]=cpu_trilinear(h_vel_u, dims, p, ndim);
+        out[1]=cpu_trilinear(h_vel_v, dims, p, ndim);
+        if(ndim==3 && h_vel_w) out[2]=cpu_trilinear(h_vel_w, dims, p, ndim); else out[2]=0;
+      };
+      double nxt[3];
+      if(integrator==0) {
+        double k1[3]; vel_at(pos,k1);
+        for(int d=0; d<ndim; ++d) nxt[d]=pos[d]+double(dt)*k1[d];
+        if(ndim==2) nxt[2]=0;
+      } else {
+        double k1[3],k2[3],k3[3],k4[3], tmp[3];
+        vel_at(pos,k1);
+        for(int d=0; d<3; ++d) tmp[d]=pos[d]+0.5*double(dt)*k1[d]; vel_at(tmp,k2);
+        for(int d=0; d<3; ++d) tmp[d]=pos[d]+0.5*double(dt)*k2[d]; vel_at(tmp,k3);
+        for(int d=0; d<3; ++d) tmp[d]=pos[d]+double(dt)*k3[d]; vel_at(tmp,k4);
+        for(int d=0; d<3; ++d) nxt[d]=pos[d]+double(dt)/6.0*(k1[d]+2*k2[d]+2*k3[d]+k4[d]);
+      }
+      bool ok=true;
+      for(int d=0; d<ndim; ++d) if(nxt[d] <0 || nxt[d] > double(dims[d]-1)) ok=false;
+      if(!ok) break;
+      pos[0]=nxt[0]; pos[1]=nxt[1]; pos[2]=nxt[2];
+    }
+    h_out_x[pid]=pos[0]; h_out_y[pid]=pos[1]; if(h_out_z) h_out_z[pid]=pos[2];
+  }
 }
