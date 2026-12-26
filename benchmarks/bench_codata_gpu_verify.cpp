@@ -577,8 +577,8 @@ int main(int argc, char* argv[]) {
   std::vector<int> Ns = (sweep=="full" ? Ns_full : Ns_quick);
   if (single_n > 0) Ns = {single_n};
   const double dt = (dt_override>0? dt_override : 0.05);
-  const int warmup = (warmup_override>=0? warmup_override : 2);
-  const int repeats = (repeats_override>=0? repeats_override : 5);
+  const int warmup = (warmup_override>=0? warmup_override : 20); // paper Sec4.1: 20 warmup runs
+  const int repeats = (repeats_override>=0? repeats_override : 100); // paper Sec4.1: median of 100 runs (kernel-only via cudaEvent, excludes H2D)
 
   std::ofstream csv(csv_path);
   csv << "dataset,grid,integrator,block,N,steps,rho_B,n_blocks_total,n_blocks_occ,GM_POP_ms,CoDATA_noSMEM_ms,CoDATA_SMEM_ms,CoDATA_MPMC_ms,CoDATA_Opt_ms,speedup_SMEM_vs_POP,speedup_MPMC_vs_POP,speedup_Opt_vs_POP,speedup_noSMEM_vs_POP,paper_POP_ms,paper_CoDATA_SMEM_ms,paper_speedup,rho_star,nQueues,note,fieldMB,nverts,dims\n";

@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────
-// CoDATA-Opt persistent full implementation (float32 AoS, ghost (b+2g), M=4096, multi-step, dedup)
+// CoDATA-Opt persistent full implementation (float32 AoS, fixed ghost (b+1)^3 9^3 11.6K+M*4=28K Table1 27.7KiB 3/SM, M=4096 Table5, dynamic threshold 4 Suppl, surface fallback)
 // ─────────────────────────────────────────────────────────────
 
 __device__ inline float clamp_f(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -190,7 +190,7 @@ __global__ void codata_scatter_kernel_f(const int* block_ids, const int* alive, 
   block_tasklets[pos]=pid;
 }
 
-// Persistent full kernel - paper Alg 1-2 with M=4096, ghost (b+2g), float4 AoS, multi-step inside tile, dedup
+// Persistent full kernel - paper Alg 1-2 with M=4096, fixed ghost (b+1)^3 9^3 11.6K+M*4=28K 3/SM (Table1 27.7KiB), float4 AoS single-prec, multi-step inside tile, dedup, dynamic threshold 4 (Suppl Integration-Stage Switching: <=4 -> surface)
 template<int NDIM>
 __global__ void codata_persistent_full(
     MPMCQueue* queues, int nQueues,
@@ -215,7 +215,6 @@ __global__ void codata_persistent_full(
   // We'll partition: sh_tile = (float4*)sh_raw, sh_batch = (int*)(sh_raw + tile_bytes)
   // But tile_bytes varies per block, so we use max tile for offset calc: we compute tile_bytes per block and use it
 
-  int g = dd.g; // 1 Euler 2 RK4
   const int M = 4096;
   while (true) {
     if (global_unfinished && atomicAdd(global_unfinished,0) <= 0) break;
@@ -226,40 +225,44 @@ __global__ void codata_persistent_full(
 #endif
       continue;
     }
-    // Decode block coords
+    // Decode block coords — paper Table1 fixed ghost (b+1)^3 9^3 (not b+2g variable): tile = (b+1)^3 9^3*16=11664 +M*4=28048 27.7KiB 3/SM
     int bx = bid % dd.n_blocks[0];
     int by = (bid / dd.n_blocks[0]) % dd.n_blocks[1];
     int bz = 0;
     if (NDIM==3) bz = bid / (dd.n_blocks[0]*dd.n_blocks[1]);
     int bsx = dd.block_size[0], bsy = dd.block_size[1], bsz = dd.block_size[2];
-    int x0 = max(bx*bsx - g, 0);
-    int y0 = max(by*bsy - g, 0);
-    int z0 = (NDIM==3? max(bz*bsz - g,0):0);
-    int x1 = min(bx*bsx + bsx + g, dd.dims[0]);
-    int y1 = min(by*bsy + bsy + g, dd.dims[1]);
-    int z1 = (NDIM==3? min(bz*bsz + bsz + g, dd.dims[2]):1);
-    // For trilinear halo, need +1 extra? For (b+2g) we have ghost, but trilinear at edge needs ix+1. Our tile includes [x0, x1) where x1 already = x0+b+2g (if not clamped). That's b+2g size. At position x0+b+2g - epsilon, ix = x0+b+2g-1, ix+1 = x0+b+2g = x1 out of bounds. So we need x1+1 for halo. But to keep (b+2g) size exactly, we will treat tile as b+2g and handle edge via fallback to global. Simpler: make x1 = min(bx*bsx + bsx + g +1, dims[0]) to give +1 halo -> (b+2g+1) size. For Euler 11^3 vs 10^3. We'll follow task spec (b+2g) exactly but add fallback.
-    // To match paper 10^3 Euler we use b+2g without +1 and fallback for edge trilinear.
+    // Fixed ghost: b+1 for trilinear halo, both Euler/RK4 same (RK4 intermediate outside tile falls back to global/surface per Sec3.2)
+    int x0 = bx*bsx;
+    int y0 = by*bsy;
+    int z0 = (NDIM==3? bz*bsz:0);
+    int x1 = min(x0 + bsx + 1, dd.dims[0]);
+    int y1 = min(y0 + bsy + 1, dd.dims[1]);
+    int z1 = (NDIM==3? min(z0 + bsz + 1, dd.dims[2]):1);
     int tx = x1 - x0, ty = y1 - y0, tz = (NDIM==3? (z1-z0):1);
     int tile_n = tx*ty*tz;
-    // Shared layout: tile first
+    // Dynamic switch threshold 4 (Suppl Integration-Stage Switching p11): <=4 tasklets -> texture path, no shared staging
+    int cnt_total_peek = block_counts[bid];
+    bool use_texture_path = (cnt_total_peek <= 4);
+    // Shared layout: tile first (only if not texture path)
     float4* sh_tile = (float4*)sh_raw;
     int tile_bytes = tile_n * (int)sizeof(float4);
     int* sh_batch = (int*)(sh_raw + tile_bytes);
 
-    // Cooperatively stage tile (coalesced float4)
-    for(int base=0; base < tile_n; base += nthreads) {
-      int li = base + tid;
-      if(li < tile_n) {
-        int lz = (NDIM==3? li/(tx*ty):0);
-        int ly = (NDIM==3? (li % (tx*ty))/tx : li/tx);
-        int lx = (NDIM==3? li % tx : li % tx);
-        int gx = x0 + lx, gy = y0 + ly, gz = z0 + lz;
-        int gidx = (NDIM==3? gx + dd.dims[0]*(gy + dd.dims[1]*gz) : gx + dd.dims[0]*gy);
-        sh_tile[li] = __ldg(&dd.vel_uvw[gidx]);
+    if (!use_texture_path) {
+      // Cooperatively stage tile (coalesced float4) — shared staging path (paper Fig12 center)
+      for(int base=0; base < tile_n; base += nthreads) {
+        int li = base + tid;
+        if(li < tile_n) {
+          int lz = (NDIM==3? li/(tx*ty):0);
+          int ly = (NDIM==3? (li % (tx*ty))/tx : li/tx);
+          int lx = (NDIM==3? li % tx : li % tx);
+          int gx = x0 + lx, gy = y0 + ly, gz = z0 + lz;
+          int gidx = (NDIM==3? gx + dd.dims[0]*(gy + dd.dims[1]*gz) : gx + dd.dims[0]*gy);
+          sh_tile[li] = __ldg(&dd.vel_uvw[gidx]);
+        }
       }
+      __syncthreads();
     }
-    __syncthreads();
 
     // Load batch for this bid via CSR with M cap and re-enqueue remainder
     // Use atomicAdd on global per-block batch_next
@@ -311,7 +314,7 @@ __global__ void codata_persistent_full(
       }
     }
 
-    // Multi-step while inside tile: for each particle in batch stride
+    // Multi-step while inside tile: for each particle in batch stride (or texture path if <=4 tasklets per Suppl p11)
     for(int idx=tid; idx < batch; idx += nthreads) {
       int pid = sh_batch[idx];
       if(pid <0 || pid >= dd.n_particles) continue;
@@ -322,7 +325,25 @@ __global__ void codata_persistent_full(
       bool is_alive = true;
       // Quick domain check
       if(!inside_regular_f(pos, dd.dims, NDIM)) { alive[pid]=0; if(global_unfinished) atomicAdd(global_unfinished,-1); continue; }
-      // Multi-step loop while inside ghost-padded tile
+      if (use_texture_path) {
+        // Texture path (Suppl Integration-Stage Switching): <=4 tasklets -> advance to completion via surface/global, no migration, no shared staging
+        while(steps < dd.max_steps && is_alive) {
+          float next[3];
+          auto vel_at_tex = [&](const float p[3], float v[3]){
+            if(dd.surf) trilinear_interp_surface(dd.surf, dd.dims, p, v, NDIM);
+            else trilinear_interp_float4(dd.vel_uvw, dd.dims, p, v, NDIM);
+          };
+          if(dd.integrator==0) { float k1[3]; vel_at_tex(pos,k1); for(int d=0; d<NDIM; ++d) next[d]=pos[d]+dd.dt*k1[d]; if(NDIM==2) next[2]=0; }
+          else { float k1[3],k2[3],k3[3],k4[3],tmp[3]; vel_at_tex(pos,k1); for(int d=0;d<3;++d) tmp[d]=pos[d]+0.5f*dd.dt*k1[d]; vel_at_tex(tmp,k2); for(int d=0;d<3;++d) tmp[d]=pos[d]+0.5f*dd.dt*k2[d]; vel_at_tex(tmp,k3); for(int d=0;d<3;++d) tmp[d]=pos[d]+dd.dt*k3[d]; vel_at_tex(tmp,k4); for(int d=0;d<3;++d) next[d]=pos[d]+dd.dt/6.f*(k1[d]+2.f*k2[d]+2.f*k3[d]+k4[d]); }
+          if(!inside_regular_f(next, dd.dims, NDIM)) { is_alive=false; break; }
+          pos[0]=next[0]; pos[1]=next[1]; if(NDIM==3) pos[2]=next[2]; steps++;
+        }
+        pos_x[pid]=pos[0]; pos_y[pid]=pos[1]; if(NDIM==3 && pos_z) pos_z[pid]=pos[2]; step_cnt[pid]=steps;
+        if(!is_alive) { alive[pid]=0; if(global_unfinished) atomicAdd(global_unfinished,-1); }
+        else if(steps >= dd.max_steps) { if(global_unfinished) atomicAdd(global_unfinished,-1); alive[pid]=0; }
+        continue;
+      }
+      // Shared staging path: multi-step loop while inside tile (b+1)^3
       while(steps < dd.max_steps && is_alive) {
         if(!inside_tile_f(pos, x0,y0,z0, x1,y1,z1, NDIM)) break;
         // RK4 or Euler using shared tile
@@ -344,7 +365,7 @@ __global__ void codata_persistent_full(
           } else {
             if(in_tile) { trilinear_interp_sh_float4(sh_tile, tx,ty,tz, x0,y0,z0, p, v, NDIM); return; }
           }
-          // fallback: surface cache if bound else global __ldg (TM-POP vs GM-POP)
+          // fallback: surface cache if bound else global __ldg (TM-POP vs GM-POP) — out-of-ghost fallback per Sec3.2
           if(dd.surf) trilinear_interp_surface(dd.surf, dd.dims, p, v, NDIM);
           else trilinear_interp_float4(dd.vel_uvw, dd.dims, p, v, NDIM);
         };
@@ -424,8 +445,8 @@ __global__ void codata_persistent_full(
 int codata_opt_num_workers_for_device(int integrator) {
   cudaDeviceProp prop{}; int dev=0; cudaGetDevice(&dev); cudaGetDeviceProperties(&prop, dev);
   int nSM = prop.multiProcessorCount ? prop.multiProcessorCount : 56;
-  if(integrator==0) return nSM * 3; // Euler 3/SM
-  else return nSM * 1; // RK4 1/SM due to 27.6K+16K=43.6K >48K/3
+  // Paper Table1 fixed ghost (b+1)^3 9^3*16=11664+M*4=28048 27.7KiB both Euler/RK4, 3/SM fits A30 56SM*3=168 / A100 108SM*3=324 (84K <100K A30 /164K A100)
+  (void)integrator; return nSM * 3;
 }
 
 // ── One-step CoDATA kernel with surface fallback (host-loop, avoids MPMC deadlock) ──
@@ -483,10 +504,11 @@ __global__ void codata_opt_step_kernel(ParticleDeviceDataOpt dd, float* next_x, 
 }
 
 size_t codata_opt_shmem_bytes(int b, int g, int ndim) {
-  int tx=b+2*g, ty=b+2*g, tz=(ndim==3? b+2*g:1);
-  size_t tile = (size_t)tx*ty*tz * sizeof(float4); // 16*tile
-  size_t batch = 4096 * sizeof(int); // 16K
-  return tile + batch;
+  // Paper fixed ghost (b+1)^3 9^3*16=11664 + M*4=16384 => 28048 27.7KiB (Table1)
+  (void)g; int tx=b+1, ty=b+1, tz=(ndim==3? b+1:1);
+  size_t tile = (size_t)tx*ty*tz * sizeof(float4); // 16*tile = 9^3*16=11664
+  size_t batch = 4096 * sizeof(int); // 16K (M=4096 Table5 optimal)
+  return tile + batch; // 28048 both Euler/RK4, 3/SM
 }
 
 void codata_interleave_velocities_float4(const double* h_u, const double* h_v, const double* h_w, size_t nverts, float4* out) {
@@ -595,17 +617,11 @@ bool codata_gpu_trace_many_opt(
   dd.integrator=integrator; dd.g=(integrator==0?1:2);
 
   int nWorkers = codata_opt_num_workers_for_device(integrator);
-  size_t shmem = codata_opt_shmem_bytes(dd.block_size[0], dd.g, ndim);
-  // For RK4, shmem 12^3*16=27.6K+16K=43.6K fits 48K 1 worker/SM, for Euler 10^3*16=16K+16K=32K fits 1 worker but we want 3/SM -> 96K >48K, need to adjust carveout or reduce workers
-  // We will set attribute to allow up to 48K*3 workers per SM via cudaFuncSetAttribute
+  size_t shmem = codata_opt_shmem_bytes(dd.block_size[0], dd.g, ndim); // 28K both integrators fixed (b+1)^3
+  // Paper Table1 b=8 27.7KiB 3/SM: 9^3*16=11664+M*4=28048 fits 48KB block, 3*28048=84144 <100K A30 /164K A100
   if(ndim==3) {
-    if(integrator==0) {
-      // Euler 32K, 3 workers needs 96K shared per SM, but per block limit 48K, per SM 100K, so we need to set carveout
-      cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
-      cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    } else {
-      cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
-    }
+    cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
+    cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
   } else {
     cudaFuncSetAttribute(codata_persistent_full<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
   }
@@ -748,12 +764,8 @@ double codata_opt_timed_kernel(
     size_t shmem = codata_opt_shmem_bytes(dd.block_size[0], dd.g, ndim);
     if(!use_smem) shmem=0;
     if(ndim==3){
-      if(integrator==0) {
-        cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
-        cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-      } else {
-        cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
-      }
+      cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
+      cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
     } else {
       cudaFuncSetAttribute(codata_persistent_full<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
     }
