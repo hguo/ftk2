@@ -24,6 +24,8 @@ struct MPMCQueue {
 };
 
 // Device data — single prec float, AoS float4 padded (12B→16B, 1 tx/corner)
+// Final config: fixed ghost (b+1)^3 9^3 28K Euler / (b+2g)^3 12^3 43.6K RK4 1/SM, surface substrate always cudaArray 130MB
+// affinity cache sh_cache_bid reuse without flush, Q8 M4096 thresh8 (paper default 4, optimized 8), single persistent <<<nWorkers,256,shmem>>> 56 RK4 1/SM 168 Euler 3/SM
 struct ParticleDeviceDataOpt {
   const float4* vel_uvw=nullptr;
   float* pos_x=nullptr;
@@ -39,9 +41,11 @@ struct ParticleDeviceDataOpt {
   int n_blocks[3]={1,1,1};
   int block_size[3]={8,8,8};
   int integrator=1; // 0 Euler 1 RK4
-  cudaSurfaceObject_t surf=0; // 0 → __ldg global fallback, else surface cache
-  int shm_thresh=4;  // SHM vs surface: batch <= thresh skip SHM (default 4)
-  int exch_thresh=4; // exchange vs local: batch <= thresh keep local (default 4)
+  cudaSurfaceObject_t surf=0; // 0 → __ldg global fallback, else surface cache (always for CoDATA)
+  int shm_thresh=8;  // SHM vs surface: batch <= thresh skip SHM (paper default 4, optimized 8)
+  int exch_thresh=8; // exchange vs local: batch <= thresh keep local (paper default 4, optimized 8)
+  int g=0;           // ghost expansion: 0=Euler 9^3 28K, 2=RK4 12^3 43.6K (b+1+2*g)
+  int M=4096;        // batch size, shmem M*4
 };
 
 inline void codata_default_blocking(const int dims[3], int ndim, int n_blocks[3], int block_size[3]){
@@ -65,7 +69,10 @@ __global__ void codata_surface_simple_kernel(cudaSurfaceObject_t surf, ParticleD
 // host helpers
 int codata_mpmc_num_queues_for_device(int nBlocks);
 int codata_opt_num_workers_for_device(int integrator);
+size_t codata_opt_shmem_bytes(int b,int ndim,int g,int M);
 size_t codata_opt_shmem_bytes(int b,int ndim);
+void codata_opt_set_config(int shm_thresh,int exch_thresh,int M,int g,int nQov);
+void codata_opt_get_config(int &shm_thresh,int &exch_thresh,int &M,int &g,int &nQov);
 void codata_mpmc_create_queues(MPMCQueue* hq,int nQ,int nBlocks);
 void codata_mpmc_destroy_queues(MPMCQueue* hq,int nQ);
 void codata_mpmc_reset_queues(MPMCQueue* d_queues, MPMCQueue* h_queues, int nQueues);

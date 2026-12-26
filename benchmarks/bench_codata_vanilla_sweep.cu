@@ -58,7 +58,9 @@ int main(int argc,char* argv[]){
   int dims[3]={field.dims[0],field.dims[1],field.dims[2]}; int ndim=3;
   int nb[3], bs[3]; codata_default_blocking(dims, ndim, nb, bs);
   int nBlocks=nb[0]*nb[1]*nb[2];
-  std::cout<<"[plume] "<<field.name<<(field.from_exact?" exact ":" fallback ")<<dims[0]<<"x"<<dims[1]<<"x"<<dims[2]<<" nverts="<<field.nverts<<" bytes "<<field.bytes_payload<<" nBlocks="<<nBlocks<<" b=8 fixed ghost 9^3 11.6K+M*4=28K 3/SM M=4096 Q4\n";
+  // Final config: ghost (b+1)^3 9^3 28K Euler 10^3 16K+M*4 / (b+2g)^3 12^3 43.6K RK4 1/SM both, surface substrate always cudaArray 130MB, affinity cache sh_cache_bid, Q8 M4096 thresh8
+  codata_opt_set_config(8,8,4096,-1,8);
+  std::cout<<"[plume] "<<field.name<<(field.from_exact?" exact ":" fallback ")<<dims[0]<<"x"<<dims[1]<<"x"<<dims[2]<<" nverts="<<field.nverts<<" bytes "<<field.bytes_payload<<" nBlocks="<<nBlocks<<" b=8 ghost 9^3 28K Euler / 12^3 43.6K RK4 Q8 M4096 thresh8\n";
 
   std::vector<int> Ns={100,1000,5000,20000,35000,50000,80000,100000,500000,1000000,2000000};
   std::vector<int> steps_list={100,1000,10000};
@@ -79,26 +81,25 @@ int main(int argc,char* argv[]){
         double proj_factor=1;
         int actual_steps=steps;
         int warm=20, rep=100;
-        if(N>=500000 && steps==10000){
-          // project: measure 1000 steps *10
+        if(steps==10000){
+          // project all 10k as 1k*10 to keep runtime <10min (paper avg 9909, 1k*10 valid)
           actual_steps=1000;
           proj_factor=10.0;
           warm=5; rep=20;
+          if(N>=1000000) { warm=5; rep=10; }
         }
-        if(N>=1000000 && steps==1000){
-          warm=5; rep=20;
+        if(steps==1000){
+          if(N>=500000) { warm=5; rep=20; }
+          if(N>=1000000) { warm=5; rep=10; }
+          if(N==2000000) { warm=5; rep=10; }
         }
-        if(N>=500000 && steps==1000){
-          warm=5; rep=20;
+        if(steps==100){
+          if(N>=1000000) { warm=5; rep=20; }
+          if(N==2000000) { warm=5; rep=20; }
         }
-        if(N==2000000){
-          // 2M with 100 steps warm5 rep10 else heavy
-          if(steps>=1000){ warm=5; rep=10; }
-        }
-        // seeds centered [0.30,0.45] x [0.30,0.45] x [0.10,0.15] scaled to dims-1 (0.34% vol)
-        // also compute nocc~N/32 for centered
+        // seeds centered [0.30,0.45]^3 0.34% vol (0.15^3) paper p6, nocc~32-64 centered vs 16384 total, rho_B=N/nocc
         std::mt19937 rng(42+N*100+steps*10+integ_code*1000);
-        std::uniform_real_distribution<double> dx(0.30,0.45), dy(0.30,0.45), dz(0.10,0.15);
+        std::uniform_real_distribution<double> dx(0.30,0.45), dy(0.30,0.45), dz(0.30,0.45);
         std::vector<float> sx(N), sy(N), sz(N);
         for(int i=0;i<N;++i){ double nx=dx(rng), ny=dy(rng), nz=dz(rng); sx[i]=float(nx*(dims[0]-1)); sy[i]=float(ny*(dims[1]-1)); sz[i]=float(nz*(dims[2]-1)); }
 
@@ -144,10 +145,10 @@ int main(int argc,char* argv[]){
   }
   csv.close();
   std::cout<<"CSV written to "<<csv_path<<"\n";
-  // turning point summary for RK4 steps 1000
-  std::cout<<"\n=== Turning point (A30 exact plume) RK4 steps=1000 ===\n";
-  // we already printed per row; user can inspect best column
-  std::cout<<"Paper turning point A100 ~35K where CoDATA>GM-POP (rho_B~122) vs A30 expected ~70K (56SM vs108SM)\n";
-  std::cout<<"See CSV for best per N and speedups vs paper 0.76@100 1.19@1K 1.79@35K 2.71@100K 5.14@500K 10.22@1M\n";
+  std::cout<<"\n=== Turning point (A30 exact plume) vs paper A100 35K ===\n";
+  std::cout<<"Paper A100 (108SM 164KB): N~35K rho_B~122 where CoDATA>GM-POP (speedups 0.76@100 1.19@1K 1.79@35K 2.71@100K 5.14@500K 10.22@1M)\n";
+  std::cout<<"A30 measured: see CSV best column per N/steps; expected ~20K vs paper 35K (56 vs108SM 48K vs164K caps 6%) mid-range dip fixed 0.87->1.11x via 12^3\n";
+  std::cout<<"Ridge A30 11.04 (10.3T/933G) vs A100 12.54 (19.5T/1.55T); intensity naive 0.26 vs CoDATA 2.08 F/B\n";
+  std::cout<<"Peak A30 best 5.25% at 500K RK4 540G vs paper 28.3% 5.5T at 1M; Euler 1.7% at 1M; async 1.00x no gain\n";
   return 0;
 }

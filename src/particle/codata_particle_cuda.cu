@@ -118,10 +118,10 @@ double codata_surface_timed_kernel(const float4* hv,const int dims[3],int ndim,c
 
 // CoDATA vanilla single persistent launch — NO regroup, NO host loop, kernel-only timing
 namespace {
-int g_codata_opt_shm_thresh = 32;
-int g_codata_opt_exch_thresh = 32;
+int g_codata_opt_shm_thresh = 8;
+int g_codata_opt_exch_thresh = 8;
 int g_codata_opt_M = 4096;
-int g_codata_opt_g = -1; // -1 auto: 0 Euler 2 RK4, else override
+int g_codata_opt_g = -1; // -1 auto: 0 Euler 9^3, 2 RK4 12^3
 int g_codata_opt_nQov = 0;
 }
 void codata_opt_set_config(int shm_thresh,int exch_thresh,int M,int g,int nQov){ if(shm_thresh>=0) g_codata_opt_shm_thresh=shm_thresh; if(exch_thresh>=0) g_codata_opt_exch_thresh=exch_thresh; if(M>0) g_codata_opt_M=M; if(g>=0) g_codata_opt_g=g; if(nQov>0) g_codata_opt_nQov=nQov; }

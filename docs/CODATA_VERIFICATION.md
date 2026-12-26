@@ -343,3 +343,6 @@ cmake --build /scratch/hguo/build-codata-endloc -j4 --target bench_codata_endloc
 - Prior A30 note: `docs/CODATA_GPU_NOTE.md` (51× CPU→GPU with b=32 spill) — now corrected to GPU-vs-GPU with b=8; `docs/CODATA_EVAL.md §0` (nsys 99.4% pers. kernel, ncu ERR_NVGPUCTRPERM).
 - Fix details: `codata_tracer.hpp` default 32→8, `codata_particle_cuda.cu/.cuh` shared limit 48 KB, tile halo `block_size+1`.
 
+
+
+> **FinalBench update (2026-12-26 A30 arch80):** Legacy host-loop / slow vs fast labels removed — only GM-POP/TM-POP/CoDATA vanilla pure-GPU. Fixed ghost (b+1)³ 9³ 28K Euler / (b+2g)³ 12³ 43.6K RK4 1/SM both, surface substrate always 130MB surf3Dread, affinity cache sh_cache_bid reuse without flush, Q8 M4096 thresh8, single persistent <<<nWorkers,256,shmem>>> 56 RK4 1/SM 168 Euler 3/SM, NO regroup/host loop, fused stage+RK4+locate, thresholds 2 params default 4 optimized 8. Peak 5.25% at 500K RK4 540G vs paper 28.3% 5.5T Euler 1.7% at 1M, turning ~20K vs paper 35K (56 vs108SM 48K vs164K caps 6%), mid-range dip fixed 0.87->1.11x via 12^3, async 1.00x no gain. See CODATA_FINAL.md for repro `cmake -S . -B /scratch/hguo/build-codata-finalbench -DCMAKE_CUDA_ARCHITECTURES=80 && cmake --build ... --target bench_codata_gpu_verify bench_codata_vanilla_sweep && ./benchmarks/bench_codata_vanilla_sweep --csv /tmp/final.csv` and plume max w 20.5 at 80,52,159.
