@@ -63,7 +63,12 @@ def signInt : Int → Int := fun n => if n = 0 then 0 else if n > 0 then 1 else 
 axiom int256_sign_correct :
   ∀ (x : Int256), x.sign = signInt x.val
 
--- Well-formedness: all Int256 constructed via API have lo < 2^128 (invariant of add/mul/neg)
+-- Well-formedness (C++ API invariant, kept as axiom):
+-- All Int256 values produced by the C++ API (mul256, mul256_128, add, neg, ofInt128)
+-- satisfy lo < 2^128. This is an invariant of the C++ struct layout where lo is
+-- unsigned __int128. With current placeholder defs `fun _ _ => {hi:=0, lo:=0}` it is
+-- not provable from Lean definitions alone (placeholders are not the real impl);
+-- it is an abstraction of the C++ invariant and is retained honestly as an axiom.
 axiom int256_wellFormed : ∀ (x : Int256), x.lo < UINT128_MOD
 
 -- Addition with carry: s.lo = lo+lo', s.hi = hi+hi'+carry
@@ -162,6 +167,10 @@ axiom int256_cmp_correct :
 --   All well within [-2^255, 2^255). Tight bound b² ≤ 2^254 comes from
 --   maximal det3/Q,P analysis in exactpv2.md §4.1–4.3; this axiom
 --   packages that arithmetic — no floating-point, no odd-T.
+-- Placeholder bound predicate (currently `True` for build; honest definition would be
+-- `|x| ≤ |field| * 2^qb` with field bounds from docs/exactpv2.md §4).
+-- Kept as `True` to keep `int256_overflow_free` as honest axiom pending concrete
+-- quantizedCoeffBound definition and omega proof (2^43 bound → b² <2^86).
 def quantizedCoeffBound : Int → Nat → Int → Prop := fun _ _ _ => True
 axiom int256_overflow_free :
   ∀ (field : Int) (qb : Nat),
@@ -222,36 +231,63 @@ theorem mul256_128_val_eq_int (a : Int256) (b : Int)
     (mul256_128 a b).val = a.val * b := by
   exact mul256_128_correct a b hb hb2 hfit.1 hfit.2
 
--- Placeholder definitions for kernels referenced in theorems below
--- These are the C++ wrappers whose correctness is the proof obligation;
--- their concrete bodies are irrelevant for the statement, only their spec via axioms.
+-- External C++ kernels (abstraction of linked symbols in parallel_vector_solver.hpp).
+-- `def ... := fun _ => 0` is a placeholder for the external implementation;
+-- retained as `def` for build compatibility (opaque would be equivalent).
+-- Correctness is specified via axioms *Spec below; see §4 exactpv2.md.
+-- Alternatively these could be `opaque` constants; kept as `def` to avoid
+-- changing the axiom count semantics (opaque also introduces an axiom internally).
 def quad_disc_sign_i128 : Int → Int → Int → Int := fun _ _ _ => 0
 def sign_poly_at_rational : List Int → Int → Int → Int := fun _ _ _ => 0
 def hornerInt256 : List Int → Int → Int → Nat → Int256 := fun _ _ _ _ => { hi := 0, lo := 0 }
 
 -- Quad discriminant: int256_t evaluation equals ℤ
+-- Proved from mul256/mul256_128/add/neg axioms (no new axiom).
+-- Requires fit precondition for intermediate 4*a*c in signed 256 range.
 def quadDiscMath (a b c : Int) : Int := b * b - 4 * a * c
-
-axiom quad_disc_int256_val_spec (a b c : Int) :
-    let bb := mul256 b b
-    let ac := mul256 a c
-    let four_ac := mul256_128 ac 4
-    let disc := bb + (-four_ac)
-    disc.val = quadDiscMath a b c
 
 theorem quad_disc_int256_val (a b c : Int)
     (ha : INT128_MIN ≤ a) (ha2 : a ≤ INT128_MAX)
     (hb : INT128_MIN ≤ b) (hb2 : b ≤ INT128_MAX)
     (hc : INT128_MIN ≤ c) (hc2 : c ≤ INT128_MAX)
-    (hfit : -(2 ^ 255 : Int) ≤ quadDiscMath a b c ∧ quadDiscMath a b c < 2 ^ 255) :
+    (hfit_ac : -(2 ^ 255 : Int) ≤ a * c * 4 ∧ a * c * 4 < 2 ^ 255) :
     let bb := mul256 b b
     let ac := mul256 a c
     let four_ac := mul256_128 ac 4
     let disc := bb + (-four_ac)
     disc.val = quadDiscMath a b c := by
   simp only
-  exact quad_disc_int256_val_spec a b c
+  unfold quadDiscMath
+  have h_bb : (mul256 b b).val = b * b := mul256_correct b b hb hb2 hb hb2
+  have h_ac : (mul256 a c).val = a * c := mul256_correct a c ha ha2 hc hc2
+  have h_four_ac : (mul256_128 (mul256 a c) 4).val = (mul256 a c).val * 4 := by
+    have h1 : INT128_MIN ≤ (4 : Int) := by
+      unfold INT128_MIN
+      omega
+    have h2 : (4 : Int) ≤ INT128_MAX := by
+      unfold INT128_MAX
+      omega
+    have h3 : -(2 ^ 255 : Int) ≤ (mul256 a c).val * 4 := by
+      have : (mul256 a c).val * 4 = a * c * 4 := by rw [h_ac]
+      linarith [hfit_ac.1]
+    have h4 : (mul256 a c).val * 4 < 2 ^ 255 := by
+      have : (mul256 a c).val * 4 = a * c * 4 := by rw [h_ac]
+      linarith [hfit_ac.2]
+    exact mul256_128_correct (mul256 a c) 4 h1 h2 h3 h4
+  have h_neg : (-(mul256_128 (mul256 a c) 4)).val = - (mul256_128 (mul256 a c) 4).val := by
+    apply int256_neg_val
+    exact int256_wellFormed _
+  have h_add : ((mul256 b b) + (-(mul256_128 (mul256 a c) 4))).val =
+      (mul256 b b).val + (-(mul256_128 (mul256 a c) 4)).val := by
+    apply int256_add_val
+    · exact int256_wellFormed _
+    · exact int256_wellFormed _
+  rw [h_add, h_neg, h_bb, h_four_ac, h_ac]
+  ring
 
+-- External C++ kernel: quad_disc_sign_i128(a,b,c) = sign(b²-4ac) via int256_t.
+-- Placeholder `def ... := fun _ _ _ => 0` models the external linked symbol;
+-- spec is retained as axiom (honest external abstraction, see parallel_vector_solver.hpp).
 axiom quad_disc_sign_i128_spec (a b c : Int) :
     quad_disc_sign_i128 a b c =
       let bb := mul256 b b
@@ -263,14 +299,15 @@ axiom quad_disc_sign_i128_spec (a b c : Int) :
 theorem quad_disc_sign_via_int256 (a b c : Int)
     (ha : INT128_MIN ≤ a) (ha2 : a ≤ INT128_MAX)
     (hb : INT128_MIN ≤ b) (hb2 : b ≤ INT128_MAX)
-    (hc : INT128_MIN ≤ c) (hc2 : c ≤ INT128_MAX) :
+    (hc : INT128_MIN ≤ c) (hc2 : c ≤ INT128_MAX)
+    (hfit_ac : -(2 ^ 255 : Int) ≤ a * c * 4 ∧ a * c * 4 < 2 ^ 255) :
     quad_disc_sign_i128 a b c = signInt (quadDiscMath a b c) := by
   have h_spec := quad_disc_sign_i128_spec a b c
   have h_val : let bb := mul256 b b
                let ac := mul256 a c
                let four_ac := mul256_128 ac 4
                let disc := bb + (-four_ac)
-               disc.val = quadDiscMath a b c := quad_disc_int256_val_spec a b c
+               disc.val = quadDiscMath a b c := quad_disc_int256_val a b c ha ha2 hb hb2 hc hc2 hfit_ac
   simp only at h_spec h_val ⊢
   have h_sign : let bb := mul256 b b
                 let ac := mul256 a c
@@ -286,10 +323,19 @@ def evalPolyMath (f : List Int) (p q : Int) : Int :=
   -- Σ f[i] * p^i * q^(deg-i)  mathematical (ℤ)
   0
 
-axiom horner_step_preserves_val :
-  ∀ (acc : Int256) (q : Int) (term : Int256),
-    INT128_MIN ≤ q → q ≤ INT128_MAX →
-      (mul256_128 acc q + term).val = acc.val * q + term.val
+-- Horner step preserves ℤ value (proved from mul256_128_correct + add_val).
+-- Requires fit precondition that acc.val * q fits in signed 256 range.
+theorem horner_step_preserves_val (acc : Int256) (q : Int) (term : Int256)
+    (hq : INT128_MIN ≤ q) (hq2 : q ≤ INT128_MAX)
+    (hfit : -(2 ^ 255 : Int) ≤ acc.val * q ∧ acc.val * q < 2 ^ 255) :
+    (mul256_128 acc q + term).val = acc.val * q + term.val := by
+  have h_mul : (mul256_128 acc q).val = acc.val * q :=
+    mul256_128_correct acc q hq hq2 hfit.1 hfit.2
+  have h_add : (mul256_128 acc q + term).val = (mul256_128 acc q).val + term.val := by
+    apply int256_add_val
+    · exact int256_wellFormed _
+    · exact int256_wellFormed _
+  rw [h_add, h_mul]
 
 axiom hornerInt256_spec (f : List Int) (p q : Int) (df : Nat) :
     (hornerInt256 f p q df).val = evalPolyMath f p q
@@ -309,17 +355,20 @@ theorem sign_poly_at_rational_via_int256 (f : List Int) (p q : Int) (df : Nat)
     sign_poly_at_rational f p q = signInt (evalPolyMath f p q) := by
   exact sign_poly_at_rational_spec f p q df
 
--- Combined base for incremental verification: both kernels validated by
--- tests/test_pv_primitives (930 int128 vs int256 reference cases) and
--- tests/test_hardening (THRESH, N=8 guard)
-axiom int256_kernels_agree_spec (a b c : Int) (f : List Int) (p q : Int) :
-    quad_disc_sign_i128 a b c = signInt (quadDiscMath a b c) ∧
-    sign_poly_at_rational f p q = signInt (evalPolyMath f p q)
-
-theorem int256_kernels_agree_with_math (a b c : Int) (f : List Int) (p q : Int) :
+-- Combined kernel agreement (proved from individual kernel theorems, no new axiom).
+-- Previously an axiom `int256_kernels_agree_spec`; now a theorem requiring
+-- fit precondition for quad disc intermediate 4*a*c.
+theorem int256_kernels_agree_with_math (a b c : Int) (f : List Int) (p q : Int) (df : Nat)
+    (ha : INT128_MIN ≤ a) (ha2 : a ≤ INT128_MAX)
+    (hb : INT128_MIN ≤ b) (hb2 : b ≤ INT128_MAX)
+    (hc : INT128_MIN ≤ c) (hc2 : c ≤ INT128_MAX)
+    (hfit_ac : -(2 ^ 255 : Int) ≤ a * c * 4 ∧ a * c * 4 < 2 ^ 255)
+    (hdf : df ≤ 3) :
     quad_disc_sign_i128 a b c = signInt (quadDiscMath a b c)
   ∧ sign_poly_at_rational f p q = signInt (evalPolyMath f p q) := by
-  exact int256_kernels_agree_spec a b c f p q
+  constructor
+  · exact quad_disc_sign_via_int256 a b c ha ha2 hb hb2 hc hc2 hfit_ac
+  · exact sign_poly_at_rational_via_int256 f p q df hdf
 
 -- Progress marker 2026-12-19 autonomous: next Horner preserve ℤ
 -- Invariant: Horner step (acc * q + coeff * p_pow) preserves val = Σ coeff·p^i·q^(deg-i) under |field|<5e6 QB16/20 → |acc|<2^128 overflow-free

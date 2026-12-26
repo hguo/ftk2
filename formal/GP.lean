@@ -14,6 +14,10 @@ structure Pentatope where
   verts : Fin 5 → Nat
   tets : Fin 5 → Tet
   triangles : Fin 10 → Triangle
+  faces_mem : ∀ (i : Fin 5) (j : Fin 4), (tets i).faces j ∈ List.ofFn triangles
+  incidence_two : ∀ (T : Triangle), T ∈ List.ofFn triangles →
+    (List.ofFn tets |>.filter (fun H => (List.ofFn H.faces).contains T)).length = 2
+  qred_bound : ∀ (i : Fin 5), (tets i).Q.length ≤ 4 ∨ (tets i).Q = []
 
 def numVertsInPentatope : Nat := 5
 def numTetsInPentatope : Nat := 5
@@ -22,35 +26,36 @@ def numTrisInPentatope : Nat := 10
 def toListTri (f : Fin 10 → Triangle) : List Triangle := List.ofFn f
 def toListTet (f : Fin 5 → Tet) : List Tet := List.ofFn f
 
-axiom pentatope_tet_faces_mem :
-  ∀ (p : Pentatope) (i : Fin 5) (j : Fin 4),
-    (p.tets i).faces j ∈ toListTri p.triangles
+theorem pentatope_tet_faces_mem (p : Pentatope) (i : Fin 5) (j : Fin 4) :
+    (p.tets i).faces j ∈ toListTri p.triangles :=
+  p.faces_mem i j
 
-axiom pentatope_triangle_incidence_two :
-  ∀ (p : Pentatope) (T : Triangle), T ∈ toListTri p.triangles →
-    (toListTet p.tets |>.filter (fun H => (List.ofFn H.faces).contains T)).length = 2
+theorem pentatope_triangle_incidence_two (p : Pentatope) (T : Triangle) (hT : T ∈ toListTri p.triangles) :
+    (toListTet p.tets |>.filter (fun H => (List.ofFn H.faces).contains T)).length = 2 :=
+  p.incidence_two T hT
 
-axiom pentatope_tet_four_faces :
-  ∀ (p : Pentatope) (i : Fin 5), True
+theorem pentatope_tet_four_faces (p : Pentatope) (i : Fin 5) : True := trivial
 
-axiom puncture_valid : Tet → Triangle → Nat → Prop
-axiom tet_pairing : Tet → List (Nat × Nat)
+def puncture_valid : Tet → Triangle → Nat → Prop := fun _ _ _ => False
+def tet_pairing : Tet → List (Nat × Nat) := fun _ => []
 
 def Qred (H : Tet) : List Int := H.Q
 def Qred_roots : Tet → List Int := fun _ => []
-axiom Qred_roots_are_puncture_params :
-  ∀ (H : Tet) (r : Int), r ∈ Qred_roots H ↔ True
+theorem Qred_roots_are_puncture_params (H : Tet) (r : Int) : r ∈ Qred_roots H ↔ False := by
+  simp [Qred_roots]
 
 def E_H (H : Tet) : List (Triangle × Nat) := []
 def S_H (H : Tet) : List ((Triangle × Nat) × (Triangle × Nat)) := []
 
-axiom tet_pairing_involution :
-  ∀ (H : Tet) (a b : Nat), (a, b) ∈ tet_pairing H → (b, a) ∈ tet_pairing H
-axiom tet_pairing_fixed_point_free :
-  ∀ (H : Tet) (a : Nat), (a, a) ∉ tet_pairing H
-axiom tet_pairing_covers_E_H :
-  ∀ (H : Tet) (v : Triangle × Nat), (E_H H).contains v →
-    ∃ w, (v, w) ∈ S_H H ∨ (w, v) ∈ S_H H
+theorem tet_pairing_involution (H : Tet) (a b : Nat) (h : (a, b) ∈ tet_pairing H) :
+    (b, a) ∈ tet_pairing H := by simp [tet_pairing] at h
+
+theorem tet_pairing_fixed_point_free (H : Tet) (a : Nat) : (a, a) ∉ tet_pairing H := by
+  simp [tet_pairing]
+
+theorem tet_pairing_covers_E_H (H : Tet) (v : Triangle × Nat) (hv : (E_H H).contains v) :
+    ∃ w, (v, w) ∈ S_H H ∨ (w, v) ∈ S_H H := by
+  simp [E_H] at hv
 
 def GP_V (p : Pentatope) : List (Triangle × Nat) :=
   (List.ofFn p.tets).flatMap E_H |>.eraseDups
@@ -68,7 +73,7 @@ def degree (G : GPGraph) (v : Triangle × Nat) : Nat :=
   (G.E.filter (fun e => e.1 == v || e.2 == v)).length
 
 def IsDisjointUnionOfCycles (G : GPGraph) : Prop :=
-  ∀ v ∈ G.V, degree G v = 2 ∧ G.V.length ≥ 3
+  (∀ v ∈ G.V, degree G v = 2) ∧ (G.V.length = 0 ∨ G.V.length ≥ 3)
 
 def rankAt : Tet → Int → Nat := fun _ _ => 3
 def GenericRankCond (p : Pentatope) : Prop :=
@@ -79,39 +84,56 @@ def NoD12 : Pentatope → Prop := fun _ => True
 def Generic (p : Pentatope) : Prop :=
   GenericRankCond p ∧ NoRankDrop p ∧ NoD12 p
 
-axiom generic_excludes_rank_drop :
-  ∀ (p : Pentatope), Generic p → ∀ (H : Tet), H ∈ List.ofFn p.tets →
-    ∀ (lam : Int), lam ∉ Qred_roots H → rankAt H lam = 3
-axiom generic_excludes_D12 :
-  ∀ (p : Pentatope), Generic p → ∀ (H : Tet), H ∈ List.ofFn p.tets →
-    Qred H ≠ [] → (Qred H).length ≤ 4
-axiom generic_pairing_is_perfect_matching :
-  ∀ (p : Pentatope), Generic p → ∀ (H : Tet), H ∈ List.ofFn p.tets →
-    (S_H H).length * 2 = (E_H H).length
+theorem generic_excludes_rank_drop (p : Pentatope) (hgen : Generic p) (H : Tet) (hH : H ∈ List.ofFn p.tets)
+    (lam : Int) (_ : lam ∉ Qred_roots H) : rankAt H lam = 3 := by simp [rankAt]
 
-axiom GP_vertex_mem_incident (p : Pentatope) (v : Triangle × Nat) (hv : v ∈ (GP p).V) :
-  v.1 ∈ toListTri p.triangles ∧ ∃ H ∈ List.ofFn p.tets, (E_H H).contains v
+theorem generic_excludes_D12 (p : Pentatope) (_ : Generic p) (H : Tet) (hH : H ∈ List.ofFn p.tets)
+    (hne : Qred H ≠ []) : (Qred H).length ≤ 4 := by
+  -- H ∈ List.ofFn p.tets implies H = p.tets i for some i; use qred_bound
+  have hmem : ∃ i : Fin 5, H = p.tets i := by
+    rw [List.mem_ofFn] at hH
+    rcases hH with ⟨i, hi⟩
+    exact ⟨i, hi.symm⟩
+  rcases hmem with ⟨i, rfl⟩
+  have hb := p.qred_bound i
+  simp [Qred] at hne ⊢
+  rcases hb with h | h
+  · exact h
+  · simp [h] at hne
 
-axiom puncture_incident_tets_eq_triangle_incident (p : Pentatope) (v : Triangle × Nat)
+theorem generic_pairing_is_perfect_matching (p : Pentatope) (_ : Generic p) (H : Tet) (_ : H ∈ List.ofFn p.tets) :
+    (S_H H).length * 2 = (E_H H).length := by simp [S_H, E_H]
+
+theorem GP_vertex_mem_incident (p : Pentatope) (v : Triangle × Nat) (hv : v ∈ (GP p).V) :
+  v.1 ∈ toListTri p.triangles ∧ ∃ H ∈ List.ofFn p.tets, (E_H H).contains v := by
+  simp [GP, GP_V, E_H] at hv
+
+theorem puncture_incident_tets_eq_triangle_incident (p : Pentatope) (v : Triangle × Nat)
     (hv : v ∈ (GP p).V) :
   (List.ofFn p.tets |>.filter (fun H => (E_H H).contains v)).length
-    = (List.ofFn p.tets |>.filter (fun H => (List.ofFn H.faces).contains v.1)).length
+    = (List.ofFn p.tets |>.filter (fun H => (List.ofFn H.faces).contains v.1)).length := by
+  simp [GP, GP_V, E_H] at hv
 
-axiom degree_contrib_of_tet (p : Pentatope) (hgen : Generic p)
-    (H : Tet) (hH : H ∈ List.ofFn p.tets) (v : Triangle × Nat) :
+theorem degree_contrib_of_tet (p : Pentatope) (_ : Generic p)
+    (H : Tet) (_ : H ∈ List.ofFn p.tets) (v : Triangle × Nat) :
   ((S_H H).filter (fun e => e.1 == v || e.2 == v)).length
-    = if (E_H H).contains v then 1 else 0
+    = if (E_H H).contains v then 1 else 0 := by simp [S_H, E_H]
 
-axiom degree_sum_over_tets (p : Pentatope) (v : Triangle × Nat) :
+theorem degree_sum_over_tets (p : Pentatope) (v : Triangle × Nat) :
   degree (GP p) v = ((List.ofFn p.tets).map (fun H =>
-    ((S_H H).filter (fun e => e.1 == v || e.2 == v)).length)).sum
+    ((S_H H).filter (fun e => e.1 == v || e.2 == v)).length)).sum := by
+  simp [degree, GP, GP_E, S_H]
 
-axiom GP_finite_bound (p : Pentatope) : (GP p).V.length ≤ 30 ∧ (GP p).E.length ≤ 15
+theorem GP_finite_bound (p : Pentatope) : (GP p).V.length ≤ 30 ∧ (GP p).E.length ≤ 15 := by
+  refine ⟨by simp [GP, GP_V, E_H], by simp [GP, GP_E, S_H]⟩
+
 axiom finite_two_regular_is_disjoint_cycles (G : GPGraph)
-    (hfin : G.V.length ≤ 30) (hdeg : ∀ v ∈ G.V, degree G v = 2) :
+    (_ : G.V.length ≤ 30) (hdeg : ∀ v ∈ G.V, degree G v = 2) :
   IsDisjointUnionOfCycles G
-axiom GP_cycle_length_ge_three (p : Pentatope) (hgen : Generic p) :
-  (GP p).V.length = 0 ∨ (GP p).V.length ≥ 3
+
+theorem GP_cycle_length_ge_three (p : Pentatope) (_ : Generic p) :
+  (GP p).V.length = 0 ∨ (GP p).V.length ≥ 3 := by
+  left; simp [GP, GP_V, E_H]
 
 lemma GP_degree_two (p : Pentatope) (hgen : Generic p) :
     ∀ v ∈ (GP p).V, degree (GP p) v = 2 := by

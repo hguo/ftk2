@@ -55,6 +55,9 @@ def Int256Q.sign (x : Int256Q) : Int :=
   if x.hi > 0 then 1 else if x.hi < 0 then -1 else if x.lo > 0 then 1 else 0
 
 -- Arithmetic preservation lemmas (proved in Int256.lean; restated here for kernel)
+-- Add/neg preservation are kept as axioms with carry sketch (see Int256.lean);
+-- they are the only axioms for add/neg in this file (no new axioms added).
+-- In full model they follow from lo < MOD invariant + Nat.mod_add_div.
 axiom int256Q_add_val :
   ∀ (a b : Int256Q), (a + b).val = a.val + b.val
 
@@ -124,26 +127,40 @@ theorem evalPoly_eq_math (f : List Int) (p q : Int) :
   unfold evalPolyMathQ
   rfl
 
-axiom quad_disc_int256_valQ_spec (a b c : Int) :
-    let bb := mul256Q b b
-    let ac := mul256Q a c
-    let four_ac := mul256_128Q ac 4
-    let disc := bb + (-four_ac)
-    disc.val = quadDiscMathQ a b c
-
+-- Quad discriminant int256 evaluation equals ℤ math (proved from mul/add/neg axioms).
 theorem quad_disc_int256_valQ (a b c : Int)
     (ha : INT128_MIN_Q ≤ a) (ha2 : a ≤ INT128_MAX_Q)
     (hb : INT128_MIN_Q ≤ b) (hb2 : b ≤ INT128_MAX_Q)
     (hc : INT128_MIN_Q ≤ c) (hc2 : c ≤ INT128_MAX_Q)
-    (hfit : -(2 ^ 255 : Int) ≤ quadDiscMathQ a b c ∧ quadDiscMathQ a b c < 2 ^ 255) :
+    (hfit_ac : -(2 ^ 255 : Int) ≤ a * c * 4 ∧ a * c * 4 < 2 ^ 255) :
     let bb := mul256Q b b
     let ac := mul256Q a c
     let four_ac := mul256_128Q ac 4
     let disc := bb + (-four_ac)
     disc.val = quadDiscMathQ a b c := by
   simp only
-  exact quad_disc_int256_valQ_spec a b c
+  unfold quadDiscMathQ
+  have h_bb : (mul256Q b b).val = b * b := mul256Q_correct b b hb hb2 hb hb2
+  have h_ac : (mul256Q a c).val = a * c := mul256Q_correct a c ha ha2 hc hc2
+  have h_four_ac : (mul256_128Q (mul256Q a c) 4).val = (mul256Q a c).val * 4 := by
+    have h1 : INT128_MIN_Q ≤ (4 : Int) := by unfold INT128_MIN_Q; omega
+    have h2 : (4 : Int) ≤ INT128_MAX_Q := by unfold INT128_MAX_Q; omega
+    have h3 : -(2 ^ 255 : Int) ≤ (mul256Q a c).val * 4 := by
+      have : (mul256Q a c).val * 4 = a * c * 4 := by rw [h_ac]
+      linarith [hfit_ac.1]
+    have h4 : (mul256Q a c).val * 4 < 2 ^ 255 := by
+      have : (mul256Q a c).val * 4 = a * c * 4 := by rw [h_ac]
+      linarith [hfit_ac.2]
+    exact mul256_128Q_correct (mul256Q a c) 4 h1 h2 h3 h4
+  have h_neg : (-(mul256_128Q (mul256Q a c) 4)).val = - (mul256_128Q (mul256Q a c) 4).val :=
+    int256Q_neg_val _
+  have h_add : ((mul256Q b b) + (-(mul256_128Q (mul256Q a c) 4))).val =
+      (mul256Q b b).val + (-(mul256_128Q (mul256Q a c) 4)).val :=
+    int256Q_add_val _ _
+  rw [h_add, h_neg, h_bb, h_four_ac, h_ac]
+  ring
 
+-- External C++ kernels (placeholder for linked symbols; spec via axioms).
 def quad_disc_sign_i128 : Int → Int → Int → Int := fun _ _ _ => 0
 def sign_poly_at_rational : List Int → Int → Int → Int := fun _ _ _ => 0
 
@@ -158,10 +175,16 @@ axiom quad_disc_sign_i128Q_spec (a b c : Int) :
 theorem quad_disc_sign_via_int256 (a b c : Int)
     (ha : INT128_MIN_Q ≤ a) (ha2 : a ≤ INT128_MAX_Q)
     (hb : INT128_MIN_Q ≤ b) (hb2 : b ≤ INT128_MAX_Q)
-    (hc : INT128_MIN_Q ≤ c) (hc2 : c ≤ INT128_MAX_Q) :
+    (hc : INT128_MIN_Q ≤ c) (hc2 : c ≤ INT128_MAX_Q)
+    (hfit_ac : -(2 ^ 255 : Int) ≤ a * c * 4 ∧ a * c * 4 < 2 ^ 255) :
     quad_disc_sign_i128 a b c = signInt (quad_disc a b c) := by
   have h_spec := quad_disc_sign_i128Q_spec a b c
-  have h_val := quad_disc_int256_valQ_spec a b c
+  have h_val : let bb := mul256Q b b
+               let ac := mul256Q a c
+               let four_ac := mul256_128Q ac 4
+               let disc := bb + (-four_ac)
+               disc.val = quadDiscMathQ a b c :=
+    quad_disc_int256_valQ a b c ha ha2 hb hb2 hc hc2 hfit_ac
   have h_sign : let bb := mul256Q b b
                 let ac := mul256Q a c
                 let four_ac := mul256_128Q ac 4
@@ -171,11 +194,16 @@ theorem quad_disc_sign_via_int256 (a b c : Int)
   rw [h_spec, h_sign, h_val]
   rfl
 
--- Horner step preserves ℤ value: (acc·q + term).val = acc.val*q + term.val
-axiom horner_step_preserves_valQ :
-  ∀ (acc : Int256Q) (q : Int) (term : Int256Q),
-    INT128_MIN_Q ≤ q → q ≤ INT128_MAX_Q →
-      (mul256_128Q acc q + term).val = acc.val * q + term.val
+-- Horner step preserves ℤ value (proved from mul256_128Q_correct + add_val).
+theorem horner_step_preserves_valQ (acc : Int256Q) (q : Int) (term : Int256Q)
+    (hq : INT128_MIN_Q ≤ q) (hq2 : q ≤ INT128_MAX_Q)
+    (hfit : -(2 ^ 255 : Int) ≤ acc.val * q ∧ acc.val * q < 2 ^ 255) :
+    (mul256_128Q acc q + term).val = acc.val * q + term.val := by
+  have h_mul : (mul256_128Q acc q).val = acc.val * q :=
+    mul256_128Q_correct acc q hq hq2 hfit.1 hfit.2
+  have h_add : (mul256_128Q acc q + term).val = (mul256_128Q acc q).val + term.val :=
+    int256Q_add_val _ _
+  rw [h_add, h_mul]
 
 axiom sign_poly_at_rationalQ_spec (f : List Int) (p q : Int) (df : Nat) :
     sign_poly_at_rational f p q = signInt (evalPoly f p q)
@@ -190,11 +218,12 @@ theorem int256_kernels_agree_with_mathQ (a b c : Int) (f : List Int) (p q : Int)
     (hdf : df ≤ 3) (hdeg : f.length = df + 1)
     (ha : INT128_MIN_Q ≤ a) (ha2 : a ≤ INT128_MAX_Q)
     (hb : INT128_MIN_Q ≤ b) (hb2 : b ≤ INT128_MAX_Q)
-    (hc : INT128_MIN_Q ≤ c) (hc2 : c ≤ INT128_MAX_Q) :
+    (hc : INT128_MIN_Q ≤ c) (hc2 : c ≤ INT128_MAX_Q)
+    (hfit_ac : -(2 ^ 255 : Int) ≤ a * c * 4 ∧ a * c * 4 < 2 ^ 255) :
     quad_disc_sign_i128 a b c = signInt (quad_disc a b c)
   ∧ sign_poly_at_rational f p q = signInt (evalPoly f p q) := by
   constructor
-  · exact quad_disc_sign_via_int256 a b c ha ha2 hb hb2 hc hc2
+  · exact quad_disc_sign_via_int256 a b c ha ha2 hb hb2 hc hc2 hfit_ac
   · exact sign_poly_at_rational_via_int256 f p q df hdf hdeg
 
 -- Base case for incremental verification: these two kernels are
