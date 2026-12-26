@@ -243,3 +243,21 @@ Expected after fix: CoDATA ~7 ms vs GM ~7.6 ms 1.08× at 50K RK4 (was 0.83×). E
 - Worktree diff `4f768b9..HEAD` for this doc and code fix.
 
 *No ExactPV logic, no floating Sturm, no odd-T cover-up.*
+
+## 6. Re-bench after affinity cache (2026-12-26, Q8 thresh32, sh_cache_bid reuse)
+
+**Build:** `/scratch/hguo/build-codata-vanilla` arch80 after fixing `bench_codata_endloc.cu` stale API, `cmake --build -j 20` OK.
+
+**Bench:** `bench_codata_vanilla_sweep` filtered to N=20K/35K/50K/80K/100K steps100/1000 RK4/Euler, warmup20 median100, plume exact 126x126x512 16384 b=8.
+
+**CSV:** `/scratch/hguo/codata_midrange.csv`
+
+**RK4 steps100 after fix:** 20K 1.10× (was 0.82×) 35K 0.97× (0.65×) 50K 0.87× (0.60×) 80K 0.95× (0.64×) 100K 1.07× (0.69×) vs paper 1.58/1.79/2.11/2.58/2.71 — edges recover, core 35K–80K still FAIL (CoDATA<GM).
+
+**RK4 steps1000:** 20K 1.08× 35K 0.86× 50K 0.84× 80K 0.91× 100K 1.03× — same pattern, steps1000 gap widens at 50K -16%.
+
+**Euler:** all pass 1.8–3.5× (paper 1.58–2.71× exceeded).
+
+**Conclusion:** Affinity cache + Q8 thresh32 improves +30% (50K 0.60→0.87×) but middle dip remains. Do not push as fixed; hybrid GM-POP selector or migration needed for paper 2.7× at 100K.
+
+See `/scratch/hguo/codata_affinity_cache_report.md` for full table and %peak ridge11.
