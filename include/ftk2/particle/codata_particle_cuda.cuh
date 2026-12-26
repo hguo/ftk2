@@ -189,7 +189,7 @@ bool codata_gpu_fff_trace_many(
      int* h_out_active, int nQueues_override=0);
 
  
-// ── CoDATA-Opt persistent full (float32 AoS, ghost b+2g, M=4096) ──
+// ── CoDATA-Opt persistent full (float32 AoS, fixed ghost (b+1)^3 9^3 17.5K, M=4096) ──
 struct ParticleDeviceDataOpt {
   const float4* vel_uvw = nullptr;
   float* pos_x = nullptr;
@@ -207,9 +207,13 @@ struct ParticleDeviceDataOpt {
   int integrator = 1;
   int g = 1;
   cudaSurfaceObject_t surf = 0; // 0=global __ldg fallback, else surface cache (TM-POP / CoDATA fallback)
+  int shm_thresh = 4;   ///< shm vs surface threshold: if batch > shm_thresh use SHM staging else direct surface
+  int exch_thresh = 4;  ///< exchange vs local threshold: if batch > exch_thresh enqueue dst via MPMC else keep locally
 };
 int  codata_opt_num_workers_for_device(int integrator);
 size_t codata_opt_shmem_bytes(int b, int g, int ndim);
+void codata_opt_set_thresholds(int shm_thresh, int exch_thresh);
+void codata_opt_get_thresholds(int &shm_thresh, int &exch_thresh);
 bool codata_gpu_trace_many_opt(
     const float4* h_vel_uvw,
     const int dims[3], int ndim,

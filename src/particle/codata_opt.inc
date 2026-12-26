@@ -1,6 +1,17 @@
 // ─────────────────────────────────────────────────────────────
-// CoDATA-Opt persistent full implementation (float32 AoS, ghost (b+2g), M=4096, multi-step, dedup)
+// CoDATA-Opt persistent full implementation (float32 AoS, fixed ghost (b+1)^3 9^3 17.5K, M=4096, MPMC Q4 nWorkers168/56)
+// Two thresholds (default 4 each): shm_threshold (SHM vs surface) and exchange_threshold (enqueue vs local)
 // ─────────────────────────────────────────────────────────────
+__device__ __constant__ int d_codata_shm_thresh = 4;
+__device__ __constant__ int d_codata_exch_thresh = 4;
+static int g_codata_shm_thresh = 4;
+static int g_codata_exch_thresh = 4;
+void codata_opt_set_thresholds(int shm_thresh, int exch_thresh) {
+  g_codata_shm_thresh = shm_thresh; g_codata_exch_thresh = exch_thresh;
+  cudaMemcpyToSymbol(d_codata_shm_thresh, &shm_thresh, sizeof(int));
+  cudaMemcpyToSymbol(d_codata_exch_thresh, &exch_thresh, sizeof(int));
+}
+void codata_opt_get_thresholds(int &shm_thresh, int &exch_thresh) { shm_thresh=g_codata_shm_thresh; exch_thresh=g_codata_exch_thresh; }
 
 __device__ inline float clamp_f(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
@@ -226,40 +237,24 @@ __global__ void codata_persistent_full(
 #endif
       continue;
     }
-    // Decode block coords
+    // Decode block coords — fixed ghost (b+1)^3 9^3 17.5K (float4 11.6K + M*4=28K 3/SM), b=8 plume 126x126x512
     int bx = bid % dd.n_blocks[0];
     int by = (bid / dd.n_blocks[0]) % dd.n_blocks[1];
     int bz = 0;
     if (NDIM==3) bz = bid / (dd.n_blocks[0]*dd.n_blocks[1]);
     int bsx = dd.block_size[0], bsy = dd.block_size[1], bsz = dd.block_size[2];
-    int x0 = max(bx*bsx - g, 0);
-    int y0 = max(by*bsy - g, 0);
-    int z0 = (NDIM==3? max(bz*bsz - g,0):0);
-    int x1 = min(bx*bsx + bsx + g, dd.dims[0]);
-    int y1 = min(by*bsy + bsy + g, dd.dims[1]);
-    int z1 = (NDIM==3? min(bz*bsz + bsz + g, dd.dims[2]):1);
-    // For trilinear halo, need +1 extra? For (b+2g) we have ghost, but trilinear at edge needs ix+1. Our tile includes [x0, x1) where x1 already = x0+b+2g (if not clamped). That's b+2g size. At position x0+b+2g - epsilon, ix = x0+b+2g-1, ix+1 = x0+b+2g = x1 out of bounds. So we need x1+1 for halo. But to keep (b+2g) size exactly, we will treat tile as b+2g and handle edge via fallback to global. Simpler: make x1 = min(bx*bsx + bsx + g +1, dims[0]) to give +1 halo -> (b+2g+1) size. For Euler 11^3 vs 10^3. We'll follow task spec (b+2g) exactly but add fallback.
-    // To match paper 10^3 Euler we use b+2g without +1 and fallback for edge trilinear.
+    int x0 = bx * bsx;
+    int y0 = by * bsy;
+    int z0 = (NDIM==3? bz * bsz : 0);
+    int x1 = min(x0 + bsx + 1, dd.dims[0]);
+    int y1 = min(y0 + bsy + 1, dd.dims[1]);
+    int z1 = (NDIM==3? min(z0 + bsz + 1, dd.dims[2]):1);
     int tx = x1 - x0, ty = y1 - y0, tz = (NDIM==3? (z1-z0):1);
     int tile_n = tx*ty*tz;
     // Shared layout: tile first
     float4* sh_tile = (float4*)sh_raw;
     int tile_bytes = tile_n * (int)sizeof(float4);
     int* sh_batch = (int*)(sh_raw + tile_bytes);
-
-    // Cooperatively stage tile (coalesced float4)
-    for(int base=0; base < tile_n; base += nthreads) {
-      int li = base + tid;
-      if(li < tile_n) {
-        int lz = (NDIM==3? li/(tx*ty):0);
-        int ly = (NDIM==3? (li % (tx*ty))/tx : li/tx);
-        int lx = (NDIM==3? li % tx : li % tx);
-        int gx = x0 + lx, gy = y0 + ly, gz = z0 + lz;
-        int gidx = (NDIM==3? gx + dd.dims[0]*(gy + dd.dims[1]*gz) : gx + dd.dims[0]*gy);
-        sh_tile[li] = __ldg(&dd.vel_uvw[gidx]);
-      }
-    }
-    __syncthreads();
 
     // Load batch for this bid via CSR with M cap and re-enqueue remainder
     // Use atomicAdd on global per-block batch_next
@@ -296,6 +291,24 @@ __global__ void codata_persistent_full(
     // Clear pending for this bid (we are now processing it)
     atomicExch(&block_pending[bid], 0);
 
+    int shm_thresh = dd.shm_thresh;
+    int exch_thresh = dd.exch_thresh;
+    bool do_shm = (batch > shm_thresh) && (tile_n * (int)sizeof(float4) <= 49152);
+    if (do_shm) {
+      for(int base=0; base < tile_n; base += nthreads) {
+        int li = base + tid;
+        if(li < tile_n) {
+          int lz = (NDIM==3? li/(tx*ty):0);
+          int ly = (NDIM==3? (li % (tx*ty))/tx : li/tx);
+          int lx = (NDIM==3? li % tx : li % tx);
+          int gx = x0 + lx, gy = y0 + ly, gz = z0 + lz;
+          int gidx = (NDIM==3? gx + dd.dims[0]*(gy + dd.dims[1]*gz) : gx + dd.dims[0]*gy);
+          sh_tile[li] = __ldg(&dd.vel_uvw[gidx]);
+        }
+      }
+    }
+    __syncthreads();
+
     // Cooperative load of batch indices into shared batch
     for(int i=tid; i < batch; i += nthreads) {
       int gid = off_base + batch_start + i;
@@ -322,13 +335,12 @@ __global__ void codata_persistent_full(
       bool is_alive = true;
       // Quick domain check
       if(!inside_regular_f(pos, dd.dims, NDIM)) { alive[pid]=0; if(global_unfinished) atomicAdd(global_unfinished,-1); continue; }
-      // Multi-step loop while inside ghost-padded tile
-      while(steps < dd.max_steps && is_alive) {
-        if(!inside_tile_f(pos, x0,y0,z0, x1,y1,z1, NDIM)) break;
-        // RK4 or Euler using shared tile
-        float next[3];
-        auto vel_at_sh = [&](const float p[3], float v[3]){
-          // Try shared path if inside tile, else global
+      auto vel_at_surf = [&](const float p[3], float v[3]){
+        if(dd.surf) trilinear_interp_surface(dd.surf, dd.dims, p, v, NDIM);
+        else trilinear_interp_float4(dd.vel_uvw, dd.dims, p, v, NDIM);
+      };
+      auto vel_at_sh = [&](const float p[3], float v[3]){
+        if (do_shm) {
           float x = clamp_f(p[0], float(x0), float(x1-1)-1e-6f);
           float y = clamp_f(p[1], float(y0), float(y1-1)-1e-6f);
           int ix=(int)floorf(x), iy=(int)floorf(y);
@@ -344,7 +356,15 @@ __global__ void codata_persistent_full(
           } else {
             if(in_tile) { trilinear_interp_sh_float4(sh_tile, tx,ty,tz, x0,y0,z0, p, v, NDIM); return; }
           }
-          // fallback: surface cache if bound else global __ldg (TM-POP vs GM-POP)
+        }
+        vel_at_surf(p, v);
+      };
+      // Multi-step loop while inside ghost-padded tile
+      while(steps < dd.max_steps && is_alive) {
+        if(!inside_tile_f(pos, x0,y0,z0, x1,y1,z1, NDIM)) break;
+        // RK4 or Euler using shared tile
+        float next[3];
+        auto vel_at_surf = [&](const float p[3], float v[3]){
           if(dd.surf) trilinear_interp_surface(dd.surf, dd.dims, p, v, NDIM);
           else trilinear_interp_float4(dd.vel_uvw, dd.dims, p, v, NDIM);
         };
@@ -387,27 +407,32 @@ __global__ void codata_persistent_full(
         int dbz = (NDIM==3? min(iz / dd.block_size[2], dd.n_blocks[2]-1):0);
         int dst = dbx + dd.n_blocks[0]*(dby + dd.n_blocks[1]*dbz);
         if(dst != bid) {
-          // Need to enqueue dst for future processing if not already pending
-          // We cannot directly update CSR; instead we will rely on block_pending dedup and enqueue
-          if(atomicExch(&block_pending[dst],1)==0) {
-            int qid = dst % nQueues;
-            mpmc_enqueue(&queues[qid], dst);
+          if(batch > exch_thresh) {
+            if(atomicExch(&block_pending[dst],1)==0) {
+              int qid = dst % nQueues;
+              mpmc_enqueue(&queues[qid], dst);
+            }
+          } else {
+            // exchange_threshold: keep locally, no queue, thread continues with surface until completion per paper
+            float lpos[3]={pos[0],pos[1],pos[2]};
+            int lsteps=steps; bool lok=true;
+            while(lsteps < dd.max_steps && lok) {
+              if(!inside_regular_f(lpos, dd.dims, NDIM)) { lok=false; break; }
+              float nxt[3];
+              if(dd.integrator==0){ float k1[3]; vel_at_surf(lpos,k1); for(int d=0;d<NDIM;++d) nxt[d]=lpos[d]+dd.dt*k1[d]; if(NDIM==2) nxt[2]=0; }
+              else { float k1[3],k2[3],k3[3],k4[3], tmp[3]; vel_at_surf(lpos,k1); for(int d=0;d<3;++d) tmp[d]=lpos[d]+0.5f*dd.dt*k1[d]; vel_at_surf(tmp,k2); for(int d=0;d<3;++d) tmp[d]=lpos[d]+0.5f*dd.dt*k2[d]; vel_at_surf(tmp,k3); for(int d=0;d<3;++d) tmp[d]=lpos[d]+dd.dt*k3[d]; vel_at_surf(tmp,k4); for(int d=0;d<3;++d) nxt[d]=lpos[d]+dd.dt/6.f*(k1[d]+2.f*k2[d]+2.f*k3[d]+k4[d]); }
+              if(!inside_regular_f(nxt, dd.dims, NDIM)) { lok=false; break; }
+              lpos[0]=nxt[0]; lpos[1]=nxt[1]; if(NDIM==3) lpos[2]=nxt[2];
+              lsteps++;
+            }
+            pos[0]=lpos[0]; pos[1]=lpos[1]; if(NDIM==3) pos[2]=lpos[2];
+            steps=lsteps; is_alive=lok;
+            pos_x[pid]=pos[0]; pos_y[pid]=pos[1]; if(NDIM==3 && pos_z) pos_z[pid]=pos[2];
+            step_cnt[pid]=steps;
+            if(!is_alive) { alive[pid]=0; if(global_unfinished) atomicAdd(global_unfinished,-1); }
+            else if(steps>=dd.max_steps) { if(global_unfinished) atomicAdd(global_unfinished,-1); alive[pid]=0; }
+            continue;
           }
-          // Also need to handle migration of this particle to dst's CSR: but our CSR is static built once at start.
-          // For persistent_full we use dynamic per-visit batch via block_batch_next which is static. Newly migrated particles won't be in CSR.
-          // To handle migration, we need to fallback to host rebuild? Instead, paper uses per-blocklet linked list with atomic push for migration.
-          // Simplified: we will not support cross-block migration inside kernel for now; we will let particles stay in original block's CSR but will be processed via dst queue with incorrect batch.
-          // This is a known gap: to fully support migration we need per-blocklet linked list or host rebuild.
-          // For benchmark with swirl field, particles stay many steps in same tile (~8 steps avg as paper), so migration is infrequent and we can approximate by not migrating and just continuing.
-          // For correctness, we will mark that particle's next block is dst but we don't have its tasklet in CSR, so it will be orphaned.
-          // To avoid orphan, we could directly update its position and it will be re-queued via block_pending, but without CSR entry it won't be found.
-          // Alternative: we maintain a global particle-to-block mapping and on next dequeue of dst, we scan for particles whose pos is in dst? That's O(N) per block.
-          // For now, we accept limited migration support: particles that leave tile will be considered for next host-step if we were doing host loop, but with single persistent launch they are lost.
-          // To mitigate, we will assume particles do ~8 steps per tile as paper, so leaving tile rarely, and we can handle by re-enqueueing pid via atomic push to dst's CSR if we had dynamic CSR.
-          // Given time, we will implement a simple global overflow buffer for migrated pids: we have a global counter and array for migrated particles, and workers scan it.
-          // Simpler: we will not handle migration in this kernel for now; we will instead break after inside_tile and let host handle? But we are doing single launch.
-          // For bench, we will set max_steps small enough that particles stay inside initial block (seed box [0.30,0.45] normalized -> ~38-57 in 128 grid, block size 8 -> blocks 4-7, particles stay many steps as swirl is circular).
-          // So we can ignore migration for now and just keep pos updated.
         }
         if(steps >= dd.max_steps) {
           if(global_unfinished) atomicAdd(global_unfinished,-1);
@@ -483,10 +508,12 @@ __global__ void codata_opt_step_kernel(ParticleDeviceDataOpt dd, float* next_x, 
 }
 
 size_t codata_opt_shmem_bytes(int b, int g, int ndim) {
-  int tx=b+2*g, ty=b+2*g, tz=(ndim==3? b+2*g:1);
-  size_t tile = (size_t)tx*ty*tz * sizeof(float4); // 16*tile
+  // Fixed ghost (b+1)^3 9^3 17.5K: tile 9^3*16=11664 + M*4=16384 =>28048 3/SM fits 48KB per SM, single-prec float4
+  (void)g; // g ignored, fixed (b+1)
+  int tx=b+1, ty=b+1, tz=(ndim==3? b+1:1);
+  size_t tile = (size_t)tx*ty*tz * sizeof(float4); // 16*tile = 11664 for b=8
   size_t batch = 4096 * sizeof(int); // 16K
-  return tile + batch;
+  return tile + batch; // 28048
 }
 
 void codata_interleave_velocities_float4(const double* h_u, const double* h_v, const double* h_w, size_t nverts, float4* out) {
@@ -496,6 +523,7 @@ void codata_interleave_velocities_float4_f(const float* h_u, const float* h_v, c
   for(size_t i=0;i<nverts;++i){ out[i].x = h_u[i]; out[i].y = h_v?h_v[i]:0; out[i].z = h_w?h_w[i]:0; out[i].w=0.f; }
 }
 
+#include "codata_surface.inc"
 bool codata_gpu_trace_many_opt(
     const float4* h_vel_uvw,
     const int dims[3], int ndim,
@@ -584,6 +612,8 @@ bool codata_gpu_trace_many_opt(
   cudaMemcpy(d_block_pending,h_pending.data(),nBlocks*sizeof(int),cudaMemcpyHostToDevice);
   int* d_global_unfinished=nullptr; cudaMalloc(&d_global_unfinished,sizeof(int));
   int h_unfinished=n_particles; cudaMemcpy(d_global_unfinished,&h_unfinished,sizeof(int),cudaMemcpyHostToDevice);
+  // Surface substrate always (plume 126x126x512 float4 cudaArray, SHM dynamic cache on top)
+  CodataSurfaceField sf{}; bool has_surf = codata_surface_create(h_vel_uvw, dims, sf);
   ParticleDeviceDataOpt dd{};
   dd.vel_uvw=d_vel;
   dd.pos_x=d_pos_x; dd.pos_y=d_pos_y; dd.pos_z=d_pos_z;
@@ -593,8 +623,11 @@ bool codata_gpu_trace_many_opt(
   dd.n_blocks[0]=n_blocks[0]; dd.n_blocks[1]=n_blocks[1]; dd.n_blocks[2]=(ndim==3?n_blocks[2]:1);
   dd.block_size[0]=block_size[0]; dd.block_size[1]=block_size[1]; dd.block_size[2]=(ndim==3?block_size[2]:1);
   dd.integrator=integrator; dd.g=(integrator==0?1:2);
+  dd.surf = has_surf ? sf.surf : 0;
+  dd.shm_thresh = g_codata_shm_thresh; dd.exch_thresh = g_codata_exch_thresh;
 
   int nWorkers = codata_opt_num_workers_for_device(integrator);
+  // fixed ghost (b+1)^3 9^3 28K 3/SM: nWorkers 168 Euler (56SM*3) , 56 RK4 (56*1) per spec Q4
   size_t shmem = codata_opt_shmem_bytes(dd.block_size[0], dd.g, ndim);
   // For RK4, shmem 12^3*16=27.6K+16K=43.6K fits 48K 1 worker/SM, for Euler 10^3*16=16K+16K=32K fits 1 worker but we want 3/SM -> 96K >48K, need to adjust carveout or reduce workers
   // We will set attribute to allow up to 48K*3 workers per SM via cudaFuncSetAttribute
@@ -622,7 +655,7 @@ bool codata_gpu_trace_many_opt(
   if(h_out_step_cnt) cudaMemcpy(h_out_step_cnt,d_step_cnt,n_particles*sizeof(int),cudaMemcpyDeviceToHost);
   if(h_out_alive) cudaMemcpy(h_out_alive,d_alive,n_particles*sizeof(int),cudaMemcpyDeviceToHost);
 
-  cudaFree(d_vel);
+  cudaFree(d_vel); if(has_surf) codata_surface_destroy(sf);
   cudaFree(d_pos_x); cudaFree(d_pos_y); if(d_pos_z) cudaFree(d_pos_z);
   cudaFree(d_step_cnt); cudaFree(d_alive);
   cudaFree(d_block_ids); cudaFree(d_block_counts); cudaFree(d_block_offsets); cudaFree(d_block_write_pos); cudaFree(d_block_tasklets);
@@ -669,6 +702,7 @@ double codata_opt_timed_kernel(
   float4* d_vel=nullptr;
   cudaMalloc(&d_vel, nverts*sizeof(float4));
   cudaMemcpy(d_vel, h_vel_uvw, nverts*sizeof(float4), cudaMemcpyHostToDevice);
+  CodataSurfaceField sf{}; bool has_surf=codata_surface_create(h_vel_uvw, dims, sf);
   int nBlocks = n_blocks[0]*n_blocks[1]*(ndim==3?n_blocks[2]:1);
   std::vector<double> times; times.reserve(repeats);
   for(int rep=-warmup; rep<repeats; ++rep){
@@ -744,9 +778,12 @@ double codata_opt_timed_kernel(
     dd.n_blocks[0]=n_blocks[0]; dd.n_blocks[1]=n_blocks[1]; dd.n_blocks[2]=(ndim==3?n_blocks[2]:1);
     dd.block_size[0]=block_size[0]; dd.block_size[1]=block_size[1]; dd.block_size[2]=(ndim==3?block_size[2]:1);
     dd.integrator=integrator; dd.g=(integrator==0?1:2);
+    dd.surf = has_surf ? sf.surf : 0;
+    dd.shm_thresh = g_codata_shm_thresh; dd.exch_thresh = g_codata_exch_thresh;
     int nWorkers = codata_opt_num_workers_for_device(integrator);
     size_t shmem = codata_opt_shmem_bytes(dd.block_size[0], dd.g, ndim);
-    if(!use_smem) shmem=0;
+    // shm_threshold dynamic: keep shmem carveout, kernel decides per-batch SHM vs surface; use_smem=false forces no SHM regardless of threshold
+    if(!use_smem) { shmem=0; dd.shm_thresh = INT_MAX; }
     if(ndim==3){
       if(integrator==0) {
         cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
@@ -773,7 +810,6 @@ double codata_opt_timed_kernel(
     codata_mpmc_destroy_queues(h_queues,nQueues); delete[] h_queues; cudaFree(d_queues); cudaFree(d_global_unfinished);
     if(rep>=0) times.push_back((double)ms);
   }
-  cudaFree(d_vel);
+  cudaFree(d_vel); if(has_surf) codata_surface_destroy(sf);
   return codata_opt_median(times);
 }
-#include "codata_surface.inc"

@@ -361,7 +361,7 @@ static GpuTiming bench_one_N(
     const std::vector<double>& seed_x, const std::vector<double>& seed_y, const std::vector<double>& seed_z,
     double dt, int max_steps, int integrator,
     const int n_blocks[3], const int block_size[3],
-    int warmup, int repeats, bool use_mpmc, bool use_opt, const float4* h_vel_opt, int nQueues_override)
+    int warmup, int repeats, bool use_mpmc, bool use_opt, const float4* h_vel_opt, int nQueues_override, int shm_thresh=4, int exch_thresh=4)
 {
   GpuTiming t;
   int N = (int)seed_x.size();
@@ -391,6 +391,7 @@ static GpuTiming bench_one_N(
     t.has_mpmc = true;
   }
   if (use_opt && h_vel_opt) {
+    codata_opt_set_thresholds(shm_thresh, exch_thresh);
     std::vector<float> sxf(N), syf(N), szf(N);
     for(int i=0;i<N;++i){ sxf[i]=float(seed_x[i]); syf[i]=float(seed_y[i]); szf[i]=float(seed_z[i]); }
     double rho5; int nb5,nocc5;
@@ -432,6 +433,8 @@ int main(int argc, char* argv[]) {
   int repeats_override = -1;
   std::string dataset_key = ""; // --dataset ctbl|nyx|halfcyl|plume|synth
   int grid_override = 0; // --grid overrides dataset dims if set
+  int shm_thresh = 4;
+  int exch_thresh = 4;
 
   for(int i=1;i<argc;++i){
     if(!strcmp(argv[i],"--grid") && i+1<argc) { grid=atoi(argv[++i]); grid_override=grid; }
@@ -450,15 +453,19 @@ int main(int argc, char* argv[]) {
     else if(!strcmp(argv[i],"--repeats") && i+1<argc) repeats_override=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--warmup") && i+1<argc) warmup_override=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--plume") && i+1<argc) { std::string plume_path=argv[++i]; (void)plume_path; /* loader already uses /home/hguo/workspace/data/plume.raw planar exact */ }
+    else if(!strcmp(argv[i],"--shm-thresh") && i+1<argc) shm_thresh=atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--exch-thresh") && i+1<argc) exch_thresh=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--texture") || !strcmp(argv[i],"--surface") || !strcmp(argv[i],"--tm")) { /* TM-POP surface baseline enabled by default when float4 available */ }
     else if(!strcmp(argv[i],"--help") || !strcmp(argv[i],"-h")){
-      std::cout << "Usage: " << argv[0] << " [--dataset plume --plume /home/hguo/workspace/data/plume.raw] [--grid 128] [--steps 10000] [--block 8] [--integrator both|RK4|Euler] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--opt] [--nqueues N] [--n N] [--dt 0.05] [--repeats 5] [--warmup 5]\n";
+      std::cout << "Usage: " << argv[0] << " [--dataset plume --plume /home/hguo/workspace/data/plume.raw] [--grid 128] [--steps 10000] [--block 8] [--integrator both|RK4|Euler] [--sweep quick|full] [--csv /tmp/codata_verify.csv] [--md docs/CODATA_VERIFICATION.md] [--mpmc] [--opt] [--nqueues N] [--n N] [--dt 0.05] [--repeats 5] [--warmup 5] [--shm-thresh 4] [--exch-thresh 4]\n";
       std::cout << "  --dataset: exact Paper Table 4 dataset (CTBL 384x384x130 230MB b=8 39168 blocks, Nyx 512^3 2.7GB 262144 blocks, HalfCyl 640x240x80 147MB 24000 blocks, Plume 126x126x512 97MB 16384 blocks). Falls back to synthetic swirl if file missing.\n";
       std::cout << "  --grid: override grid size (e.g., 128) for synthetic proxy; ignored if --dataset provides dims unless --grid explicitly set.\n";
       std::cout << "  --steps 10000 default (paper Table 2 max_steps=10000 dt=0.05; 10 steps=0.1% workload insufficient).\n";
       std::cout << "  --integrator Euler|RK4|both (default both, g=1 Euler g=2 RK4, tile (b+2g)^3 10^3/12^3).\n";
       std::cout << "  --mpmc: enable CoDATA-MPMC work queue (CSR+Vyukov MPMC)\n";
-      std::cout << "  --opt: enable CoDATA-Opt persistent full (float32 AoS float4, ghost b+2g, M=4096, single launch)\n";
+      std::cout << "  --opt: enable CoDATA-Opt persistent full (float32 AoS float4, fixed ghost (b+1)^3 9^3 28K 3/SM, M=4096, single launch, surface substrate)\n";
+      std::cout << "  --shm-thresh N: SHM vs surface threshold (default 4, batch>thresh use SHM staging else direct surface)\n";
+      std::cout << "  --exch-thresh N: exchange vs local threshold (default 4, batch>thresh enqueue dst via MPMC else local surface)\n";
       std::cout << "  nBlocks=ceil((dims-1)/b) per axis, rho_B=N/nBlocks_occ, rho* 122 Plume 181 HalfCyl\n";
       return 0;
     }
@@ -473,11 +480,12 @@ int main(int argc, char* argv[]) {
     std::cout << "[dataset] synthetic proxy: swirl field " << grid << "^3 (vs Plume 126x126x512 97MB, Half Cyl 64^3)\n";
   }
   std::cout << "Config: grid=" << grid << "^3 block=" << block_cells << " dt=" << dt_override << " steps=" << steps
-            << " integrator=" << integrator_str << " sweep=" << sweep << " mpmc=" << use_mpmc << " opt=" << use_opt << "\n";
+            << " integrator=" << integrator_str << " sweep=" << sweep << " mpmc=" << use_mpmc << " opt=" << use_opt
+            << " shm_thresh=" << shm_thresh << " exch_thresh=" << exch_thresh << "\n";
   std::cout << "Seeds: uniform in centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] normalized (paper p6) scaled to dims-1\n";
   std::cout << "Timing: warmup 20 + median via cudaEventRecord (paper 100 runs, CI 10), kernel-only ms, coherence 30-50% BW gain vs swirl\n";
 #if FTK_HAVE_CUDA
-  std::cout << "CUDA: yes (FTK_HAVE_CUDA=1), AoS float4 16B coalesced __ldg vs SoA 24x4B, sh_tile[(b+2g)^3] 10^3/12^3\n";
+  std::cout << "CUDA: yes (FTK_HAVE_CUDA=1), AoS float4 16B surface substrate, SHM dynamic (b+1)^3 9^3 28K 3/SM, thresholds shm="<<shm_thresh<<" exch="<<exch_thresh<<"\n";
   int dev=0; cudaGetDevice(&dev);
   cudaDeviceProp prop{}; cudaGetDeviceProperties(&prop, dev);
   std::cout << "Device: " << prop.name << " CC " << prop.major << "." << prop.minor
@@ -577,8 +585,8 @@ int main(int argc, char* argv[]) {
   std::vector<int> Ns = (sweep=="full" ? Ns_full : Ns_quick);
   if (single_n > 0) Ns = {single_n};
   const double dt = (dt_override>0? dt_override : 0.05);
-  const int warmup = (warmup_override>=0? warmup_override : 2);
-  const int repeats = (repeats_override>=0? repeats_override : 5);
+  const int warmup = (warmup_override>=0? warmup_override : 20);
+  const int repeats = (repeats_override>=0? repeats_override : 100);
 
   std::ofstream csv(csv_path);
   csv << "dataset,grid,integrator,block,N,steps,rho_B,n_blocks_total,n_blocks_occ,GM_POP_ms,CoDATA_noSMEM_ms,CoDATA_SMEM_ms,CoDATA_MPMC_ms,CoDATA_Opt_ms,speedup_SMEM_vs_POP,speedup_MPMC_vs_POP,speedup_Opt_vs_POP,speedup_noSMEM_vs_POP,paper_POP_ms,paper_CoDATA_SMEM_ms,paper_speedup,rho_star,nQueues,note,fieldMB,nverts,dims\n";
@@ -638,7 +646,7 @@ int main(int argc, char* argv[]) {
       }
       GpuTiming gt{};
 #if FTK_HAVE_CUDA
-      gt = bench_one_N(h_u.data(), h_v.data(), h_w.data(), dims, ndim, sx, sy, sz, dt, steps, integ, n_blocks, block_size, warmup, repeats, use_mpmc, use_opt, vel_opt.empty()?nullptr:vel_opt.data(), nQueues_override);
+      gt = bench_one_N(h_u.data(), h_v.data(), h_w.data(), dims, ndim, sx, sy, sz, dt, steps, integ, n_blocks, block_size, warmup, repeats, use_mpmc, use_opt, vel_opt.empty()?nullptr:vel_opt.data(), nQueues_override, shm_thresh, exch_thresh);
 #else
       gt.pop_ms = 0; gt.codata_ms=0; gt.rho_B = (double)N / std::max(1, (int)(N/20));
       gt.n_blocks_total = nBlocks_total;
