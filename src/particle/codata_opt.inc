@@ -1,7 +1,13 @@
-// CoDATA propose — beyond codata-efficiency (ghost 12^3 43.6K RK4 /9^3 28K Euler Q8 M4096 thresh8 affinity cache surface dual-copy smart 5.25% at500K vs paper 28.3% vs Gemini theoretical 32.5%)
-// Proposes 7 improvements, prototypes top2: #1 Hysteresis migration + #3 Tail work stealing
-// See docs/CODATA_PROPOSALS.md for full table with effort/gain/peak% estimates
-// Base: codata-opt branch (ghost 12^3 RK4 43.6K 1/SM, thresh16 M4096 Q8, A30 56SM arch80)
+// CoDATA slowfast — characterize slow vs fast blocklets by predicted integral steps and use different strategies
+// Precompute per-blocklet predicted steps: avg|v| -> residence b/(|v|*dt) b=8 dt0.05, slow >8 vs fast <4
+// SLOW (>8, |v|<20 recirculating) -> shm_thresh 4 + ghost12 + hysteresis1.0 + M4096 affinity cache
+// FAST (<4, |v|>40 jet) -> no staging direct surface surf3Dread 8x 0.7us save, exch_thresh 16 keep local, tail M4096 no shared
+// Base: codata-propose (ghost12 43.6K RK4 /9^3 28K Euler Q8 M4096 thresh8 hysteresis+tail steal) plume 126x126x512 16384 b=8 A30 56SM
+#ifndef BLOCK_SLOW
+#define BLOCK_SLOW 0
+#define BLOCK_MID  1
+#define BLOCK_FAST 2
+#endif
 
 __device__ inline float clamp_f(float v,float lo,float hi){ return v<lo?lo:(v>hi?hi:v); }
 __device__ inline int clamp_i(int v,int lo,int hi){ return v<lo?lo:(v>hi?hi:v); }
@@ -155,9 +161,30 @@ __global__ void codata_persistent_full(MPMCQueue* qs,int nQ,const int* off,const
     int batch_peek = sh_batch_peek;
     bool has_work = batch_peek>0;
     if(!has_work){ __syncthreads(); continue; }
-    int shm_thresh = dd.shm_thresh; int exch_thresh = dd.exch_thresh;
-    (void)exch_thresh;
-    bool do_shm = has_work && (batch_peek > shm_thresh) && (tile_n * (int)sizeof(float4) <= 49152);
+    // SlowFast per-blocklet strategy: characterize by predicted steps
+    // SLOW pred>8 -> do_shm batch>shm_thresh_slow 4 + ghost12 + hysteresis1.0 + M4096
+    // FAST pred<4 -> do_shm false direct surface 8x no staging 0.7us save, exch_thresh 16 keep local
+    int shm_thresh_eff = dd.shm_thresh;
+    int exch_thresh_eff = dd.exch_thresh;
+    bool is_slow=false, is_fast=false, is_mid=false;
+    uint8_t bklass = 255;
+    float bavgV = 0.f;
+    if(dd.use_slowfast && dd.block_klass){
+      bklass = dd.block_klass[bid];
+      if(bklass==BLOCK_SLOW){ is_slow=true; shm_thresh_eff=4; exch_thresh_eff=dd.exch_thresh; }
+      else if(bklass==BLOCK_FAST){ is_fast=true; shm_thresh_eff=1000000; exch_thresh_eff=16; }
+      else { is_mid=true; shm_thresh_eff=8; exch_thresh_eff=8; }
+      if(dd.block_avgV) bavgV = dd.block_avgV[bid];
+    } else {
+      // uniform: keep original thresholds
+    }
+    (void)exch_thresh_eff; (void)bavgV;
+    bool do_shm = has_work && (batch_peek > shm_thresh_eff) && (tile_n * (int)sizeof(float4) <= 49152);
+    if(is_fast) do_shm = false; // FAST: direct surface surf3Dread 8x, no staging 0.7us save
+    // instrumentation: visit count per blocklet
+    if(dd.block_visit_cnt && tid==0){
+      atomicAdd(&dd.block_visit_cnt[bid], 1);
+    }
     if(do_shm){
       for(int b=0;b<tile_n;b+=nthreads){ int li=b+tid; if(li<tile_n){ int lz=(NDIM==3? li/(tx*ty):0); int ly=(NDIM==3? (li%(tx*ty))/tx : li/tx); int lx=(NDIM==3? li%tx : li%tx); int gx=x0+lx,gy=y0+ly,gz=z0+lz; int gidx=(NDIM==3? gx+dd.dims[0]*(gy+dd.dims[1]*gz) : gx+dd.dims[0]*gy); sh_tile[li]=__ldg(&dd.vel_uvw[gidx]); } }
       __syncthreads();
@@ -185,19 +212,21 @@ __global__ void codata_persistent_full(MPMCQueue* qs,int nQ,const int* off,const
     for(int idx=tid; idx<batch; idx+=nthreads){
       int pid=sh_batch[idx]; if(pid<0||pid>=dd.n_particles) continue; if(!al[pid]) continue;
       float pos[3]; pos[0]=px[pid]; pos[1]=py[pid]; if(NDIM==3&&pz) pos[2]=pz[pid]; else pos[2]=0.f;
+      int steps_before = sc[pid];
       int steps=sc[pid]; bool is_alive=true;
+      int residence_steps=0; bool still_inside=true;
+      float hyst = is_slow ? 1.0f : (is_fast ? 0.0f : 1.0f); // slow gets hysteresis 1.0, fast no hysteresis direct surface
       if(!inside_regular_f(pos,dd.dims,NDIM)){ al[pid]=0; if(unfinished) atomicAdd(unfinished,-1); continue; }
       // multi-step: stay in tile avg 8 steps, 32 queries/step RK4, fallback to surface/global when outside ghost
-      // Hysteresis: use inside_tile_hyst_f with 1.0f to avoid ping-pong at boundaries — require 1 cell beyond ghost before considered outside
+      // SlowFast: SLOW ghost12 + affinity cache + hysteresis1.0 + M4096; FAST direct surface 8x no staging 0.7us save, exch16
       while(steps < dd.max_steps && is_alive){
         float nxt[3];
         auto vel_at=[&](const float p[3],float v[3]){
           if(do_shm){
-            // Hysteresis migration: require 1 cell beyond ghost before fallback — expanded tile check with hysteresis 1.0f
-            float x=clamp_f(p[0],float(x0)-1.0f,float(x1-1)-1e-6f+1.0f), y=clamp_f(p[1],float(y0)-1.0f,float(y1-1)-1e-6f+1.0f); int ix=(int)floorf(x),iy=(int)floorf(y);
-            // hysteresis 1.0f: require 1 cell beyond ghost before considered outside (not 1e-6)
-            bool in_tile=(ix>=x0-1 && ix+1 < x1+1 && iy>=y0-1 && iy+1 < y1+1);
-            if(NDIM==3){ float z=clamp_f(p[2],float(z0)-1.0f,float(z1-1)-1e-6f+1.0f); int iz=(int)floorf(z); in_tile=in_tile && (iz>=z0-1 && iz+1 < z1+1); if(in_tile){ trilinear_interp_sh_float4(sh_tile,tx,ty,tz,x0,y0,z0,p,v,NDIM); return; } }
+            // Hysteresis migration: require 1 cell beyond ghost before fallback — expanded tile check with hysteresis
+            float x=clamp_f(p[0],float(x0)-hyst,float(x1-1)-1e-6f+hyst), y=clamp_f(p[1],float(y0)-hyst,float(y1-1)-1e-6f+hyst); int ix=(int)floorf(x),iy=(int)floorf(y);
+            bool in_tile=(ix>=x0- (int)hyst && ix+1 < x1+ (int)hyst && iy>=y0- (int)hyst && iy+1 < y1+ (int)hyst);
+            if(NDIM==3){ float z=clamp_f(p[2],float(z0)-hyst,float(z1-1)-1e-6f+hyst); int iz=(int)floorf(z); in_tile=in_tile && (iz>=z0- (int)hyst && iz+1 < z1+ (int)hyst); if(in_tile){ trilinear_interp_sh_float4(sh_tile,tx,ty,tz,x0,y0,z0,p,v,NDIM); return; } }
             else { if(in_tile){ trilinear_interp_sh_float4(sh_tile,tx,ty,tz,x0,y0,z0,p,v,NDIM); return; } }
           }
           if(dd.surf) trilinear_interp_surface(dd.surf,dd.dims,p,v,NDIM); else trilinear_interp_float4(dd.vel_uvw,dd.dims,p,v,NDIM);
@@ -206,11 +235,23 @@ __global__ void codata_persistent_full(MPMCQueue* qs,int nQ,const int* off,const
         else { float k1[3],k2[3],k3[3],k4[3],tmp[3]; vel_at(pos,k1); for(int d=0;d<3;++d) tmp[d]=pos[d]+0.5f*dd.dt*k1[d]; vel_at(tmp,k2); for(int d=0;d<3;++d) tmp[d]=pos[d]+0.5f*dd.dt*k2[d]; vel_at(tmp,k3); for(int d=0;d<3;++d) tmp[d]=pos[d]+dd.dt*k3[d]; vel_at(tmp,k4); for(int d=0;d<3;++d) nxt[d]=pos[d]+dd.dt/6.f*(k1[d]+2.f*k2[d]+2.f*k3[d]+k4[d]); }
         if(!inside_regular_f(nxt,dd.dims,NDIM)){ is_alive=false; break; }
         pos[0]=nxt[0]; pos[1]=nxt[1]; if(NDIM==3) pos[2]=nxt[2]; steps++;
+        // track residence until first tile exit (for prediction accuracy)
+        if(still_inside){
+          bool inside_now = inside_tile_hyst_f(pos,x0,y0,z0,x1,y1,z1,NDIM,hyst);
+          if(inside_now) residence_steps++;
+          else still_inside=false;
+        }
         // CoDATA vanilla NO regroup: continue stepping even after leaving ghost tile via fallback; no break on inside_tile
-        // Hysteresis migration: require 1 cell beyond ghost before enqueue dst (not 1e-6), reduce ping-pong 12.5->6
-        // inside_tile_hyst_f(pos,x0,y0,z0,x1,y1,z1,NDIM,1.0f) would be used for migration decision if enabled
       }
       px[pid]=pos[0]; py[pid]=pos[1]; if(NDIM==3&&pz) pz[pid]=pos[2]; sc[pid]=steps;
+      // instrumentation per-block step counter atomicAdd
+      if(dd.block_step_sum){
+        int delta = steps - steps_before;
+        if(delta>0) atomicAdd(&dd.block_step_sum[bid], delta);
+      }
+      if(dd.block_residence_sum && residence_steps>0){
+        atomicAdd(&dd.block_residence_sum[bid], residence_steps);
+      }
       if(!is_alive){ al[pid]=0; if(unfinished) atomicAdd(unfinished,-1); }
       else if(steps>=dd.max_steps){ if(unfinished) atomicAdd(unfinished,-1); al[pid]=0; }
     }

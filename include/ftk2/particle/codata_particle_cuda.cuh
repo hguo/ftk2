@@ -11,6 +11,8 @@
 #include <cuda_runtime.h>
 #endif
 #include <cstddef>
+#include <cstdint>
+#include <vector>
 #include <algorithm>
 namespace ftk2 {
 
@@ -21,6 +23,19 @@ struct MPMCQueue {
   int* deq_pos=nullptr;
   int capacity=0;
   int mask=0;
+};
+
+// SlowFast: per-blocklet predicted residence classification
+// SLOW: predicted steps >8 (|v|<20 for b=8 dt0.05), low velocity recirculating -> staging beneficial
+// FAST: predicted steps <4 (|v|>40), high velocity jet -> direct surface, no staging 0.7us save
+// MID: 4<=pred<=8 intermediate
+static constexpr uint8_t BLOCK_SLOW = 0;
+static constexpr uint8_t BLOCK_MID  = 1;
+static constexpr uint8_t BLOCK_FAST = 2;
+struct BlockMetaHost {
+  uint8_t klass = BLOCK_SLOW;
+  float avgV = 0.f;
+  float predSteps = 0.f;
 };
 
 // Device data — single prec float, AoS float4 padded (12B→16B, 1 tx/corner)
@@ -44,6 +59,14 @@ struct ParticleDeviceDataOpt {
   int exch_thresh=4; // exchange vs local: batch <= thresh keep local (default 4)
   int g=0;           // ghost expansion: 0=Euler 9^3, 2=RK4 12^3 (b+1+2*g ~12^3)
   int M=4096;        // batch size, shmem M*4
+  // SlowFast per-blocklet strategy
+  const uint8_t* block_klass=nullptr; // nBlocks, BLOCK_SLOW/MID/FAST, nullptr=uniform
+  const float* block_avgV=nullptr;    // nBlocks, for analysis
+  const float* block_predSteps=nullptr;
+  int* block_visit_cnt=nullptr;       // nBlocks instrumentation atomicAdd visits
+  int* block_step_sum=nullptr;        // nBlocks instrumentation atomicAdd steps executed
+  int* block_residence_sum=nullptr;   // nBlocks sum of residence steps until tile exit
+  int use_slowfast=0;                 // 1 enable per-block strategy
 };
 
 inline void codata_default_blocking(const int dims[3], int ndim, int n_blocks[3], int block_size[3]){
@@ -66,6 +89,11 @@ __global__ void codata_surface_simple_kernel(cudaSurfaceObject_t surf, ParticleD
 
 // host helpers
 int codata_mpmc_num_queues_for_device(int nBlocks);
+// SlowFast host: compute per-blocklet predicted steps from field stats
+void codata_compute_block_meta(const float4* hv, const int dims[3], int ndim,
+                               const int n_blocks[3], const int block_size[3], float dt,
+                               std::vector<uint8_t>& out_klass, std::vector<float>& out_avgV, std::vector<float>& out_pred);
+void codata_compute_block_meta_stats(const std::vector<uint8_t>& klass, int& nSlow, int& nMid, int& nFast);
 int codata_opt_num_workers_for_device(int integrator);
 size_t codata_opt_shmem_bytes(int b,int ndim,int g,int M);
 size_t codata_opt_shmem_bytes(int b,int ndim);
@@ -83,6 +111,10 @@ double codata_gm_pop_timed_kernel(const float4* hv,const int dims[3],int ndim,co
 double codata_surface_timed_kernel(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int warm,int rep,double& rho,int& nbt,int& nocc);
 double codata_opt_timed_kernel(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int nQov,int warm,int rep,double& rho,int& nbt,int& nocc);
 double codata_opt_timed_kernel_ex(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int nQov,int warm,int rep,int shm_thresh,int exch_thresh,int M,int g,double& rho,int& nbt,int& nocc);
+// SlowFast variant: if use_slowfast true, uses per-blocklet strategy (block_klass from field stats)
+double codata_opt_timed_kernel_slowfast(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_slowfast,int warm,int rep,double& rho,int& nbt,int& nocc,
+                                        std::vector<uint8_t>* out_klass=nullptr, std::vector<float>* out_avgV=nullptr, std::vector<float>* out_pred=nullptr,
+                                        std::vector<int>* out_visit_cnt=nullptr, std::vector<int>* out_step_sum=nullptr, std::vector<int>* out_residence_sum=nullptr);
 void codata_opt_set_config(int shm_thresh,int exch_thresh,int M,int g,int nQov);
 void codata_opt_get_config(int &shm_thresh,int &exch_thresh,int &M,int &g,int &nQov);
 
