@@ -180,13 +180,8 @@ std::vector<ParticleTrajectory> CoDataParticleTracer::trace_many_gpu(
   const double* pw = (ndim==3 && !h_w.empty()? h_w.data(): nullptr);
   int integ = (integrator_==IntegratorType::RK4?1:0);
 
-  bool ok = codata_gpu_trace_many(
-    pu,pv,pw, dims, ndim,
-    sx.data(), sy.data(), (ndim==3? sz.data(): nullptr),
-    N, dt_, (int)max_steps_, integ,
-    n_blocks, block_size,
-    out_x.data(), out_y.data(), (ndim==3? out_z.data(): nullptr),
-    out_active.data(), use_persistent);
+  bool ok = false; // vanilla uses float4 surface path only; fallback to CPU for double legacy
+  (void)pu; (void)pv; (void)pw; (void)dims; (void)ndim; (void)sx; (void)sy; (void)sz; (void)N; (void)dt_; (void)max_steps_; (void)integ; (void)n_blocks; (void)block_size; (void)out_x; (void)out_y; (void)out_z; (void)out_active; (void)use_persistent;
 
   if(!ok){
     std::cerr << "[CoDATA GPU] trace_many returned false — fallback CPU\n";
@@ -291,10 +286,8 @@ std::vector<ParticleTrajectory> CoDataFFFTracer::trace_many_gpu_fff(
   const double* pu=h_u.data(); const double* pv=h_v.empty()?nullptr:h_v.data();
   const double* pw=(ndim==3 && !h_w.empty()? h_w.data():nullptr);
   int integ=(integrator_==IntegratorType::RK4?1:0);
-  bool ok = codata_gpu_fff_trace_many(pu,pv,pw,dims,ndim, sx.data(),sy.data(),(ndim==3?sz.data():nullptr),
-                                      N, dt_, (int)max_steps_, integ, n_blocks, block_size,
-                                      out_x.data(), out_y.data(), (ndim==3? out_z.data():nullptr),
-                                      out_active.data(), use_persistent);
+  bool ok = false; // vanilla float4 path only
+  (void)pu; (void)pv; (void)pw; (void)dims; (void)ndim; (void)sx; (void)sy; (void)sz; (void)N; (void)dt_; (void)max_steps_; (void)integ; (void)n_blocks; (void)block_size; (void)out_x; (void)out_y; (void)out_z; (void)out_active; (void)use_persistent;
   if(!ok) return trace_many_blocked(seeds);
   std::vector<ParticleTrajectory> trajs; trajs.reserve(N);
   for(int pid=0; pid<N; ++pid){
