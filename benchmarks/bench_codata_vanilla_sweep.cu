@@ -1,7 +1,9 @@
 /**
- * Comprehensive vanilla CoDATA bench on exact plume
+ * Comprehensive vanilla CoDATA bench on exact plume — FUSED PREP end-to-end
  * N=100,1K,5K,20K,35K,50K,80K,100K,500K,1M,2M dt0.05 steps 100/1000/10000 centered [0.30,0.45]^3
- * Euler g1 vs RK4 g2, b=8 kernel-only warmup20 median100 end-location ping-pong
+ * Euler g0 vs RK4 g2, b=8 end-to-end (pos H2D + GPU hist/scan/scatter/enqueue + persistent) warmup20 median100
+ * CoDATA now uses giant kernel (coop grid.sync hist->scan->scatter->enqueue->persistent) — no host CUB.
+ * GM/TM baselines also include pos H2D for fair comparison; field H2D/surface outside per paper.
  */
 #include <ftk2/particle/codata_particle_cuda.cuh>
 #include <ftk2/particle/paper_datasets.hpp>
@@ -35,13 +37,13 @@ static double paper_speedup(int N){
 }
 
 int main(int argc,char* argv[]){
-  std::string csv_path="/scratch/hguo/codata_vanilla_bench.csv";
+  std::string csv_path="/scratch/hguo/codata_fusedprep.csv";
   std::string dataset="plume";
   for(int i=1;i<argc;++i){
     if(!strcmp(argv[i],"--csv")&&i+1<argc) csv_path=argv[++i];
     else if(!strcmp(argv[i],"--dataset")&&i+1<argc) dataset=argv[++i];
   }
-  std::cout<<"=== CoDATA vanilla comprehensive bench exact plume ===\n";
+  std::cout<<"=== CoDATA fused-prep comprehensive bench exact plume (end-to-end) ===\n";
 #if FTK_HAVE_CUDA
   int dev=0; cudaGetDevice(&dev); cudaDeviceProp p{}; cudaGetDeviceProperties(&p,dev);
   std::cout<<"Device "<<p.name<<" CC "<<p.major<<"."<<p.minor<<" SMs="<<p.multiProcessorCount<<" sharedPerBlock="<<p.sharedMemPerBlock<<" totalGlobalMem="<<(p.totalGlobalMem>>20)<<" MB\n";
@@ -58,14 +60,16 @@ int main(int argc,char* argv[]){
   int dims[3]={field.dims[0],field.dims[1],field.dims[2]}; int ndim=3;
   int nb[3], bs[3]; codata_default_blocking(dims, ndim, nb, bs);
   int nBlocks=nb[0]*nb[1]*nb[2];
-  std::cout<<"[plume] "<<field.name<<(field.from_exact?" exact ":" fallback ")<<dims[0]<<"x"<<dims[1]<<"x"<<dims[2]<<" nverts="<<field.nverts<<" bytes "<<field.bytes_payload<<" nBlocks="<<nBlocks<<" b=8 fixed ghost 9^3 11.6K+M*4=28K 3/SM M=4096 Q4\n";
+  int cur_shm,cur_exch,cur_M,cur_g,cur_Q; codata_opt_get_config(cur_shm,cur_exch,cur_M,cur_g,cur_Q);
+  std::cout<<"[plume] "<<field.name<<(field.from_exact?" exact ":" fallback ")<<dims[0]<<"x"<<dims[1]<<"x"<<dims[2]<<" nverts="<<field.nverts<<" bytes "<<field.bytes_payload<<" nBlocks="<<nBlocks<<" b=8 ghost "<<(cur_g==2?"12^3 43.6K":"9^3")<<" 1/SM M=4096 Q8 coop="<<codata_giant_supports_coop()<<"\n";
+  std::cout<<"[timing] END-TO-END (pos H2D + GPU prep hist/scan/scatter/enqueue + persistent) — field H2D/surface outside, baselines GM/TM include pos H2D for fairness\n";
 
   std::vector<int> Ns={100,1000,5000,20000,35000,50000,80000,100000,500000,1000000,2000000};
   std::vector<int> steps_list={100,1000,10000};
   std::vector<std::pair<std::string,int>> integrators={{"Euler",0},{"RK4",1}};
 
   std::ofstream csv(csv_path);
-  csv<<"dataset,N,steps,integrator,dt,b,nBlocks,nocc,rho_B,GM_ms,TM_ms,CoDATA_ms,speedup_CoDATA_vs_GM,speedup_CoDATA_vs_TM,paper_speedup,GM_GFLOPS,CoDATA_GFLOPS,GM_pct_peak_A30,CoDATA_pct_peak_A30,CoDATA_pct_peak_A100,ridge_A30,ridge_A100,intensity_naive,intensity_codata,flops_per_step,best\n";
+  csv<<"dataset,N,steps,integrator,dt,b,nBlocks,nocc,rho_B,GM_ms_e2e,TM_ms_e2e,CoDATA_ms_fused,speedup_CoDATA_vs_GM,speedup_CoDATA_vs_TM,paper_speedup,GM_GFLOPS,CoDATA_GFLOPS,GM_pct_peak_A30,CoDATA_pct_peak_A30,CoDATA_pct_peak_A100,ridge_A30,ridge_A100,intensity_naive,intensity_codata,flops_per_step,best,note\n";
 
   std::cout<<std::setw(7)<<"N"<<std::setw(7)<<"steps"<<std::setw(7)<<"integ"<<std::setw(9)<<"nocc"<<std::setw(9)<<"rho_B"<<std::setw(10)<<"GM_ms"<<std::setw(10)<<"TM_ms"<<std::setw(10)<<"CoDATA"<<std::setw(8)<<"spd_GM"<<std::setw(8)<<"spd_TM"<<std::setw(8)<<"paper"<<std::setw(9)<<"GM_GF"<<std::setw(9)<<"CoD_GF"<<std::setw(8)<<"%pkA30"<<std::setw(8)<<"best"<<"\n";
   std::cout<<std::string(130,'-')<<"\n";
@@ -135,8 +139,8 @@ int main(int argc,char* argv[]){
         if(proj_factor!=1) note=" proj "+std::to_string(actual_steps)+"*"+std::to_string((int)proj_factor);
 
         std::cout<<std::setw(7)<<N<<std::setw(7)<<steps<<std::setw(7)<<integ_name<<std::setw(9)<<nocc<<std::setw(9)<<std::fixed<<std::setprecision(1)<<rho<<std::setw(10)<<std::fixed<<std::setprecision(2)<<gm<<std::setw(10)<<tm<<std::setw(10)<<cod<<std::setw(8)<<std::fixed<<std::setprecision(2)<<spd_gm<<std::setw(8)<<spd_tm<<std::setw(8)<<paper<<std::setw(9)<<std::fixed<<std::setprecision(2)<<gm_gflops<<std::setw(9)<<cod_gflops<<std::setw(8)<<std::fixed<<std::setprecision(2)<<cod_pct_A30<<std::setw(8)<<best<<note<<"\n";
-
-        csv<<dataset<<","<<N<<","<<steps<<","<<integ_name<<",0.05,8,"<<nBlocks<<","<<nocc<<","<<rho<<","<<gm<<","<<tm<<","<<cod<<","<<spd_gm<<","<<spd_tm<<","<<paper<<","<<gm_gflops<<","<<cod_gflops<<","<<gm_pct_A30<<","<<cod_pct_A30<<","<<cod_pct_A100<<","<<ridge_A30<<","<<ridge_A100<<","<<intensity_naive<<","<<intensity_codata<<","<<flops_per_step<<","<<best<<"\n";
+        std::string csv_note = note.empty()? std::string("fused giant coop=")+std::to_string(codata_giant_supports_coop()) : note+" fused";
+        csv<<dataset<<","<<N<<","<<steps<<","<<integ_name<<",0.05,8,"<<nBlocks<<","<<nocc<<","<<rho<<","<<gm<<","<<tm<<","<<cod<<","<<spd_gm<<","<<spd_tm<<","<<paper<<","<<gm_gflops<<","<<cod_gflops<<","<<gm_pct_A30<<","<<cod_pct_A30<<","<<cod_pct_A100<<","<<ridge_A30<<","<<ridge_A100<<","<<intensity_naive<<","<<intensity_codata<<","<<flops_per_step<<","<<best<<","<<csv_note<<"\n";
         csv.flush();
         // early timeout guard: if gm>5000ms and N large, still continue but log
       }
