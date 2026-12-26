@@ -228,6 +228,7 @@ __global__ void codata_persistent_full(
 
   int g = dd.g; // 1 Euler 2 RK4
   const int M = 4096;
+  int empty_spins=0;
   while (true) {
     if (global_unfinished && atomicAdd(global_unfinished,0) <= 0) break;
     int bid = mpmc_dequeue_multi(queues, nQueues, wid*7919 + tid);
@@ -235,8 +236,16 @@ __global__ void codata_persistent_full(
 #if __CUDA_ARCH__ >= 700
       __nanosleep(64);
 #endif
+      if (++empty_spins > 200) {
+        if (global_unfinished && atomicAdd(global_unfinished,0) <=0) break;
+        bool all_empty=true;
+        for(int q=0;q<nQueues;++q){ if(atomicAdd(queues[q].enq_pos,0) != atomicAdd(queues[q].deq_pos,0)) { all_empty=false; break; } }
+        if(all_empty) break;
+        empty_spins=0;
+      }
       continue;
     }
+    empty_spins=0;
     // Decode block coords — fixed ghost (b+1)^3 9^3 17.5K (float4 11.6K + M*4=28K 3/SM), b=8 plume 126x126x512
     int bx = bid % dd.n_blocks[0];
     int by = (bid / dd.n_blocks[0]) % dd.n_blocks[1];
