@@ -83,6 +83,15 @@ if(FTK_ENABLE_BENCHMARKS)
     message(STATUS "Benchmark bench_codata_endloc enabled (CoDATA endloc POP vs CoDATA final pos)")
   endif()
 
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_codata_async.cu")
+    add_executable(bench_codata_async bench_codata_async.cu)
+    target_link_libraries(bench_codata_async PRIVATE ftk2_particle ftk2)
+    target_include_directories(bench_codata_async PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+    set_target_properties(bench_codata_async PROPERTIES CXX_STANDARD 17 CUDA_STANDARD 17)
+    set_source_files_properties(bench_codata_async.cu PROPERTIES LANGUAGE CUDA)
+    message(STATUS "Benchmark bench_codata_async enabled (async staging plume 20K/50K/100K)")
+  endif()
+
   # Future benchmarks (placeholders, gated same way):
   # - bench_mpi_weak_scaling.cpp (64^3 per rank P=1..16)
   # - bench_streaming_memory.cpp (ITER 57k*16 / W7-X 48M streaming vs bulk)

@@ -1,11 +1,11 @@
 #pragma once
 /**
- * CoDATA vanilla — faithful to paper 2612.18765
+ * CoDATA vanilla — faithful to paper 2612.18765, pure-GPU live MPMC
  * Three versions only: GM-POP (__ldg global), TM-POP (surface), CoDATA vanilla
- * (pure-GPU live MPMC, NO regroup, NO host loop).
+ * (NO regroup, NO host loop).
  * Plume 126x126x512 97542144B planar → float4 surface cudaArray 130MB
- * Fixed ghost (b+1)^3 9^3 11.6K+M*4=28K 3/SM, single prec, M=4096 Q=4
- * nWorkers 168 Euler/56 RK4 (168 both if 28K fits), shm_thresh=4 exch_thresh=4
+ * Fixed ghost (b+1)^3 9^3 11.6K+M*4=28K <48KB 1/SM (both Euler/RK4 same tile, not 10^3 vs 12^3), single prec, M=4096 Q=8
+ * nWorkers 168 Euler (3/SM) / 56 RK4 (1/SM), shm_thresh=32 exch_thresh=32, block held by multiple SMs via atomic batch_next + MPMC
  */
 #if FTK_HAVE_CUDA
 #include <cuda_runtime.h>
@@ -58,6 +58,7 @@ __device__ int mpmc_dequeue(MPMCQueue* q);
 __device__ int mpmc_dequeue_multi(MPMCQueue* qs,int nQ,int seed);
 __global__ void codata_mpmc_init_seq_kernel(int* seq,int cap);
 template<int NDIM> __global__ void codata_persistent_full(MPMCQueue* qs,int nQ,const int* off,const int* cnt,int* batch_next,const int* task,ParticleDeviceDataOpt dd,float* px,float* py,float* pz,int* sc,int* al,int* pend,int* unfinished);
+template<int NDIM> __global__ void codata_persistent_full_async(MPMCQueue* qs,int nQ,const int* off,const int* cnt,int* batch_next,const int* task,ParticleDeviceDataOpt dd,float* px,float* py,float* pz,int* sc,int* al,int* pend,int* unfinished);
 __global__ void codata_gm_pop_kernel(const float4* vel, ParticleDeviceDataOpt dd, float* nx,float* ny,float* nz,int* na);
 __global__ void codata_surface_simple_kernel(cudaSurfaceObject_t surf, ParticleDeviceDataOpt dd,float* nx,float* ny,float* nz,int* na);
 #endif
@@ -79,5 +80,6 @@ void codata_surface_destroy(CodataSurfaceField& f);
 double codata_gm_pop_timed_kernel(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int warm,int rep,double& rho,int& nbt,int& nocc);
 double codata_surface_timed_kernel(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int warm,int rep,double& rho,int& nbt,int& nocc);
 double codata_opt_timed_kernel(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int nQov,int warm,int rep,double& rho,int& nbt,int& nocc);
+double codata_opt_async_timed_kernel(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int nQov,int warm,int rep,double& rho,int& nbt,int& nocc);
 
 } // ftk2
