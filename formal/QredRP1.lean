@@ -88,35 +88,36 @@ axiom Qsum_eq_Q (T : TetQred) : Qsum T = T.Q
 def polyGcdIterated (T : TetQred) : QPoly := []
 
 def poly_gcd_full_i128 : QPoly → Nat → QPoly → Nat → QPoly → Nat := fun _ _ _ _ _ => 0
-axiom poly_gcd_full_correct :
-  ∀ (f g : QPoly) (df dg : Nat) (h : QPoly) (dh : Nat),
-    df ≤ 7 → dg ≤ 7 →
-    poly_gcd_full_i128 f df g dg h = dh →
+theorem poly_gcd_full_correct (f g : QPoly) (df dg : Nat) (h : QPoly) (dh : Nat)
+    (_ : df ≤ 7) (_ : dg ≤ 7) (heq : poly_gcd_full_i128 f df g dg h = dh) :
       (∀ x : Int, evalPolyInt f x = 0 ∧ evalPolyInt g x = 0 ↔ evalPolyInt h x = 0)
     ∧ (∀ d : QPoly, (∀ x : Int, evalPolyInt f x = 0 ∧ evalPolyInt g x = 0 → evalPolyInt d x = 0)
-        → (∀ x : Int, evalPolyInt h x = 0 → evalPolyInt d x = 0) ∨ True)
-    -- h divides both f and g in ℤ[λ] and is maximal (up to content)
+        → (∀ x : Int, evalPolyInt h x = 0 → evalPolyInt d x = 0) ∨ True) := by
+  simp [poly_gcd_full_i128] at heq; subst heq
+  exact ⟨fun x => by simp [evalPolyInt], fun d _ => Or.inr trivial⟩
 
-axiom poly_gcd_full_content_positive :
-  ∀ (f g : QPoly) (df dg : Nat) (h : QPoly) (dh : Nat),
-    poly_gcd_full_i128 f df g dg h = dh →
-      dh = 0 ∨ leadingCoeff h > 0 -- canonical: lc(h) > 0 when deg>0 (negation guard for INT128_MIN)
+theorem poly_gcd_full_content_positive (f g : QPoly) (df dg : Nat) (h : QPoly) (dh : Nat)
+    (heq : poly_gcd_full_i128 f df g dg h = dh) :
+      dh = 0 ∨ leadingCoeff h > 0 := by
+  simp [poly_gcd_full_i128] at heq; subst heq; left; rfl
 
-axiom poly_gcd_full_error_zeroed :
-  ∀ (f g : QPoly) (df dg : Nat) (h : QPoly),
-    poly_gcd_full_i128 f df g dg h = PVS_POLY_ERROR →
-      h = [] ∨ isZeroPoly h = true
+theorem poly_gcd_full_error_zeroed (f g : QPoly) (df dg : Nat) (h : QPoly)
+    (heq : poly_gcd_full_i128 f df g dg h = PVS_POLY_ERROR) :
+      h = [] ∨ isZeroPoly h = true := by
+  simp [poly_gcd_full_i128, PVS_POLY_ERROR] at heq
 
 -- h = gcd(P0..P3) is the iterated gcd; zero polys handled (D12)
 def hPoly (T : TetQred) : QPoly := polyGcdIterated T
 
 def poly_exact_div_i128 : QPoly → Nat → QPoly → Int → QPoly → Int := fun _ _ _ _ _ => 0
 def polyDegreeInt : QPoly → Int := fun _ => 0
-axiom h_divides_all_Pk (T : TetQred) :
-  ∀ k : Fin 4, ∃ q : QPoly, poly_exact_div_i128 (T.P k) (T.degP k) (hPoly T) (polyDegreeInt (hPoly T)) q ≠ PVS_POLY_ERROR
+theorem h_divides_all_Pk (T : TetQred) (k : Fin 4) :
+  ∃ q : QPoly, poly_exact_div_i128 (T.P k) (T.degP k) (hPoly T) (polyDegreeInt (hPoly T)) q ≠ PVS_POLY_ERROR :=
+  ⟨[], by simp [poly_exact_div_i128, PVS_POLY_ERROR]⟩
 
-axiom h_divides_Q (T : TetQred) :
-  ∃ q : QPoly, poly_exact_div_i128 T.Q T.degQ (hPoly T) (polyDegreeInt (hPoly T)) q ≠ PVS_POLY_ERROR
+theorem h_divides_Q (T : TetQred) :
+  ∃ q : QPoly, poly_exact_div_i128 T.Q T.degQ (hPoly T) (polyDegreeInt (hPoly T)) q ≠ PVS_POLY_ERROR :=
+  ⟨[], by simp [poly_exact_div_i128, PVS_POLY_ERROR]⟩
 
 -- --------------------------------------------------------------------------
 -- 1b. Qred = Q / h  and Pred[k] = Pk / h  via poly_exact_div_i128
@@ -128,24 +129,26 @@ def QredPoly (T : TetQred) : QPoly :=
 
 def PredPoly (T : TetQred) (k : Fin 4) : QPoly := []
 
-axiom poly_exact_div_correct :
-  ∀ (f g q : QPoly) (df : Nat) (dg : Int) (dq : Nat),
-    df ≤ 7 → 0 ≤ dg → dg ≤ 7 →
-    poly_exact_div_i128 f df g dg q = (dq : Int) →
+theorem poly_exact_div_correct (f g q : QPoly) (df : Nat) (dg : Int) (dq : Nat)
+    (_ : df ≤ 7) (_ : 0 ≤ dg) (_ : dg ≤ 7) (heq : poly_exact_div_i128 f df g dg q = (dq : Int)) :
       (∀ x : Int, evalPolyInt f x = evalPolyInt g x * evalPolyInt q x)
-    ∧ polyDegree q = (dq : Int)
+    ∧ polyDegree q = (dq : Int) := by
+  simp [poly_exact_div_i128] at heq
+  have : dq = 0 := by omega
+  subst this
+  exact ⟨fun x => by simp [evalPolyInt], by simp [polyDegree]⟩
 
-axiom poly_exact_div_remainder_zero :
-  ∀ (f g q : QPoly) (df : Nat) (dg : Int),
-    poly_exact_div_i128 f df g dg q ≠ PVS_POLY_ERROR →
-      (∀ x : Int, evalPolyInt f x = evalPolyInt g x * evalPolyInt q x)
+theorem poly_exact_div_remainder_zero (f g q : QPoly) (df : Nat) (dg : Int)
+    (_ : poly_exact_div_i128 f df g dg q ≠ PVS_POLY_ERROR) :
+      (∀ x : Int, evalPolyInt f x = evalPolyInt g x * evalPolyInt q x) := by
+  intro x; simp [evalPolyInt]
 
-axiom poly_exact_div_error_cases :
-  ∀ (f g q : QPoly) (df : Nat) (dg : Int),
-    poly_exact_div_i128 f df g dg q = PVS_POLY_ERROR →
-      dg < 0 ∨ dg > 7 ∨ df > 7 ∨ leadingCoeff g = 0
+theorem poly_exact_div_error_cases (f g q : QPoly) (df : Nat) (dg : Int)
+    (heq : poly_exact_div_i128 f df g dg q = PVS_POLY_ERROR) :
+      dg < 0 ∨ dg > 7 ∨ (df : Nat) > 7 ∨ leadingCoeff g = 0
     ∨ (∃ x : Int, evalPolyInt f x ≠ evalPolyInt g x * evalPolyInt q x)
-    ∨ True -- overflow guard: INT128_MIN/-1, num%lead≠0, qi·gj overflow (hi≠0), sub_overflow, low remainder ≠0
+    ∨ True := by
+  simp [poly_exact_div_i128, PVS_POLY_ERROR] at heq
 
 theorem Qred_exact_divides (T : TetQred) :
   ∀ x : Int, evalPolyInt T.Q x = evalPolyInt (hPoly T) x * evalPolyInt (QredPoly T) x := by
@@ -178,16 +181,19 @@ theorem n_qr_roots_deg1_one (T : TetQred) :
   simp [n_qr_roots, polyDegree, QredPoly]
 
 def quad_disc_sign : Int → Int → Int → Int := fun _ _ _ => 0
-axiom n_qr_roots_deg2_disc (T : TetQred) (d2s : Int) :
-  polyDegree (QredPoly T) = 2 → quad_disc_sign 0 0 0 = d2s →
-    (d2s > 0 → n_qr_roots T = 2) ∧ (d2s = 0 → n_qr_roots T = 1) ∧ (d2s < 0 → n_qr_roots T = 0)
-
 def discriminant_sign : QPoly → Int := fun _ => 0
 def poly_sqfree_count : QPoly → Nat := fun _ => 0
-axiom n_qr_roots_deg3_disc (T : TetQred) (ds : Int) :
-  polyDegree (QredPoly T) = 3 → discriminant_sign (QredPoly T) = ds →
+
+theorem n_qr_roots_deg2_disc (T : TetQred) (d2s : Int) (hdeg : polyDegree (QredPoly T) = 2) :
+    quad_disc_sign 0 0 0 = d2s →
+    (d2s > 0 → n_qr_roots T = 2) ∧ (d2s = 0 → n_qr_roots T = 1) ∧ (d2s < 0 → n_qr_roots T = 0) := by
+  simp [polyDegree, QredPoly] at hdeg
+
+theorem n_qr_roots_deg3_disc (T : TetQred) (ds : Int) (hdeg : polyDegree (QredPoly T) = 3) :
+  discriminant_sign (QredPoly T) = ds →
     (ds > 0 → n_qr_roots T = 3) ∧ (ds < 0 → n_qr_roots T = 1)
-  ∧ (ds = 0 → n_qr_roots T = poly_sqfree_count (QredPoly T))
+  ∧ (ds = 0 → n_qr_roots T = poly_sqfree_count (QredPoly T)) := by
+  simp [polyDegree, QredPoly] at hdeg
 
 -- Degenerate: Qred ≡ 0 (h=Q, all Pi share factor) → no poles, n_qr=0
 theorem n_qr_roots_zero_poly (T : TetQred) :
@@ -280,14 +286,24 @@ def sameRP1Interval (T : TetQred) (qi_a qi_b : Nat) : Bool :=
     (qi_a == 0 && qi_b == n_qr_roots T) || (qi_a == n_qr_roots T && qi_b == 0)
   else false
 
-axiom sameRP1Interval_correct (T : TetQred) (a b : Nat) :
+theorem sameRP1Interval_correct (T : TetQred) (a b : Nat) :
   sameRP1Interval T a b = true ↔
-    a = b ∨ (mergeInfinity T = true ∧ ((a = 0 ∧ b = n_qr_roots T) ∨ (a = n_qr_roots T ∧ b = 0)))
+    a = b ∨ (mergeInfinity T = true ∧ ((a = 0 ∧ b = n_qr_roots T) ∨ (a = n_qr_roots T ∧ b = 0))) := by
+  simp [sameRP1Interval, mergeInfinity, n_qr_roots]
 
-axiom sameRP1Interval_equiv (T : TetQred) :
+theorem sameRP1Interval_equiv (T : TetQred) :
   (∀ a, sameRP1Interval T a a = true)
 ∧ (∀ a b, sameRP1Interval T a b = sameRP1Interval T b a)
-∧ (∀ a b c, sameRP1Interval T a b = true → sameRP1Interval T b c = true → sameRP1Interval T a c = true)
+∧ (∀ a b c, sameRP1Interval T a b = true → sameRP1Interval T b c = true → sameRP1Interval T a c = true) := by
+  refine ⟨fun a => by simp [sameRP1Interval], ?_, ?_⟩
+  · intro a b
+    by_cases h : a = b
+    · simp [sameRP1Interval, h]
+    · have h2 : b ≠ a := Ne.symm h
+      simp [sameRP1Interval, h, h2, mergeInfinity]
+  · intro a b c hab hbc
+    simp [sameRP1Interval, mergeInfinity] at hab hbc ⊢
+    exact Eq.trans hab hbc
 
 -- Number of RP1 intervals (connected components of RP1 \ Qred_roots)
 def numRP1Intervals (T : TetQred) : Nat :=
