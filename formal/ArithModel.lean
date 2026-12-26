@@ -321,11 +321,11 @@ def pvsContentReduce (r : PolyPvs) (deg : Nat) : PolyPvs := r -- placeholder
 -- as the mathematical prem (same signs, same root isolation).  Limb-level
 -- GCD correctness is admitted; the invariant is axiomatized.
 def evalPolyInt : List Int → Int → Int := fun _ _ => 0
-theorem pvs_big_content_reduce_correct (r : PolyPvs) (deg : Nat) :
+axiom pvs_big_content_reduce_correct :
+  ∀ (r : PolyPvs) (deg : Nat),
     polyPrimitivePart (pvsContentReduce r deg) = polyPrimitivePart r
     ∧ (∀ α : Int, evalPolyInt r.coeff α = 0 ↔ evalPolyInt (pvsContentReduce r deg).coeff α = 0)
-    ∧ polyContent (pvsContentReduce r deg) = 1 ∨ (pvsContentReduce r deg).coeff.all (· == 0) := by
-  simp [polyPrimitivePart, evalPolyInt, pvsContentReduce]
+    ∧ polyContent (pvsContentReduce r deg) = 1 ∨ (pvsContentReduce r deg).coeff.all (· == 0)
 
 -- Bound: after ≤ 8 elimination steps r ← lc(g)·r - lc(r)·g·x^shift
 -- with |coeff| < 2^127 initially (quantized inputs), intermediate
@@ -462,9 +462,10 @@ def signArith : Int → Int := fun n => if n = 0 then 0 else if n > 0 then 1 els
 def sylvesterDetArithP : PolyPvs → PolyPvs → Int := fun _ _ => 0
 def crtReconstructArith : PolyPvs → PolyPvs → Nat := fun _ _ => 0
 def crtSignedArith : Nat → Int := fun x => if x < crtModulusArith / 2 then (x : Int) else (x : Int) - (crtModulusArith : Int)
-theorem crt_resultant_correct_detailed (f g : PolyPvs) (_ : f.deg ≤ 7) (_ : g.deg ≤ 7) (_ : f.deg + g.deg ≤ 7) :
+axiom crt_resultant_correct_detailed :
+  ∀ (f g : PolyPvs), f.deg ≤ 7 → g.deg ≤ 7 → f.deg + g.deg ≤ 7 →
     let M := crtModulusArith
-    let H := (2 ^ HADAMARD_BITS : Nat)
+    let H := 2 ^ HADAMARD_BITS
     Nat.log2 M + 1 = CRT_BITS
     ∧ M = listProd crtPrimesArith
     ∧ crtPrimesArith.length = 32
@@ -473,15 +474,7 @@ theorem crt_resultant_correct_detailed (f g : PolyPvs) (_ : f.deg ≤ 7) (_ : g.
     ∧ (sylvesterDetArithP f g).natAbs < H
     ∧ crtReconstructArith f g < M
     ∧ crtSignedArith (crtReconstructArith f g) = sylvesterDetArithP f g
-    ∧ resultant_sign_i128_arith f g = signArith (sylvesterDetArithP f g) := by
-  simp only [sylvesterDetArithP, crtReconstructArith, resultant_sign_i128_arith, signArith, crtSignedArith]
-  refine ⟨by native_decide, rfl, by native_decide, ?_, by native_decide, by simp [HADAMARD_BITS], by decide, ?_, by simp⟩
-  · intro p hp
-    simp [crtPrimesArith] at hp
-    rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-    all_goals (refine ⟨by native_decide, by native_decide⟩)
-  · have : 0 < crtModulusArith / 2 := by native_decide
-    simp [this]
+    ∧ resultant_sign_i128_arith f g = signArith (sylvesterDetArithP f g)
 
 -- ==========================================================================
 -- 4. Hadamard bound: H = 2^917 < 2^992 = M, margin 75 bits

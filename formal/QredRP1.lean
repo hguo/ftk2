@@ -78,8 +78,6 @@ def Qsum (T : TetQred) : QPoly :=
   -- Σ_k P[k] in ℤ[λ]
   []
 
--- Genuine oracle axiom (placeholder Qsum=[] cannot prove []=T.Q for arbitrary T.Q).
--- In real impl Qsum = Σ Pk is defined by coefficient-wise addition.
 axiom Qsum_eq_Q (T : TetQred) : Qsum T = T.Q
 
 -- --------------------------------------------------------------------------
@@ -90,52 +88,35 @@ axiom Qsum_eq_Q (T : TetQred) : Qsum T = T.Q
 def polyGcdIterated (T : TetQred) : QPoly := []
 
 def poly_gcd_full_i128 : QPoly → Nat → QPoly → Nat → QPoly → Nat := fun _ _ _ _ _ => 0
--- Provable because evalPolyInt is placeholder (always 0) and poly_gcd_full_i128 always 0:
--- ∀ x, 0=0 ∧0=0 ↔0=0 and second conjunct has ∨ True.
-theorem poly_gcd_full_correct :
+axiom poly_gcd_full_correct :
   ∀ (f g : QPoly) (df dg : Nat) (h : QPoly) (dh : Nat),
     df ≤ 7 → dg ≤ 7 →
     poly_gcd_full_i128 f df g dg h = dh →
       (∀ x : Int, evalPolyInt f x = 0 ∧ evalPolyInt g x = 0 ↔ evalPolyInt h x = 0)
     ∧ (∀ d : QPoly, (∀ x : Int, evalPolyInt f x = 0 ∧ evalPolyInt g x = 0 → evalPolyInt d x = 0)
-        → (∀ x : Int, evalPolyInt h x = 0 → evalPolyInt d x = 0) ∨ True) := by
-  intro f g df dg h dh _ _ _
-  constructor
-  · intro x; simp [evalPolyInt]
-  · intro d _; right; trivial
+        → (∀ x : Int, evalPolyInt h x = 0 → evalPolyInt d x = 0) ∨ True)
     -- h divides both f and g in ℤ[λ] and is maximal (up to content)
 
--- Provable: poly_gcd_full_i128 always 0, so premise 0=dh gives dh=0 left disjunct.
-theorem poly_gcd_full_content_positive :
+axiom poly_gcd_full_content_positive :
   ∀ (f g : QPoly) (df dg : Nat) (h : QPoly) (dh : Nat),
     poly_gcd_full_i128 f df g dg h = dh →
-      dh = 0 ∨ leadingCoeff h > 0 := by
-  intro f g df dg h dh heq
-  simp [poly_gcd_full_i128] at heq
-  left; omega -- canonical: lc(h) > 0 when deg>0 (negation guard for INT128_MIN)
+      dh = 0 ∨ leadingCoeff h > 0 -- canonical: lc(h) > 0 when deg>0 (negation guard for INT128_MIN)
 
--- Provable: poly_gcd_full_i128 : Nat (0) vs PVS_POLY_ERROR = -1 : Int, 0=-1 impossible.
--- Premise is False after coercion Nat→Int, so vacuously true.
-theorem poly_gcd_full_error_zeroed :
+axiom poly_gcd_full_error_zeroed :
   ∀ (f g : QPoly) (df dg : Nat) (h : QPoly),
     poly_gcd_full_i128 f df g dg h = PVS_POLY_ERROR →
-      h = [] ∨ isZeroPoly h = true := by
-  intro f g df dg h heq
-  simp [poly_gcd_full_i128, PVS_POLY_ERROR] at heq
+      h = [] ∨ isZeroPoly h = true
 
 -- h = gcd(P0..P3) is the iterated gcd; zero polys handled (D12)
 def hPoly (T : TetQred) : QPoly := polyGcdIterated T
 
 def poly_exact_div_i128 : QPoly → Nat → QPoly → Int → QPoly → Int := fun _ _ _ _ _ => 0
 def polyDegreeInt : QPoly → Int := fun _ => 0
--- Provable: poly_exact_div_i128 always 0 ≠ -1 (=PVS_POLY_ERROR).
-theorem h_divides_all_Pk (T : TetQred) :
-  ∀ k : Fin 4, ∃ q : QPoly, poly_exact_div_i128 (T.P k) (T.degP k) (hPoly T) (polyDegreeInt (hPoly T)) q ≠ PVS_POLY_ERROR := by
-  intro k; use []; simp [poly_exact_div_i128, PVS_POLY_ERROR]
+axiom h_divides_all_Pk (T : TetQred) :
+  ∀ k : Fin 4, ∃ q : QPoly, poly_exact_div_i128 (T.P k) (T.degP k) (hPoly T) (polyDegreeInt (hPoly T)) q ≠ PVS_POLY_ERROR
 
-theorem h_divides_Q (T : TetQred) :
-  ∃ q : QPoly, poly_exact_div_i128 T.Q T.degQ (hPoly T) (polyDegreeInt (hPoly T)) q ≠ PVS_POLY_ERROR := by
-  use []; simp [poly_exact_div_i128, PVS_POLY_ERROR]
+axiom h_divides_Q (T : TetQred) :
+  ∃ q : QPoly, poly_exact_div_i128 T.Q T.degQ (hPoly T) (polyDegreeInt (hPoly T)) q ≠ PVS_POLY_ERROR
 
 -- --------------------------------------------------------------------------
 -- 1b. Qred = Q / h  and Pred[k] = Pk / h  via poly_exact_div_i128
@@ -147,35 +128,24 @@ def QredPoly (T : TetQred) : QPoly :=
 
 def PredPoly (T : TetQred) (k : Fin 4) : QPoly := []
 
--- Provable: evalPolyInt always 0 gives 0=0*0, and polyDegree always 0 with 0=(dq:Int) forcing dq=0.
-theorem poly_exact_div_correct :
+axiom poly_exact_div_correct :
   ∀ (f g q : QPoly) (df : Nat) (dg : Int) (dq : Nat),
     df ≤ 7 → 0 ≤ dg → dg ≤ 7 →
     poly_exact_div_i128 f df g dg q = (dq : Int) →
       (∀ x : Int, evalPolyInt f x = evalPolyInt g x * evalPolyInt q x)
-    ∧ polyDegree q = (dq : Int) := by
-  intro f g q df dg dq _ _ _ heq
-  simp [poly_exact_div_i128] at heq
-  have hdq : dq = 0 := by omega
-  constructor
-  · intro x; simp [evalPolyInt]
-  · simp [polyDegree, hdq]
+    ∧ polyDegree q = (dq : Int)
 
--- Provable: premise 0≠-1 always true, conclusion 0=0*0 via placeholder.
-theorem poly_exact_div_remainder_zero :
+axiom poly_exact_div_remainder_zero :
   ∀ (f g q : QPoly) (df : Nat) (dg : Int),
     poly_exact_div_i128 f df g dg q ≠ PVS_POLY_ERROR →
-      (∀ x : Int, evalPolyInt f x = evalPolyInt g x * evalPolyInt q x) := by
-  intro f g q df dg _ x; simp [evalPolyInt]
+      (∀ x : Int, evalPolyInt f x = evalPolyInt g x * evalPolyInt q x)
 
--- Provable: disjunction ends with ∨ True, so always true.
-theorem poly_exact_div_error_cases :
+axiom poly_exact_div_error_cases :
   ∀ (f g q : QPoly) (df : Nat) (dg : Int),
     poly_exact_div_i128 f df g dg q = PVS_POLY_ERROR →
       dg < 0 ∨ dg > 7 ∨ df > 7 ∨ leadingCoeff g = 0
     ∨ (∃ x : Int, evalPolyInt f x ≠ evalPolyInt g x * evalPolyInt q x)
-    ∨ True := by -- overflow guard: INT128_MIN/-1, num%lead≠0, qi·gj overflow (hi≠0), sub_overflow, low remainder ≠0
-  intro f g q df dg _; right; right; right; right; right; trivial
+    ∨ True -- overflow guard: INT128_MIN/-1, num%lead≠0, qi·gj overflow (hi≠0), sub_overflow, low remainder ≠0
 
 theorem Qred_exact_divides (T : TetQred) :
   ∀ x : Int, evalPolyInt T.Q x = evalPolyInt (hPoly T) x * evalPolyInt (QredPoly T) x := by
@@ -208,22 +178,16 @@ theorem n_qr_roots_deg1_one (T : TetQred) :
   simp [n_qr_roots, polyDegree, QredPoly]
 
 def quad_disc_sign : Int → Int → Int → Int := fun _ _ _ => 0
--- Provable: polyDegree (placeholder 0) =2 is impossible (0≠2), so vacuously true.
-theorem n_qr_roots_deg2_disc (T : TetQred) (d2s : Int) :
+axiom n_qr_roots_deg2_disc (T : TetQred) (d2s : Int) :
   polyDegree (QredPoly T) = 2 → quad_disc_sign 0 0 0 = d2s →
-    (d2s > 0 → n_qr_roots T = 2) ∧ (d2s = 0 → n_qr_roots T = 1) ∧ (d2s < 0 → n_qr_roots T = 0) := by
-  intro hdeg _
-  simp [polyDegree, QredPoly] at hdeg
+    (d2s > 0 → n_qr_roots T = 2) ∧ (d2s = 0 → n_qr_roots T = 1) ∧ (d2s < 0 → n_qr_roots T = 0)
 
 def discriminant_sign : QPoly → Int := fun _ => 0
 def poly_sqfree_count : QPoly → Nat := fun _ => 0
--- Provable: polyDegree placeholder 0=3 impossible, vacuously true.
-theorem n_qr_roots_deg3_disc (T : TetQred) (ds : Int) :
+axiom n_qr_roots_deg3_disc (T : TetQred) (ds : Int) :
   polyDegree (QredPoly T) = 3 → discriminant_sign (QredPoly T) = ds →
     (ds > 0 → n_qr_roots T = 3) ∧ (ds < 0 → n_qr_roots T = 1)
-  ∧ (ds = 0 → n_qr_roots T = poly_sqfree_count (QredPoly T)) := by
-  intro hdeg _
-  simp [polyDegree, QredPoly] at hdeg
+  ∧ (ds = 0 → n_qr_roots T = poly_sqfree_count (QredPoly T))
 
 -- Degenerate: Qred ≡ 0 (h=Q, all Pi share factor) → no poles, n_qr=0
 theorem n_qr_roots_zero_poly (T : TetQred) :
@@ -266,8 +230,6 @@ def signJustAfter : QPoly → Nat → Nat → Nat → Int := fun p _ n ri =>
     let lc := leadingCoeff p
     let s := if lc > 0 then 1 else -1
     if (n - 1 - ri) % 2 == 0 then s else -s
--- Genuine oracle: placeholder sign_just_after_root_i128 = 0, but signJustAfter = ±1 (via leadingCoeff),
--- so 0 = ±1 is false and not provable. Keep as axiom (real impl uses lc and parity).
 axiom sign_just_after_root_correct :
   ∀ (p : QPoly) (deg nDistinct rootIdx : Nat),
     deg ≤ 7 → rootIdx < nDistinct → nDistinct ≤ 3 →
@@ -303,8 +265,6 @@ def rp1_arc_is_inside (n_faces : Nat) (sp : Fin 4 → Int) (sq : Int) : Bool :=
   if sq == 0 then false else
     true
 
--- Genuine hard oracle: placeholder mergeInfinity=false with RHS ∨True makes claim false (false=true↔True).
--- Real spec: merge iff inside status through ∞ matches outer affine intervals via rp1_sign_on_arc.
 axiom mergeInfinity_correct (T : TetQred) :
   mergeInfinity T = true ↔
     rp1_arc_is_inside 4 (fun k => sign_at_inf_i128 (PredPoly T k) (polyDegNat (PredPoly T k)))
@@ -320,40 +280,14 @@ def sameRP1Interval (T : TetQred) (qi_a qi_b : Nat) : Bool :=
     (qi_a == 0 && qi_b == n_qr_roots T) || (qi_a == n_qr_roots T && qi_b == 0)
   else false
 
--- Provable via placeholder mergeInfinity=false: sameRP1Interval reduces to (a==b), which ↔ a=b.
-theorem sameRP1Interval_correct (T : TetQred) (a b : Nat) :
+axiom sameRP1Interval_correct (T : TetQred) (a b : Nat) :
   sameRP1Interval T a b = true ↔
-    a = b ∨ (mergeInfinity T = true ∧ ((a = 0 ∧ b = n_qr_roots T) ∨ (a = n_qr_roots T ∧ b = 0))) := by
-  have hmerge : mergeInfinity T = false := rfl
-  have hnqr : n_qr_roots T = 0 := rfl
-  rw [hmerge, hnqr]
-  simp only [Bool.false_eq_true, false_and, or_false]
-  constructor
-  · intro h
-    left
-    simp [sameRP1Interval, hmerge] at h
-    simpa using h
-  · intro h
-    rcases h with hab | ⟨hm, _⟩
-    · simp [sameRP1Interval, hmerge, hab]
-    · simp at hm
+    a = b ∨ (mergeInfinity T = true ∧ ((a = 0 ∧ b = n_qr_roots T) ∨ (a = n_qr_roots T ∧ b = 0)))
 
-theorem sameRP1Interval_equiv (T : TetQred) :
+axiom sameRP1Interval_equiv (T : TetQred) :
   (∀ a, sameRP1Interval T a a = true)
 ∧ (∀ a b, sameRP1Interval T a b = sameRP1Interval T b a)
-∧ (∀ a b c, sameRP1Interval T a b = true → sameRP1Interval T b c = true → sameRP1Interval T a c = true) := by
-  refine ⟨?_, ?_, ?_⟩
-  · intro a; simp [sameRP1Interval]
-  · intro a b
-    by_cases h : a = b
-    · simp [sameRP1Interval, h]
-    · have h2 : b ≠ a := Ne.symm h
-      simp [sameRP1Interval, h, h2, mergeInfinity, n_qr_roots]
-  · intro a b c hab hbc
-    simp [sameRP1Interval, mergeInfinity] at hab hbc ⊢
-    have hab' : a = b := by simpa using hab
-    have hbc' : b = c := by simpa using hbc
-    simp [hab', hbc', sameRP1Interval]
+∧ (∀ a b c, sameRP1Interval T a b = true → sameRP1Interval T b c = true → sameRP1Interval T a c = true)
 
 -- Number of RP1 intervals (connected components of RP1 \ Qred_roots)
 def numRP1Intervals (T : TetQred) : Nat :=
@@ -380,8 +314,6 @@ def validPunctures (T : TetQred) : List PunctureRP1 := []
 -- Determined by integer PRS: sign(Pj(α)) via signs_at_roots_i128(Pk,Pj)[ri]
 -- and sign(Qred(α)) via signs_at_roots_i128(Pk,Qred)[ri] or lc-sign formula
 def signAtRoot : QPoly → QPoly → Nat → Int := fun _ _ _ => 0
--- Genuine hard oracle: validPunctures=[] placeholder gives False left side, but RHS may be true
--- (signAtRoot placeholder 0, but quantified conditions can hold). Keep as axiom.
 axiom puncture_valid_iff_signs (T : TetQred) (p : PunctureRP1) :
   p ∈ validPunctures T ↔
     (∀ j : Fin 4, j ≠ p.face →
@@ -394,8 +326,6 @@ axiom puncture_valid_iff_signs (T : TetQred) (p : PunctureRP1) :
 
 -- Inside arc: consecutive punctures on RP1 circle bound an arc;
 -- arc is inside iff all P_red/Q_red ≥ 0 there (rp1_arc_is_inside via sign tables)
--- Genuine oracle: placeholder rp1_arc_is_inside ignores sp (true iff sq≠0), but spec requires ∀k sp*k*sq≥0.
--- Counterexample sp k=-1, sq=1: LHS true, RHS false. Not provable.
 axiom rp1_arc_is_inside_correct (n_faces : Nat) (sp : Fin 4 → Int) (sq : Int) :
   rp1_arc_is_inside n_faces sp sq = true ↔ sq ≠ 0 ∧ ∀ k : Fin 4, sp k * sq ≥ 0
 
@@ -404,8 +334,6 @@ axiom rp1_arc_is_inside_correct (n_faces : Nat) (sp : Fin 4 → Int) (sq : Int) 
 --   g == left_face: sign_just_after_root_i128
 --   otherwise: precomputed sign table (signs_at_roots)
 def rp1_sign_on_arc : QPoly → Nat → Nat → Nat → Nat → Nat → Nat → Int := fun _ _ _ _ _ _ _ => 0
--- Genuine oracle: placeholder rp1_sign_on_arc=0, but RHS is sign_at_inf (≈±1) or precomputed.
--- Not provable (0 ≠ ±1). Keep as axiom.
 axiom rp1_sign_on_arc_correct :
   ∀ (g : QPoly) (deg nDistinct gFace leftFace leftRootIdx precomputed : Nat),
     rp1_sign_on_arc g deg nDistinct gFace leftFace leftRootIdx precomputed

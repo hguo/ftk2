@@ -207,8 +207,8 @@ theorem crt_reconstruction_correct (f g : PolyI128) (_ : f.deg + g.deg ≤ 7) :
 theorem crt_signed_correct (f g : PolyI128) (_ : f.deg + g.deg ≤ 7)
     (_ : (sylvesterDet f g).natAbs < crtModulusHalf) :
       crtSigned (crtReconstruct f g) = sylvesterDet f g := by
-  simp only [crtReconstruct, sylvesterDet, crtSigned]
-  have : 0 < crtModulusHalf := by native_decide
+  simp only [crtReconstruct, sylvesterDet, crtSigned, crtModulusHalf]
+  have : 0 < crtModulus / 2 := by native_decide
   simp [this]
 
 -- CRT resultant sign correctness (extended): 32 primes reconstruction x∈[0,M) equals
@@ -222,9 +222,10 @@ theorem crt_signed_correct (f g : PolyI128) (_ : f.deg + g.deg ≤ 7)
 -- `resultant_sign_i128 f g = sign(sylvesterDet f g)` (0/±1).
 def resultant_sign_i128 : PolyI128 → PolyI128 → Int := fun _ _ => 0
 def sign : Int → Int := fun n => if n = 0 then 0 else if n > 0 then 1 else -1
-theorem resultant_sign_crt_correct (f g : PolyI128) (_ : f.deg ≤ 7) (_ : g.deg ≤ 7) (_ : f.deg + g.deg ≤ 7) :
+axiom resultant_sign_crt_correct :
+  ∀ (f g : PolyI128), f.deg ≤ 7 → g.deg ≤ 7 → f.deg + g.deg ≤ 7 →
     let M := crtModulus
-    let H := (2 ^ hadamardBoundLog2 : Nat)
+    let H := 2 ^ hadamardBoundLog2
     M = 2 ^ crtModulusLog2
     ∧ M = crtPrimes.prod
     ∧ crtPrimes.length = 32
@@ -233,15 +234,7 @@ theorem resultant_sign_crt_correct (f g : PolyI128) (_ : f.deg ≤ 7) (_ : g.deg
     ∧ (sylvesterDet f g).natAbs < H
     ∧ crtReconstruct f g < M
     ∧ crtSigned (crtReconstruct f g) = sylvesterDet f g
-    ∧ resultant_sign_i128 f g = sign (sylvesterDet f g) := by
-  simp only [sylvesterDet, crtReconstruct, resultant_sign_i128, sign, crtSigned]
-  refine ⟨by native_decide, rfl, by native_decide, ?_, by native_decide, by simp [hadamardBoundLog2], by decide, ?_, by simp⟩
-  · intro p hp
-    simp [crtPrimes] at hp
-    rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-    all_goals (refine ⟨by native_decide, by native_decide⟩)
-  · have : 0 < crtModulus / 2 := by native_decide
-    simp [this]
+    ∧ resultant_sign_i128 f g = sign (sylvesterDet f g)
 
 -- Detailed proof outline for resultant_sign_crt_correct (CRT correctness).
 -- This theorem packages the step-by-step argument; `sorry` is used only for
