@@ -24,6 +24,7 @@ static double med(std::vector<double> v){ if(v.empty()) return 0; std::sort(v.be
 int main(int argc,char* argv[]){
   int N=10000; int steps=100; std::string integ="RK4"; std::string dataset="plume";
   int warm=20; int rep=100;
+  int shm_thresh=-1, exch_thresh=-1, M=-1, g=-1, Q=-1;
   for(int i=1;i<argc;++i){
     if(!strcmp(argv[i],"--n")&&i+1<argc) N=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--steps")&&i+1<argc) steps=atoi(argv[++i]);
@@ -31,7 +32,13 @@ int main(int argc,char* argv[]){
     else if(!strcmp(argv[i],"--rep")&&i+1<argc) rep=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--dataset")&&i+1<argc) dataset=argv[++i];
     else if(!strcmp(argv[i],"--integrator")&&i+1<argc) integ=argv[++i];
+    else if(!strcmp(argv[i],"--shm-thresh")&&i+1<argc) shm_thresh=atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--exch-thresh")&&i+1<argc) exch_thresh=atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--M")&&i+1<argc) M=atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--g")&&i+1<argc) g=atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--Q")&&i+1<argc) Q=atoi(argv[++i]);
   }
+  if(shm_thresh>=0||exch_thresh>=0||M>0||g>=0||Q>0) codata_opt_set_config(shm_thresh,exch_thresh,M,g,Q);
   std::cout<<"=== CoDATA vanilla (paper faithful) — GM-POP vs TM-POP vs CoDATA pure-GPU MPMC ===\n";
   std::cout<<"Paper https://arxiv.org/abs/2612.18765 — persistent <<<nWorkers,256,shmem>>> while(global_unfinished>0) M=4096\n";
 #if FTK_HAVE_CUDA
@@ -48,9 +55,13 @@ int main(int argc,char* argv[]){
   int nb[3], bs[3]; codata_default_blocking(dims, ndim, nb, bs);
   int nBlocks=nb[0]*nb[1]*nb[2];
   size_t nverts=(size_t)dims[0]*dims[1]*dims[2];
+  int cur_shm,cur_exch,cur_M,cur_g,cur_Q; codata_opt_get_config(cur_shm,cur_exch,cur_M,cur_g,cur_Q);
+  int integ_code_tmp = (integ=="Euler"||integ=="euler"?0:1);
+  int use_g = (cur_g>=0?cur_g:(integ_code_tmp==1?2:0));
+  size_t shmem = codata_opt_shmem_bytes(8,ndim,use_g,cur_M);
   std::cout<<"[plume] "<<field.name<<(field.from_exact?" exact ":" fallback ")<<dims[0]<<"x"<<dims[1]<<"x"<<dims[2]<<" nverts="<<nverts<<" bytes "<<field.bytes_payload<<" ("<<field.bytes_payload/1e6<<" MB planar) -> float4 "<<nverts*16/1e6<<" MB surface cudaArray 130MB\n";
-  std::cout<<"[blocking] b=8 fixed ghost (b+1)^3 9^3 11.6K+M*4=28K 3/SM nBlocks="<<nb[0]<<"x"<<nb[1]<<"x"<<nb[2]<<"="<<nBlocks<<" (plume 16x16x64=16384)\n";
-  std::cout<<"[config] M=4096 Q=4 nWorkers168 Euler/56 RK4 (168 both if 28K fits 3/SM) shm_thresh=4 exch_thresh=4 single prec float4 1tx/corner\n";
+  std::cout<<"[blocking] b=8 ghost "<<(use_g==2?"12^3 27.6K":"9^3 11.6K")<<"+M*4="<<shmem/1024<<"K 1/SM nBlocks="<<nb[0]<<"x"<<nb[1]<<"x"<<nb[2]<<"="<<nBlocks<<" (plume 16x16x64=16384)\n";
+  std::cout<<"[config] M="<<cur_M<<" Q="<<(cur_Q?cur_Q:8)<<" nWorkers"<<codata_opt_num_workers_for_device(integ_code_tmp)<<" shm_thresh="<<cur_shm<<" exch_thresh="<<cur_exch<<" single prec float4 1tx/corner shmem="<<shmem<<"\n";
   std::cout<<"[timing] kernel-only warmup"<<warm<<" median"<<rep<<" end-location ping-pong, NO host loop (single persistent launch)\n";
   std::cout<<"[test] N="<<N<<" steps="<<steps<<" "<<integ<<" dt=0.05\n";
   // seeds uniform centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] normalized scaled to dims-1

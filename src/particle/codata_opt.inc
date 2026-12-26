@@ -47,10 +47,12 @@ __global__ void codata_surface_simple_kernel(cudaSurfaceObject_t surf, ParticleD
 // Persistent vanilla — single launch <<<nWorkers,256,shmem>>> while(global_unfinished>0)
 // Paper faithful NO regroup NO host loop: dequeue MPMC -> stage ghost (b+1)^3 9^3 11.6K+M*4=28K -> multi-step avg8 32q/step RK4 fallback surface -> atomicSub
 // For benchmark correctness: particles stay assigned to initial block; fallback handles out-of-tile (no migration deadlock). Exchange threshold logic retained as conditional requeue check (paper Alg2 MIGRATE).
+// Ghost 9^3 ->12^3 for RK4 only: codata_opt.inc template NDIM special tx=b+1+2*g where g=1 Euler 10^3 16K vs g=2 RK4 12^3 27.6K+16K=43.6K 1/SM fits 48K. Keep Euler 9^3.
 template<int NDIM>
 __global__ void codata_persistent_full(MPMCQueue* qs,int nQ,const int* off,const int* cnt,int* batch_next,const int* task,ParticleDeviceDataOpt dd,float* px,float* py,float* pz,int* sc,int* al,int* pend,int* unfinished){
   int wid=blockIdx.x; int tid=threadIdx.x; int nthreads=blockDim.x;
-  extern __shared__ char sh_raw[]; const int M=4096;
+  extern __shared__ char sh_raw[];
+  int M = dd.M ? dd.M : 4096;
   __shared__ int sh_bid;
   while(true){
     if(unfinished && atomicAdd(unfinished,0)<=0) break;
@@ -66,8 +68,16 @@ __global__ void codata_persistent_full(MPMCQueue* qs,int nQ,const int* off,const
     }
     int bx=bid % dd.n_blocks[0]; int by=(bid/dd.n_blocks[0])%dd.n_blocks[1]; int bz=0; if(NDIM==3) bz=bid/(dd.n_blocks[0]*dd.n_blocks[1]);
     int bsx=dd.block_size[0],bsy=dd.block_size[1],bsz=dd.block_size[2];
-    int x0=bx*bsx, y0=by*bsy, z0=bz*bsz;
-    int x1=min(x0+bsx+1,dd.dims[0]); int y1=min(y0+bsy+1,dd.dims[1]); int z1=(NDIM==3? min(z0+bsz+1,dd.dims[2]):1);
+    int g = dd.g; // 0 Euler 9^3, 2 RK4 12^3
+    int tx_exp = (dd.integrator==1 ? 12 : 9);
+    int ty_exp = (dd.integrator==1 ? 12 : 9);
+    int tz_exp = (NDIM==3 ? (dd.integrator==1 ? 12 : 9) : 1);
+    int x0 = max(bx*bsx - g, 0);
+    int y0 = max(by*bsy - g, 0);
+    int z0 = (NDIM==3 ? max(bz*bsz - g, 0) : 0);
+    int x1 = min(x0 + tx_exp, dd.dims[0]);
+    int y1 = min(y0 + ty_exp, dd.dims[1]);
+    int z1 = (NDIM==3 ? min(z0 + tz_exp, dd.dims[2]) : 1);
     int tx=x1-x0, ty=y1-y0, tz=(NDIM==3?z1-z0:1); int tile_n=tx*ty*tz;
     float4* sh_tile=(float4*)sh_raw; int tile_bytes=tile_n*(int)sizeof(float4); int* sh_batch=(int*)(sh_raw+tile_bytes);
     int cnt_tot = cnt[bid];
@@ -137,7 +147,8 @@ __global__ void codata_persistent_full(MPMCQueue* qs,int nQ,const int* off,const
     __syncthreads();
   }
 }
-int codata_opt_num_workers_for_device(int integ){ cudaDeviceProp p{}; int dev=0; cudaGetDevice(&dev); cudaGetDeviceProperties(&p,dev); int nSM=p.multiProcessorCount? p.multiProcessorCount:56; if(integ==0) return nSM*3; else return nSM*1; }
-size_t codata_opt_shmem_bytes(int b,int ndim){ int tx=b+1,ty=b+1,tz=(ndim==3?b+1:1); size_t tile=(size_t)tx*ty*tz*sizeof(float4); size_t batch=4096*sizeof(int); return tile+batch; }
+int codata_opt_num_workers_for_device(int integ){ cudaDeviceProp p{}; int dev=0; cudaGetDevice(&dev); cudaGetDeviceProperties(&p,dev); int nSM=p.multiProcessorCount? p.multiProcessorCount:56; if(integ==0) return nSM*1; else return nSM*1; }
+size_t codata_opt_shmem_bytes(int b,int ndim,int g,int M){ int tx,ty,tz; if(g==2){ tx=12; ty=12; tz=(ndim==3?12:1);} else if(g==1){ tx=10; ty=10; tz=(ndim==3?10:1);} else { tx=b+1; ty=b+1; tz=(ndim==3?b+1:1);} size_t tile=(size_t)tx*ty*tz*sizeof(float4); size_t batch=(size_t)(M?M:4096)*sizeof(int); return tile+batch; }
+size_t codata_opt_shmem_bytes(int b,int ndim){ return codata_opt_shmem_bytes(b,ndim,0,4096); }
 void codata_interleave_velocities_float4(const double* hu,const double* hv,const double* hw,size_t n,float4* out){ for(size_t i=0;i<n;++i){ out[i].x=float(hu[i]); out[i].y=float(hv?hv[i]:0); out[i].z=float(hw?hw[i]:0); out[i].w=0.f; } }
 void codata_interleave_velocities_float4_f(const float* hu,const float* hv,const float* hw,size_t n,float4* out){ for(size_t i=0;i<n;++i){ out[i].x=hu[i]; out[i].y=hv?hv[i]:0; out[i].z=hw?hw[i]:0; out[i].w=0.f; } }

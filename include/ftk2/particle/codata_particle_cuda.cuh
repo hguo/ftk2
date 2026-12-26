@@ -42,6 +42,8 @@ struct ParticleDeviceDataOpt {
   cudaSurfaceObject_t surf=0; // 0 → __ldg global fallback, else surface cache
   int shm_thresh=4;  // SHM vs surface: batch <= thresh skip SHM (default 4)
   int exch_thresh=4; // exchange vs local: batch <= thresh keep local (default 4)
+  int g=0;           // ghost expansion: 0=Euler 9^3, 2=RK4 12^3 (b+1+2*g ~12^3)
+  int M=4096;        // batch size, shmem M*4
 };
 
 inline void codata_default_blocking(const int dims[3], int ndim, int n_blocks[3], int block_size[3]){
@@ -65,6 +67,7 @@ __global__ void codata_surface_simple_kernel(cudaSurfaceObject_t surf, ParticleD
 // host helpers
 int codata_mpmc_num_queues_for_device(int nBlocks);
 int codata_opt_num_workers_for_device(int integrator);
+size_t codata_opt_shmem_bytes(int b,int ndim,int g,int M);
 size_t codata_opt_shmem_bytes(int b,int ndim);
 void codata_mpmc_create_queues(MPMCQueue* hq,int nQ,int nBlocks);
 void codata_mpmc_destroy_queues(MPMCQueue* hq,int nQ);
@@ -79,5 +82,8 @@ void codata_surface_destroy(CodataSurfaceField& f);
 double codata_gm_pop_timed_kernel(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int warm,int rep,double& rho,int& nbt,int& nocc);
 double codata_surface_timed_kernel(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int warm,int rep,double& rho,int& nbt,int& nocc);
 double codata_opt_timed_kernel(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int nQov,int warm,int rep,double& rho,int& nbt,int& nocc);
+double codata_opt_timed_kernel_ex(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int nQov,int warm,int rep,int shm_thresh,int exch_thresh,int M,int g,double& rho,int& nbt,int& nocc);
+void codata_opt_set_config(int shm_thresh,int exch_thresh,int M,int g,int nQov);
+void codata_opt_get_config(int &shm_thresh,int &exch_thresh,int &M,int &g,int &nQov);
 
 } // ftk2
