@@ -26,7 +26,7 @@ __nanosleep(64);
 __device__ int mpmc_dequeue_multi(MPMCQueue* qs,int nQ,int seed){ for(int i=0;i<nQ;++i){ int qid=(seed+i)%nQ; int v=mpmc_dequeue(&qs[qid]); if(v!=-1) return v; } return -1; }
 __global__ void codata_mpmc_init_seq_kernel(int* seq,int cap){ int i=blockIdx.x*blockDim.x+threadIdx.x; if(i<cap) seq[i]=i; }
 
-int codata_mpmc_num_queues_for_device(int nBlocks){ (void)nBlocks; cudaDeviceProp p{}; int d=0; cudaGetDevice(&d); cudaGetDeviceProperties(&p,d); int nSM=p.multiProcessorCount?p.multiProcessorCount:56; return nSM>=80?8:4; }
+int codata_mpmc_num_queues_for_device(int nBlocks){ (void)nBlocks; return 8; }
 
 void codata_mpmc_create_queues(MPMCQueue* hq,int nQ,int nBlocks){ int cap=1; int need=2*nBlocks; while(cap<need) cap<<=1; for(int i=0;i<nQ;++i){ hq[i].capacity=cap; hq[i].mask=cap-1; cudaMalloc(&hq[i].items,cap*sizeof(int)); cudaMalloc(&hq[i].seq,cap*sizeof(int)); cudaMalloc(&hq[i].enq_pos,sizeof(int)); cudaMalloc(&hq[i].deq_pos,sizeof(int)); int tpb=256; int g=(cap+tpb-1)/tpb; codata_mpmc_init_seq_kernel<<<g,tpb>>>(hq[i].seq,cap); int z=0; cudaMemcpy(hq[i].enq_pos,&z,sizeof(int),cudaMemcpyHostToDevice); cudaMemcpy(hq[i].deq_pos,&z,sizeof(int),cudaMemcpyHostToDevice); cudaDeviceSynchronize(); } }
 void codata_mpmc_destroy_queues(MPMCQueue* hq,int nQ){ for(int i=0;i<nQ;++i){ cudaFree(hq[i].items); cudaFree(hq[i].seq); cudaFree(hq[i].enq_pos); cudaFree(hq[i].deq_pos); } }
@@ -144,14 +144,8 @@ double codata_opt_timed_kernel(const float4* hv,const int dims[3],int ndim,const
   int nQ = nQov? nQov : codata_mpmc_num_queues_for_device(nBlocks);
   MPMCQueue* h_q=new MPMCQueue[nQ]; codata_mpmc_create_queues(h_q,nQ,nBlocks);
   MPMCQueue* d_q=nullptr; cudaMalloc(&d_q,nQ*sizeof(MPMCQueue)); cudaMemcpy(d_q,h_q,nQ*sizeof(MPMCQueue),cudaMemcpyHostToDevice);
-  int nWorkers = codata_opt_num_workers_for_device(integ); // 168 Euler / 56 RK4 or 168 both if 28K fits (we use 168 if shmem 28K fits 3/SM)
-  // if 28K shmem fits, both Euler and RK4 can use 168 (paper: 3/SM)
-  size_t shmem_needed = codata_opt_shmem_bytes(8,ndim); // 28K
-  if(shmem_needed <= 49152){ // fits per block, check per SM with 3 workers
-    cudaDeviceProp prop{}; int dev=0; cudaGetDevice(&dev); cudaGetDeviceProperties(&prop,dev);
-    // A30 shared per SM 100KB? 48KB per block, 3*28K=84K fits 100KB, so 168 is okay
-    nWorkers = prop.multiProcessorCount * 3;
-  }
+  int nWorkers = codata_opt_num_workers_for_device(integ); // fixed: Euler 3/SM (168) RK4 1/SM (56) — vanilla uses same (b+1)^3 tile but different occupancy to reduce contention
+  // Note: shmem 28048 <48KB fits 1/SM per block; A30 167936 per SM allows 3/SM but RK4 stays 1/SM to cut MPMC contention (Q8)
   std::vector<double> times; times.reserve(rep);
   for(int r=-warm;r<rep;++r){
     cudaMemcpy(d_px,sx,N*sizeof(float),cudaMemcpyHostToDevice); cudaMemcpy(d_py,sy,N*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&d_pz) cudaMemcpy(d_pz,sz,N*sizeof(float),cudaMemcpyHostToDevice);
@@ -172,7 +166,7 @@ double codata_opt_timed_kernel(const float4* hv,const int dims[3],int ndim,const
       // For vanilla we set pend via simple memset pattern: we will set pend for occupied to 1 via kernel
       // Simplify: we already have pend 0, and persistent kernel will manage dedup, so initial enqueue is fine
     }
-    ParticleDeviceDataOpt dd{}; dd.vel_uvw=d_vel; dd.surf=surf.surf; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.step_cnt=d_sc; dd.alive=d_al; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; for(int d=0;d<3;++d){ dd.n_blocks[d]=nb[d]; dd.block_size[d]=bs[d]; } dd.integrator=integ; dd.shm_thresh=4; dd.exch_thresh=4;
+    ParticleDeviceDataOpt dd{}; dd.vel_uvw=d_vel; dd.surf=surf.surf; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.step_cnt=d_sc; dd.alive=d_al; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; for(int d=0;d<3;++d){ dd.n_blocks[d]=nb[d]; dd.block_size[d]=bs[d]; } dd.integrator=integ; dd.shm_thresh=32; dd.exch_thresh=32;
     size_t shmem = codata_opt_shmem_bytes(8,ndim); // 9^3*16 +4096*4 =28048
     cudaEvent_t s,e; cudaEventCreate(&s); cudaEventCreate(&e); cudaEventRecord(s);
     if(ndim==2) codata_persistent_full<2><<<nWorkers,256,shmem>>>(d_q,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);

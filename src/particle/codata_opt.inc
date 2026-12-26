@@ -1,9 +1,8 @@
 // CoDATA vanilla — paper faithful, NO regroup, NO host loop
 // plume 126x126x512 97542144B planar → float4 surface 130MB (cudaArray)
-// fixed ghost (b+1)^3 9^3 11.6K+M*4=28K 3/SM, single prec float4 (float3 same 1 tx)
-// M=4096 Q=4 nWorkers 168 Euler / 56 RK4 or 168 both if fits (28K<48K fits 3/SM)
-// shm_thresh=4 exch_thresh=4 dynamic surface vs shm, exchange local vs MPMC
-// persistent <<<nWorkers,256,shmem>>> while(global_unfinished>0) dequeue→stage→multi-step 8avg 32q/step RK4 fallback→locate→dedup enqueue or local→atomicSub
+// fixed ghost (b+1)^3 9^3 11.6K+M*4=28K <48KB 1/SM (both Euler/RK4 same tile, not paper 10^3 vs 12^3), single prec float4
+// M=4096 Q=8 nWorkers 168 Euler 3/SM / 56 RK4 1/SM, shm_thresh=32 exch_thresh=32, block held by multiple SMs via atomic batch_next
+// persistent <<<nWorkers,256,shmem>>> while(global_unfinished>0) dequeue→stage→multi-step 8avg 32q/step RK4 fallback→locate→dedup enqueue→atomicSub
 
 __device__ inline float clamp_f(float v,float lo,float hi){ return v<lo?lo:(v>hi?hi:v); }
 __device__ inline int clamp_i(int v,int lo,int hi){ return v<lo?lo:(v>hi?hi:v); }
@@ -99,14 +98,14 @@ __global__ void codata_persistent_full(MPMCQueue* qs,int nQ,const int* off,const
     int bend = min(bstart+M,cnt_tot); int batch = bend-bstart;
     if(tid==0){
       sh_bend = bend; sh_batch_sz = batch;
-      if(bend < cnt_tot){ if(atomicExch(&pend[bid],1)==0){ int qid=bid % nQ; mpmc_enqueue(&qs[qid],bid);} }
-      atomicExch(&pend[bid],0);
+      // Block held by multiple SMs: if block has >M particles, re-enqueue for next batch.
+      // Use unconditional enqueue (not pend-dedup) so each batch triggers next worker.
+      // Pend flag is for cross-block migration dedup (paper Alg2), not for batch continuation.
+      if(bend < cnt_tot){ int qid=bid % nQ; mpmc_enqueue(&qs[qid],bid); }
     }
     __syncthreads();
     bend = sh_bend; batch = sh_batch_sz;
     for(int i=tid;i<batch;i+=nthreads){ int gid=off[bid]+bstart+i; sh_batch[i]=task[gid]; }
-    __syncthreads();
-    if(tid==0 && bend < cnt_tot){ if(atomicExch(&pend[bid],1)==0){ int qid=bid % nQ; mpmc_enqueue(&qs[qid],bid);} }
     __syncthreads();
     for(int idx=tid; idx<batch; idx+=nthreads){
       int pid=sh_batch[idx]; if(pid<0||pid>=dd.n_particles) continue; if(!al[pid]) continue;

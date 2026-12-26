@@ -1,11 +1,11 @@
 #pragma once
 /**
- * CoDATA vanilla — faithful to paper 2612.18765
+ * CoDATA vanilla — faithful to paper 2612.18765, pure-GPU live MPMC
  * Three versions only: GM-POP (__ldg global), TM-POP (surface), CoDATA vanilla
- * (pure-GPU live MPMC, NO regroup, NO host loop).
+ * (NO regroup, NO host loop).
  * Plume 126x126x512 97542144B planar → float4 surface cudaArray 130MB
- * Fixed ghost (b+1)^3 9^3 11.6K+M*4=28K 3/SM, single prec, M=4096 Q=4
- * nWorkers 168 Euler/56 RK4 (168 both if 28K fits), shm_thresh=4 exch_thresh=4
+ * Fixed ghost (b+1)^3 9^3 11.6K+M*4=28K <48KB 1/SM (both Euler/RK4 same tile, not 10^3 vs 12^3), single prec, M=4096 Q=8
+ * nWorkers 168 Euler (3/SM) / 56 RK4 (1/SM), shm_thresh=32 exch_thresh=32, block held by multiple SMs via atomic batch_next + MPMC
  */
 #if FTK_HAVE_CUDA
 #include <cuda_runtime.h>
