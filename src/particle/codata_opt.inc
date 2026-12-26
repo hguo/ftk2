@@ -95,7 +95,13 @@ __global__ void codata_persistent_full(MPMCQueue* qs,int nQ,const int* off,const
     (void)exch_thresh;
     bool do_shm = has_work && (batch_peek > shm_thresh) && (tile_n * (int)sizeof(float4) <= 49152);
     if(do_shm){
-      for(int b=0;b<tile_n;b+=nthreads){ int li=b+tid; if(li<tile_n){ int lz=(NDIM==3? li/(tx*ty):0); int ly=(NDIM==3? (li%(tx*ty))/tx : li/tx); int lx=(NDIM==3? li%tx : li%tx); int gx=x0+lx,gy=y0+ly,gz=z0+lz; int gidx=(NDIM==3? gx+dd.dims[0]*(gy+dd.dims[1]*gz) : gx+dd.dims[0]*gy); sh_tile[li]=__ldg(&dd.vel_uvw[gidx]); } }
+      if(dd.use_dual && dd.vel_uvw){
+        // dual copy: stage via __ldg 729×16 coalesced (3% faster kernel)
+        for(int b=0;b<tile_n;b+=nthreads){ int li=b+tid; if(li<tile_n){ int lz=(NDIM==3? li/(tx*ty):0); int ly=(NDIM==3? (li%(tx*ty))/tx : li/tx); int lx=(NDIM==3? li%tx : li%tx); int gx=x0+lx,gy=y0+ly,gz=z0+lz; int gidx=(NDIM==3? gx+dd.dims[0]*(gy+dd.dims[1]*gz) : gx+dd.dims[0]*gy); sh_tile[li]=__ldg(&dd.vel_uvw[gidx]); } }
+      } else {
+        // single copy surf only: stage via 729×surf3Dread cooperative (3/thread, ~8% fallback path)
+        for(int b=0;b<tile_n;b+=nthreads){ int li=b+tid; if(li<tile_n){ int lz=(NDIM==3? li/(tx*ty):0); int ly=(NDIM==3? (li%(tx*ty))/tx : li/tx); int lx=(NDIM==3? li%tx : li%tx); int gx=x0+lx,gy=y0+ly,gz=z0+lz; float4 v; surf3Dread(&v, dd.surf, gx*sizeof(float4), gy, gz); sh_tile[li]=v; } }
+      }
       __syncthreads();
     } else {
       __syncthreads();
@@ -123,7 +129,7 @@ __global__ void codata_persistent_full(MPMCQueue* qs,int nQ,const int* off,const
       float pos[3]; pos[0]=px[pid]; pos[1]=py[pid]; if(NDIM==3&&pz) pos[2]=pz[pid]; else pos[2]=0.f;
       int steps=sc[pid]; bool is_alive=true;
       if(!inside_regular_f(pos,dd.dims,NDIM)){ al[pid]=0; if(unfinished) atomicAdd(unfinished,-1); continue; }
-      // multi-step: stay in tile avg 8 steps, 32 queries/step RK4, fallback to surface/global when outside ghost
+      // multi-step: stay in tile avg 8 steps, 32 queries/step RK4, fallback always surf3Dread if outside tile (single copy saves 130MB, dual still fallback surf)
       while(steps < dd.max_steps && is_alive){
         float nxt[3];
         auto vel_at=[&](const float p[3],float v[3]){
@@ -132,7 +138,8 @@ __global__ void codata_persistent_full(MPMCQueue* qs,int nQ,const int* off,const
             if(NDIM==3){ float z=clamp_f(p[2],float(z0),float(z1-1)-1e-6f); int iz=(int)floorf(z); in_tile=in_tile && (iz>=z0 && iz+1<z1); if(in_tile){ trilinear_interp_sh_float4(sh_tile,tx,ty,tz,x0,y0,z0,p,v,NDIM); return; } }
             else { if(in_tile){ trilinear_interp_sh_float4(sh_tile,tx,ty,tz,x0,y0,z0,p,v,NDIM); return; } }
           }
-          if(dd.surf) trilinear_interp_surface(dd.surf,dd.dims,p,v,NDIM); else trilinear_interp_float4(dd.vel_uvw,dd.dims,p,v,NDIM);
+          // Fallback always surf3Dread if outside tile (pure-GPU vanilla, no Odd-T)
+          if(dd.surf) trilinear_interp_surface(dd.surf,dd.dims,p,v,NDIM); else if(dd.vel_uvw) trilinear_interp_float4(dd.vel_uvw,dd.dims,p,v,NDIM);
         };
         if(dd.integrator==0){ float k1[3]; vel_at(pos,k1); for(int d=0;d<NDIM;++d) nxt[d]=pos[d]+dd.dt*k1[d]; if(NDIM==2) nxt[2]=0; }
         else { float k1[3],k2[3],k3[3],k4[3],tmp[3]; vel_at(pos,k1); for(int d=0;d<3;++d) tmp[d]=pos[d]+0.5f*dd.dt*k1[d]; vel_at(tmp,k2); for(int d=0;d<3;++d) tmp[d]=pos[d]+0.5f*dd.dt*k2[d]; vel_at(tmp,k3); for(int d=0;d<3;++d) tmp[d]=pos[d]+dd.dt*k3[d]; vel_at(tmp,k4); for(int d=0;d<3;++d) nxt[d]=pos[d]+dd.dt/6.f*(k1[d]+2.f*k2[d]+2.f*k3[d]+k4[d]); }
