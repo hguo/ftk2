@@ -1,5 +1,8 @@
 /**
  * @file bench_codata_gpu_verify.cpp
+ * @brief CoDATA VANILLA pure-GPU — single persistent kernel codata_vanilla_persistent<<<nWorkers,256,shmem>>> (nWorkers 168 Euler/56 RK4 Q4)
+ *        No host loops, no histogram/regroup/rebin — while(global_unfinished) live MPMC, M=4096, (b+1)³ 9³ 11.6K float4 +16K batch=28K,
+ *        two thresholds default 4 (shm_thresh/exch_thresh), plume exact 126×126×512 97542144B 16384 blocks b=8, warmup20 median100 kernel-only.
  * @brief CoDATA GPU-vs-GPU verification — exact datasets + AoS uvw coalescing.
  *
  * Supports --dataset ctbl|nyx|halfcyl|plume|synth (paper Table 4 exact) with fallback
@@ -390,6 +393,7 @@ static GpuTiming bench_one_N(
                  false, nQueues_override, warmup, repeats, rho4, nb4, nocc4);
     t.has_mpmc = true;
   }
+  // VANILLA CoDATA: single launch codata_vanilla_persistent<<<nWorkers,256,shmem>>> Q4, kernel-only warmup20 median100, no host loops
   if (use_opt && h_vel_opt) {
     codata_opt_set_thresholds(shm_thresh, exch_thresh);
     std::vector<float> sxf(N), syf(N), szf(N);

@@ -223,6 +223,19 @@ bool codata_gpu_trace_many_opt(
     float* h_out_x, float* h_out_y, float* h_out_z,
     int* h_out_step_cnt, int* h_out_alive,
     bool use_smem=true, int nQueues_override=0);
+// VANILLA single persistent kernel — no host loops, live MPMC, while(global_unfinished)
+template<int NDIM>
+__global__ void codata_vanilla_persistent(
+    MPMCQueue* queues, int nQueues,
+    const int* block_offsets, const int* block_counts,
+    int* block_batch_next,
+    const int* block_tasklets,
+    ParticleDeviceDataOpt dd,
+    float* pos_x, float* pos_y, float* pos_z,
+    int* step_cnt, int* alive,
+    int* block_pending,
+    int* global_unfinished);
+
 void codata_interleave_velocities_float4(const double* h_u, const double* h_v, const double* h_w, size_t nverts, float4* out_uvw);
 void codata_interleave_velocities_float4_f(const float* h_u, const float* h_v, const float* h_w, size_t nverts, float4* out_uvw);
 double codata_opt_timed_kernel(

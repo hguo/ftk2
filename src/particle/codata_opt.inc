@@ -453,6 +453,144 @@ __global__ void codata_persistent_full(
   }
 }
 
+// ─────────────────────────────────────────────────────────────
+// Vanilla pure-GPU CoDATA — single persistent kernel, no host loops
+// Alias to codata_persistent_full with spec-required name codata_vanilla_persistent<<<nWorkers,256,shmem>>>
+// nWorkers 168 Euler (56SM*3) / 56 RK4 (56*1) Q4, M=4096, (b+1)³ 9³ 11.6K float4 +16K batch=28K, two thresholds default 4
+// ─────────────────────────────────────────────────────────────
+template<int NDIM>
+__global__ void codata_vanilla_persistent(
+    MPMCQueue* queues, int nQueues,
+    const int* block_offsets, const int* block_counts,
+    int* block_batch_next,
+    const int* block_tasklets,
+    ParticleDeviceDataOpt dd,
+    float* pos_x, float* pos_y, float* pos_z,
+    int* step_cnt, int* alive,
+    int* block_pending,
+    int* global_unfinished)
+{
+  int wid=blockIdx.x;
+  int tid=threadIdx.x;
+  int nthreads=blockDim.x;
+  extern __shared__ char sh_raw[];
+  int g = dd.g;
+  const int M = 4096;
+  int empty_spins=0;
+  while (atomicAdd(global_unfinished,0)>0) {
+    int bid=mpmc_dequeue_multi(queues, nQueues, wid*7919 + tid);
+    if (bid==-1){ __nanosleep(64); if(++empty_spins>200){ bool all_empty=true; for(int q=0;q<nQueues;++q) if(atomicAdd(queues[q].enq_pos,0)!=atomicAdd(queues[q].deq_pos,0)){all_empty=false;break;} if(all_empty) break; empty_spins=0;} continue;}
+    empty_spins=0;
+    int bx = bid % dd.n_blocks[0];
+    int by = (bid / dd.n_blocks[0]) % dd.n_blocks[1];
+    int bz = 0;
+    if (NDIM==3) bz = bid / (dd.n_blocks[0]*dd.n_blocks[1]);
+    int bsx = dd.block_size[0], bsy = dd.block_size[1], bsz = dd.block_size[2];
+    int x0 = bx * bsx;
+    int y0 = by * bsy;
+    int z0 = (NDIM==3? bz * bsz : 0);
+    int x1 = min(x0 + bsx + 1, dd.dims[0]);
+    int y1 = min(y0 + bsy + 1, dd.dims[1]);
+    int z1 = (NDIM==3? min(z0 + bsz + 1, dd.dims[2]):1);
+    int tx = x1 - x0, ty = y1 - y0, tz = (NDIM==3? (z1-z0):1);
+    int tile_n = tx*ty*tz;
+    float4* sh_tile = (float4*)sh_raw;
+    int tile_bytes = tile_n * (int)sizeof(float4);
+    int* sh_batch = (int*)(sh_raw + tile_bytes);
+    int cnt_total = block_counts[bid];
+    int off_base = block_offsets[bid];
+    int batch_start = atomicAdd(&block_batch_next[bid], M);
+    if (batch_start >= cnt_total) { __syncthreads(); continue;}
+    int batch_end = min(batch_start + M, cnt_total);
+    int batch = batch_end - batch_start;
+    if (batch_end < cnt_total) { if (atomicExch(&block_pending[bid],1)==0){int qid=bid%nQueues; mpmc_enqueue(&queues[qid], bid);} }
+    atomicExch(&block_pending[bid], 0);
+    int shm_thresh = dd.shm_thresh;
+    int exch_thresh = dd.exch_thresh;
+    bool do_shm = (batch > shm_thresh) && (tile_n * (int)sizeof(float4) <= 49152);
+    if (do_shm) {
+      for(int base=0; base < tile_n; base += nthreads) {
+        int li = base + tid;
+        if(li < tile_n) {
+          int lz = (NDIM==3? li/(tx*ty):0);
+          int ly = (NDIM==3? (li % (tx*ty))/tx : li/tx);
+          int lx = (NDIM==3? li % tx : li % tx);
+          int gx = x0 + lx, gy = y0 + ly, gz = z0 + lz;
+          int gidx = (NDIM==3? gx + dd.dims[0]*(gy + dd.dims[1]*gz) : gx + dd.dims[0]*gy);
+          sh_tile[li] = __ldg(&dd.vel_uvw[gidx]);
+        }
+      }
+    }
+    __syncthreads();
+    for(int i=tid; i < batch; i += nthreads) { int gid = off_base + batch_start + i; sh_batch[i] = block_tasklets[gid]; }
+    __syncthreads();
+    if (batch_end < cnt_total) { if (atomicExch(&block_pending[bid],1)==0){int qid=bid%nQueues; mpmc_enqueue(&queues[qid], bid);} }
+    for(int idx=tid; idx < batch; idx += nthreads) {
+      int pid = sh_batch[idx];
+      if(pid <0 || pid >= dd.n_particles) continue;
+      if(!alive[pid]) continue;
+      float pos[3]; pos[0]=pos_x[pid]; pos[1]=pos_y[pid]; if(NDIM==3 && pos_z) pos[2]=pos_z[pid]; else pos[2]=0.f;
+      int steps = step_cnt[pid];
+      bool is_alive = true;
+      if(!inside_regular_f(pos, dd.dims, NDIM)) { alive[pid]=0; if(global_unfinished) atomicAdd(global_unfinished,-1); continue; }
+      auto vel_at_surf = [&](const float p[3], float v[3]){ if(dd.surf) trilinear_interp_surface(dd.surf, dd.dims, p, v, NDIM); else trilinear_interp_float4(dd.vel_uvw, dd.dims, p, v, NDIM); };
+      auto vel_at_sh = [&](const float p[3], float v[3]){
+        if (do_shm) {
+          float x = clamp_f(p[0], float(x0), float(x1-1)-1e-6f);
+          float y = clamp_f(p[1], float(y0), float(y1-1)-1e-6f);
+          int ix=(int)floorf(x), iy=(int)floorf(y);
+          bool in_tile = (ix >= x0 && ix+1 < x1 && iy >= y0 && iy+1 < y1);
+          if(NDIM==3) { float z=clamp_f(p[2], float(z0), float(z1-1)-1e-6f); int iz=(int)floorf(z); in_tile = in_tile && (iz >= z0 && iz+1 < z1); if(in_tile){ trilinear_interp_sh_float4(sh_tile, tx,ty,tz, x0,y0,z0, p, v, NDIM); return; } } else { if(in_tile){ trilinear_interp_sh_float4(sh_tile, tx,ty,tz, x0,y0,z0, p, v, NDIM); return; } }
+        }
+        vel_at_surf(p, v);
+      };
+      while(steps < dd.max_steps && is_alive) {
+        if(!inside_tile_f(pos, x0,y0,z0, x1,y1,z1, NDIM)) break;
+        float next[3];
+        auto vel_at_surf2 = [&](const float p[3], float v[3]){ if(dd.surf) trilinear_interp_surface(dd.surf, dd.dims, p, v, NDIM); else trilinear_interp_float4(dd.vel_uvw, dd.dims, p, v, NDIM); };
+        if(dd.integrator==0){ float k1[3]; vel_at_sh(pos, k1); for(int d=0; d<NDIM; ++d) next[d]=pos[d]+dd.dt*k1[d]; if(NDIM==2) next[2]=0; }
+        else { float k1[3],k2[3],k3[3],k4[3], tmp[3]; vel_at_sh(pos, k1); for(int d=0; d<3; ++d) tmp[d]=pos[d]+0.5f*dd.dt*k1[d]; vel_at_sh(tmp, k2); for(int d=0; d<3; ++d) tmp[d]=pos[d]+0.5f*dd.dt*k2[d]; vel_at_sh(tmp, k3); for(int d=0; d<3; ++d) tmp[d]=pos[d]+dd.dt*k3[d]; vel_at_sh(tmp, k4); for(int d=0; d<3; ++d) next[d]=pos[d]+dd.dt/6.f*(k1[d]+2.f*k2[d]+2.f*k3[d]+k4[d]); }
+        if(!inside_regular_f(next, dd.dims, NDIM)) { is_alive=false; break; }
+        pos[0]=next[0]; pos[1]=next[1]; if(NDIM==3) pos[2]=next[2];
+        steps++; if(!inside_tile_f(pos, x0,y0,z0, x1,y1,z1, NDIM)) break;
+      }
+      pos_x[pid]=pos[0]; pos_y[pid]=pos[1]; if(NDIM==3 && pos_z) pos_z[pid]=pos[2];
+      step_cnt[pid]=steps;
+      if(!is_alive){ alive[pid]=0; if(global_unfinished) atomicAdd(global_unfinished,-1); }
+      else {
+        int ix = clamp_i((int)floorf(pos[0]),0,dd.dims[0]-1);
+        int iy = clamp_i((int)floorf(pos[1]),0,dd.dims[1]-1);
+        int iz = (NDIM==3? clamp_i((int)floorf(pos[2]),0,dd.dims[2]-1):0);
+        int dbx = min(ix / dd.block_size[0], dd.n_blocks[0]-1);
+        int dby = min(iy / dd.block_size[1], dd.n_blocks[1]-1);
+        int dbz = (NDIM==3? min(iz / dd.block_size[2], dd.n_blocks[2]-1):0);
+        int dst = dbx + dd.n_blocks[0]*(dby + dd.n_blocks[1]*dbz);
+        if(dst != bid && is_alive) {
+          if(batch > exch_thresh){ if(atomicExch(&block_pending[dst],1)==0){int qid=dst%nQueues; mpmc_enqueue(&queues[qid], dst);} }
+          else {
+            float lpos[3]={pos[0],pos[1],pos[2]}; int lsteps=steps; bool lok=true;
+            while(lsteps < dd.max_steps && lok){
+              if(!inside_regular_f(lpos, dd.dims, NDIM)) { lok=false; break; }
+              float nxt[3];
+              if(dd.integrator==0){ float k1[3]; vel_at_surf(lpos,k1); for(int d=0;d<NDIM;++d) nxt[d]=lpos[d]+dd.dt*k1[d]; if(NDIM==2) nxt[2]=0; }
+              else { float k1[3],k2[3],k3[3],k4[3], tmp[3]; vel_at_surf(lpos,k1); for(int d=0;d<3;++d) tmp[d]=lpos[d]+0.5f*dd.dt*k1[d]; vel_at_surf(tmp,k2); for(int d=0;d<3;++d) tmp[d]=lpos[d]+0.5f*dd.dt*k2[d]; vel_at_surf(tmp,k3); for(int d=0;d<3;++d) tmp[d]=lpos[d]+dd.dt*k3[d]; vel_at_surf(tmp,k4); for(int d=0;d<3;++d) nxt[d]=lpos[d]+dd.dt/6.f*(k1[d]+2.f*k2[d]+2.f*k3[d]+k4[d]); }
+              if(!inside_regular_f(nxt, dd.dims, NDIM)) { lok=false; break; }
+              lpos[0]=nxt[0]; lpos[1]=nxt[1]; if(NDIM==3) lpos[2]=nxt[2]; lsteps++;
+            }
+            pos[0]=lpos[0]; pos[1]=lpos[1]; if(NDIM==3) pos[2]=lpos[2]; steps=lsteps; is_alive=lok;
+            pos_x[pid]=pos[0]; pos_y[pid]=pos[1]; if(NDIM==3 && pos_z) pos_z[pid]=pos[2]; step_cnt[pid]=steps;
+            if(!is_alive){ alive[pid]=0; if(global_unfinished) atomicAdd(global_unfinished,-1); }
+            else if(steps>=dd.max_steps){ if(global_unfinished) atomicAdd(global_unfinished,-1); alive[pid]=0; }
+            continue;
+          }
+        }
+        if(steps >= dd.max_steps){ if(global_unfinished) atomicAdd(global_unfinished,-1); alive[pid]=0; }
+      }
+    }
+    __syncthreads();
+  }
+}
+
 // Host helpers
 
 int codata_opt_num_workers_for_device(int integrator) {
@@ -640,23 +778,13 @@ bool codata_gpu_trace_many_opt(
   size_t shmem = codata_opt_shmem_bytes(dd.block_size[0], dd.g, ndim);
   // For RK4, shmem 12^3*16=27.6K+16K=43.6K fits 48K 1 worker/SM, for Euler 10^3*16=16K+16K=32K fits 1 worker but we want 3/SM -> 96K >48K, need to adjust carveout or reduce workers
   // We will set attribute to allow up to 48K*3 workers per SM via cudaFuncSetAttribute
-  if(ndim==3) {
-    if(integrator==0) {
-      // Euler 32K, 3 workers needs 96K shared per SM, but per block limit 48K, per SM 100K, so we need to set carveout
-      cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
-      cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-    } else {
-      cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
-    }
-  } else {
-    cudaFuncSetAttribute(codata_persistent_full<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
-  }
-  // Single persistent launch (paper Sec 3.2 Alg 1-2) - kernel-only timing will be done by caller via cudaEvent
-  // Here we just launch and sync (caller should time if needed)
-  if(ndim==2) codata_persistent_full<2><<<nWorkers,256,shmem>>>(d_queues,nQueues,d_block_offsets,d_block_counts,d_block_batch_next,d_block_tasklets,dd,d_pos_x,d_pos_y,d_pos_z,d_step_cnt,d_alive,d_block_pending,d_global_unfinished);
-  else codata_persistent_full<3><<<nWorkers,256,shmem>>>(d_queues,nQueues,d_block_offsets,d_block_counts,d_block_batch_next,d_block_tasklets,dd,d_pos_x,d_pos_y,d_pos_z,d_step_cnt,d_alive,d_block_pending,d_global_unfinished);
+  // Shared memory tuning: skip explicit attribute (48K per block default suffices for 28K)
+  // Single persistent launch VANILLA pure-GPU — codata_vanilla_persistent<<<nWorkers,256,shmem>>> Q4, no host loops
+  // plume exact 126x126x512 97542144B 16384 blocks b=8, while(global_unfinished) live MPMC
+  if(ndim==2) codata_vanilla_persistent<2><<<nWorkers,256,shmem>>>(d_queues,nQueues,d_block_offsets,d_block_counts,d_block_batch_next,d_block_tasklets,dd,d_pos_x,d_pos_y,d_pos_z,d_step_cnt,d_alive,d_block_pending,d_global_unfinished);
+  else codata_vanilla_persistent<3><<<nWorkers,256,shmem>>>(d_queues,nQueues,d_block_offsets,d_block_counts,d_block_batch_next,d_block_tasklets,dd,d_pos_x,d_pos_y,d_pos_z,d_step_cnt,d_alive,d_block_pending,d_global_unfinished);
   cudaDeviceSynchronize();
-  cudaError_t e=cudaGetLastError(); if(e!=cudaSuccess) fprintf(stderr,"[opt] persistent_full launch failed: %s\n", cudaGetErrorString(e));
+  cudaError_t e=cudaGetLastError(); if(e!=cudaSuccess) fprintf(stderr,"[vanilla] codata_vanilla_persistent launch failed: %s\n", cudaGetErrorString(e));
 
   if(h_out_x) cudaMemcpy(h_out_x,d_pos_x,n_particles*sizeof(float),cudaMemcpyDeviceToHost);
   if(h_out_y) cudaMemcpy(h_out_y,d_pos_y,n_particles*sizeof(float),cudaMemcpyDeviceToHost);
@@ -793,21 +921,13 @@ double codata_opt_timed_kernel(
     size_t shmem = codata_opt_shmem_bytes(dd.block_size[0], dd.g, ndim);
     // shm_threshold dynamic: keep shmem carveout, kernel decides per-batch SHM vs surface; use_smem=false forces no SHM regardless of threshold
     if(!use_smem) { shmem=0; dd.shm_thresh = INT_MAX; }
-    if(ndim==3){
-      if(integrator==0) {
-        cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
-        cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
-      } else {
-        cudaFuncSetAttribute(codata_persistent_full<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
-      }
-    } else {
-      cudaFuncSetAttribute(codata_persistent_full<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, 49152);
-    }
+    // Shared memory tuning skipped for vanilla (28K fits 48K)
     cudaEvent_t start, stop;
     cudaEventCreate(&start); cudaEventCreate(&stop);
     cudaEventRecord(start);
-    if(ndim==2) codata_persistent_full<2><<<nWorkers,256,shmem>>>(d_queues,nQueues,d_block_offsets,d_block_counts,d_block_batch_next,d_block_tasklets,dd,d_pos_x,d_pos_y,d_pos_z,d_step_cnt,d_alive,d_block_pending,d_global_unfinished);
-    else codata_persistent_full<3><<<nWorkers,256,shmem>>>(d_queues,nQueues,d_block_offsets,d_block_counts,d_block_batch_next,d_block_tasklets,dd,d_pos_x,d_pos_y,d_pos_z,d_step_cnt,d_alive,d_block_pending,d_global_unfinished);
+    // VANILLA single persistent launch — kernel-only warmup20 median100
+    if(ndim==2) codata_vanilla_persistent<2><<<nWorkers,256,shmem>>>(d_queues,nQueues,d_block_offsets,d_block_counts,d_block_batch_next,d_block_tasklets,dd,d_pos_x,d_pos_y,d_pos_z,d_step_cnt,d_alive,d_block_pending,d_global_unfinished);
+    else codata_vanilla_persistent<3><<<nWorkers,256,shmem>>>(d_queues,nQueues,d_block_offsets,d_block_counts,d_block_batch_next,d_block_tasklets,dd,d_pos_x,d_pos_y,d_pos_z,d_step_cnt,d_alive,d_block_pending,d_global_unfinished);
     cudaEventRecord(stop);
     cudaEventSynchronize(stop);
     float ms=0; cudaEventElapsedTime(&ms, start, stop);
