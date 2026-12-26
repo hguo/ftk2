@@ -65,6 +65,14 @@ if(FTK_ENABLE_BENCHMARKS)
   endif()
 
 
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_codata_single.cpp")
+    add_executable(bench_codata_single bench_codata_single.cpp)
+    target_link_libraries(bench_codata_single PRIVATE ftk2_particle ftk2)
+    target_include_directories(bench_codata_single PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+    set_target_properties(bench_codata_single PROPERTIES CXX_STANDARD 17)
+    message(STATUS "Benchmark bench_codata_single enabled (CoDATA single GM/TM/CoDATA)")
+  endif()
+
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_codata_endloc.cu")
     add_executable(bench_codata_endloc bench_codata_endloc.cu)
     target_link_libraries(bench_codata_endloc PRIVATE ftk2_particle ftk2)
