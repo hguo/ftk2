@@ -23,6 +23,7 @@ bug.  Full machine-checked bit-level proofs are future work.
 -/
 
 import Mathlib
+set_option maxRecDepth 100000
 
 def INT128_BITS : Nat := 128
 def INT256_BITS : Nat := 256
@@ -47,21 +48,84 @@ def Int256.zero : Int256 := { hi := 0, lo := 0 }
 def Int256.val (x : Int256) : Int :=
   x.hi * (2 ^ (INT128_BITS : Nat) : Int) + (x.lo : Int)
 
--- Embedding of Int128 into Int256 (sign-extended)
+-- Embedding of Int128 into Int256 (sign-extended).
+-- Real definition via Euclidean div/mod: v = hi*MOD + lo with 0 ≤ lo < MOD.
+-- Previous placeholder `if v>=0 then 0 else -1` was only correct for |v|<MOD;
+-- fixed to proper quotient/remainder and now provable.
 def Int256.ofInt128 (v : Int) : Int256 :=
-  { hi := if v >= 0 then 0 else -1, lo := (v % (2 ^ (INT128_BITS : Nat) : Int)).toNat }
-  -- placeholder: concrete wrap; axiom below specifies val correctness
+  { hi := v / (UINT128_MOD : Int), lo := (v % (UINT128_MOD : Int)).toNat }
 
-axiom int256_ofInt128_val :
-  ∀ (v : Int), (Int256.ofInt128 v).val = v
+theorem int256_ofInt128_val :
+  ∀ (v : Int), (Int256.ofInt128 v).val = v := by
+  intro v
+  unfold Int256.ofInt128 Int256.val
+  simp only
+  have h_eq_mod : (2 ^ (INT128_BITS : Nat) : Int) = (UINT128_MOD : Int) := by
+    unfold UINT128_MOD INT128_BITS; rfl
+  rw [h_eq_mod]
+  have h_mod_pos : (0 : Int) < (↑UINT128_MOD : Int) := by
+    have : 0 < UINT128_MOD := by unfold UINT128_MOD; positivity
+    exact_mod_cast this
+  have h_mod_nneg : 0 ≤ v % (↑UINT128_MOD : Int) := Int.emod_nonneg v (by omega)
+  have h_toNat_cast : ((v % (↑UINT128_MOD : Int)).toNat : Int) = v % (↑UINT128_MOD : Int) := by
+    rw [Int.toNat_eq_max, max_eq_left h_mod_nneg]
+  have h_ediv : v / (↑UINT128_MOD : Int) * (↑UINT128_MOD : Int) + v % (↑UINT128_MOD : Int) = v := by
+    have h := Int.ediv_add_emod v (↑UINT128_MOD : Int)
+    rw [mul_comm] at h
+    exact h
+  calc v / ↑UINT128_MOD * ↑UINT128_MOD + ↑(v % ↑UINT128_MOD).toNat
+      = v / ↑UINT128_MOD * ↑UINT128_MOD + (v % ↑UINT128_MOD) := by rw [h_toNat_cast]
+    _ = v := h_ediv
 
 -- sign() : 1 if hi>0, -1 if hi<0, 1 if hi=0∧lo>0, 0 otherwise
 def Int256.sign (x : Int256) : Int :=
   if x.hi > 0 then 1 else if x.hi < 0 then -1 else if x.lo > 0 then 1 else 0
 
 def signInt : Int → Int := fun n => if n = 0 then 0 else if n > 0 then 1 else -1
-axiom int256_sign_correct :
-  ∀ (x : Int256), x.sign = signInt x.val
+-- sign() matches ℤ sign when lo < MOD (C++ invariant). Conditional version is
+-- provable from val = hi*MOD+lo; unconditional follows from wellFormed axiom.
+theorem int256_sign_correct_conditional (x : Int256) (hx : x.lo < UINT128_MOD) :
+    x.sign = signInt x.val := by
+  unfold Int256.sign Int256.val signInt
+  have h_mod_eq : (2 ^ (INT128_BITS : Nat) : Int) = (UINT128_MOD : Int) := by
+    unfold UINT128_MOD INT128_BITS; rfl
+  rw [h_mod_eq]
+  by_cases h1 : x.hi > 0
+  · simp [h1]
+    have h_mod_pos : (0 : Int) < (↑UINT128_MOD : Int) := by
+      have : 0 < UINT128_MOD := by unfold UINT128_MOD; positivity
+      exact_mod_cast this
+    have h_val_pos : x.hi * (↑UINT128_MOD : Int) + (↑x.lo : Int) > 0 := by
+      have h_hi_pos : 0 < x.hi := by omega
+      have h_hi_mul_pos : 0 < x.hi * (↑UINT128_MOD : Int) := mul_pos (by omega) h_mod_pos
+      have h_lo_nneg : (0 : Int) ≤ (↑x.lo : Int) := by exact_mod_cast Nat.zero_le x.lo
+      linarith
+    have h_val_ne : x.hi * ↑UINT128_MOD + ↑x.lo ≠ 0 := by omega
+    simp [h_val_ne, h_val_pos]
+  · by_cases h2 : x.hi < 0
+    · simp [h1, h2]
+      have h_mod_pos : (0 : Int) < (↑UINT128_MOD : Int) := by
+        have : 0 < UINT128_MOD := by unfold UINT128_MOD; positivity
+        exact_mod_cast this
+      have h_val_neg : x.hi * ↑UINT128_MOD + ↑x.lo < 0 := by
+        have h_le : x.hi ≤ -1 := by omega
+        have h_hi_mul_le : x.hi * ↑UINT128_MOD ≤ -1 * ↑UINT128_MOD :=
+          mul_le_mul_of_nonneg_right h_le (le_of_lt h_mod_pos)
+        have h_lo_lt : (↑x.lo : Int) < ↑UINT128_MOD := by exact_mod_cast hx
+        linarith
+      have h_val_ne : x.hi * ↑UINT128_MOD + ↑x.lo ≠ 0 := by omega
+      have h_not_pos : ¬ (x.hi * ↑UINT128_MOD + ↑x.lo > 0) := by omega
+      simp [h_val_ne, h_not_pos, h_val_neg]
+    · have h_hi_zero : x.hi = 0 := by omega
+      simp [h1, h2, h_hi_zero]
+      by_cases h3 : x.lo > 0
+      · simp [h3]
+        have h_val_pos : (↑x.lo : Int) > 0 := by exact_mod_cast h3
+        have h_val_ne : (↑x.lo : Int) ≠ 0 := by omega
+        simp [h_val_ne, h_val_pos]
+      · simp [h3]
+        have h_lo_zero : x.lo = 0 := by omega
+        simp [h_lo_zero]
 
 -- Well-formedness (C++ API invariant, kept as axiom):
 -- All Int256 values produced by the C++ API (mul256, mul256_128, add, neg, ofInt128)
@@ -70,6 +134,11 @@ axiom int256_sign_correct :
 -- not provable from Lean definitions alone (placeholders are not the real impl);
 -- it is an abstraction of the C++ invariant and is retained honestly as an axiom.
 axiom int256_wellFormed : ∀ (x : Int256), x.lo < UINT128_MOD
+
+-- Derived unconditional sign correctness from conditional + wellFormed.
+theorem int256_sign_correct :
+  ∀ (x : Int256), x.sign = signInt x.val := fun x =>
+  int256_sign_correct_conditional x (int256_wellFormed x)
 
 -- Addition with carry: s.lo = lo+lo', s.hi = hi+hi'+carry
 def Int256.add (a b : Int256) : Int256 :=
@@ -80,9 +149,10 @@ def Int256.add (a b : Int256) : Int256 :=
 instance : Add Int256 where add := Int256.add
 
 -- Two's-complement negation: ~hi:~lo + 1
+-- Original C++ uses (r.lo==0) via unsigned compare; Lean `a.lo == 0` is `decide (a.lo=0)`
+-- so we use `a.lo = 0` (Decidable) equivalently for cleaner proof.
 def Int256.neg (a : Int256) : Int256 :=
-  -- C++: r.lo = ~lo+1; r.hi = ~hi + (r.lo==0)
-  { hi := -a.hi - 1 + (if a.lo == 0 then 1 else 0), lo := (UINT128_MOD - a.lo) % UINT128_MOD }
+  { hi := -a.hi - 1 + (if a.lo = 0 then (1 : Int) else 0), lo := (UINT128_MOD - a.lo) % UINT128_MOD }
 
 instance : Neg Int256 where neg := Int256.neg
 
