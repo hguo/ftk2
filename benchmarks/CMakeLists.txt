@@ -65,6 +65,15 @@ if(FTK_ENABLE_BENCHMARKS)
   endif()
 
 
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_codata_vanilla_sweep.cu")
+    add_executable(bench_codata_vanilla_sweep bench_codata_vanilla_sweep.cu)
+    target_link_libraries(bench_codata_vanilla_sweep PRIVATE ftk2_particle ftk2)
+    target_include_directories(bench_codata_vanilla_sweep PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+    set_target_properties(bench_codata_vanilla_sweep PROPERTIES CXX_STANDARD 17 CUDA_STANDARD 17)
+    set_source_files_properties(bench_codata_vanilla_sweep.cu PROPERTIES LANGUAGE CUDA)
+    message(STATUS "Benchmark bench_codata_vanilla_sweep enabled (vanilla plume comprehensive)")
+  endif()
+
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_codata_endloc.cu")
     add_executable(bench_codata_endloc bench_codata_endloc.cu)
     target_link_libraries(bench_codata_endloc PRIVATE ftk2_particle ftk2)
