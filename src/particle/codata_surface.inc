@@ -9,11 +9,12 @@ struct CodataSurfaceField {
   int dims[3]={0,0,0};
 };
 inline bool codata_surface_create(const float4* h_vel_uvw, const int dims[3], CodataSurfaceField& out) {
+  cudaGetLastError();
   out.dims[0]=dims[0]; out.dims[1]=dims[1]; out.dims[2]=dims[2];
   cudaChannelFormatDesc desc = cudaCreateChannelDesc<float4>();
   cudaExtent ext = make_cudaExtent(dims[0], dims[1], dims[2]);
   cudaError_t e = cudaMalloc3DArray(&out.arr, &desc, ext, cudaArraySurfaceLoadStore);
-  if(e!=cudaSuccess){ fprintf(stderr,"[surface] cudaMalloc3DArray failed: %s\n", cudaGetErrorString(e)); return false; }
+  if(e!=cudaSuccess){ fprintf(stderr,"[surface] cudaMalloc3DArray failed: %s\n", cudaGetErrorString(e)); cudaGetLastError(); return false; }
   cudaMemcpy3DParms p={0};
   p.srcPtr = make_cudaPitchedPtr((void*)h_vel_uvw, dims[0]*sizeof(float4), dims[0], dims[1]);
   p.dstArray = out.arr; p.extent = ext; p.kind = cudaMemcpyHostToDevice;
@@ -70,7 +71,7 @@ double codata_surface_codata_timed_kernel(
     cudaMalloc(&d_alive,n_particles*sizeof(int)); cudaMalloc(&d_next_alive,n_particles*sizeof(int));
     cudaMemcpy(d_pos_x,h_seed_x,n_particles*sizeof(float),cudaMemcpyHostToDevice); cudaMemcpy(d_pos_y,h_seed_y,n_particles*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&h_seed_z) cudaMemcpy(d_pos_z,h_seed_z,n_particles*sizeof(float),cudaMemcpyHostToDevice);
     std::vector<int> h_one(n_particles,1); cudaMemcpy(d_alive,h_one.data(),n_particles*sizeof(int),cudaMemcpyHostToDevice);
-    ParticleDeviceDataOpt dd{}; dd.vel_uvw=d_vel; dd.pos_x=d_pos_x; dd.pos_y=d_pos_y; dd.pos_z=d_pos_z; dd.alive=d_alive; dd.ndim=ndim; dd.dims[0]=dims[0]; dd.dims[1]=dims[1]; dd.dims[2]=(ndim==3?dims[2]:1); dd.dt=dt; dd.max_steps=max_steps; dd.n_particles=n_particles; dd.n_blocks[0]=n_blocks[0]; dd.n_blocks[1]=n_blocks[1]; dd.n_blocks[2]=(ndim==3?n_blocks[2]:1); dd.block_size[0]=block_size[0]; dd.block_size[1]=block_size[1]; dd.block_size[2]=(ndim==3?block_size[2]:1); dd.integrator=integrator; dd.g=(integrator==0?1:2); dd.surf=sf.surf;
+    ParticleDeviceDataOpt dd{}; dd.vel_uvw=d_vel; dd.pos_x=d_pos_x; dd.pos_y=d_pos_y; dd.pos_z=d_pos_z; dd.alive=d_alive; dd.ndim=ndim; dd.dims[0]=dims[0]; dd.dims[1]=dims[1]; dd.dims[2]=(ndim==3?dims[2]:1); dd.dt=dt; dd.max_steps=max_steps; dd.n_particles=n_particles; dd.n_blocks[0]=n_blocks[0]; dd.n_blocks[1]=n_blocks[1]; dd.n_blocks[2]=(ndim==3?n_blocks[2]:1); dd.block_size[0]=block_size[0]; dd.block_size[1]=block_size[1]; dd.block_size[2]=(ndim==3?block_size[2]:1); dd.integrator=integrator; dd.g=(integrator==0?1:2); dd.use_smem=(use_smem?1:0); dd.surf=sf.surf;
     // host-loop CoDATA step kernel (shared + surface fallback, no MPMC deadlock)
     int tpb=256;
     // shmem for 9^3 float4 = 729*16=11664

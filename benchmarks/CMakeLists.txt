@@ -79,3 +79,12 @@ if(FTK_ENABLE_BENCHMARKS)
   # - bench_streaming_memory.cpp (ITER 57k*16 / W7-X 48M streaming vs bulk)
   # Add them here when implemented; keep integer-geometry only, no float topology.
 endif()
+
+# CoDATA SHM on/off: shared staging vs noSMEM on plume 126x126x512 (paper Fig3 1.66-3.88x)
+if(TARGET ftk2 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_shm_sweep.cu")
+  add_executable(bench_shm_sweep "${CMAKE_CURRENT_SOURCE_DIR}/bench_shm_sweep.cu")
+  target_link_libraries(bench_shm_sweep PRIVATE ftk2 ftk2_particle)
+  target_include_directories(bench_shm_sweep PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+  set_target_properties(bench_shm_sweep PROPERTIES CUDA_ARCHITECTURES 80 CUDA_STANDARD 17)
+  message(STATUS "Benchmark bench_shm_sweep enabled (CoDATA SHM on/off plume)")
+endif()

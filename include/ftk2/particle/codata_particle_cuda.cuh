@@ -206,6 +206,7 @@ struct ParticleDeviceDataOpt {
   int block_size[3] = {8,8,8};
   int integrator = 1;
   int g = 1;
+  int use_smem = 1; // 0=force global/surface, 1=allow shared staging if tile fits
   cudaSurfaceObject_t surf = 0; // 0=global __ldg fallback, else surface cache (TM-POP / CoDATA fallback)
 };
 int  codata_opt_num_workers_for_device(int integrator);

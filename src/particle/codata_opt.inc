@@ -446,7 +446,7 @@ __global__ void codata_opt_step_kernel(ParticleDeviceDataOpt dd, float* next_x, 
   int tile_n=tx*ty*tz;
   extern __shared__ float4 sh_tile[];
   int tid=threadIdx.x, nthreads=blockDim.x;
-  bool use_shared = (tile_n * (int)sizeof(float4) <= 49152);
+  bool use_shared = (dd.use_smem != 0) && (tile_n * (int)sizeof(float4) <= 49152);
   if(use_shared){
     for(int base=0;base<tile_n;base+=nthreads){ int li=base+tid; if(li<tile_n){ int lz=(NDIM==3? li/(tx*ty):0); int ly=(NDIM==3? (li % (tx*ty))/tx : li/tx); int lx=(NDIM==3? li % tx : li % tx); int gx=x0+lx, gy=y0+ly, gz=z0+lz; int gidx=(NDIM==3? gx+dd.dims[0]*(gy+dd.dims[1]*gz): gx+dd.dims[0]*gy); sh_tile[li]=__ldg(&dd.vel_uvw[gidx]); } }
     __syncthreads();
