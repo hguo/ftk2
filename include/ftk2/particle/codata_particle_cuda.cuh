@@ -1,17 +1,18 @@
 #pragma once
 /**
- * CoDATA vanilla — faithful to paper 2612.18765
+ * CoDATA vanilla — faithful to paper 2612.18765, pure-GPU live MPMC
  * Three versions only: GM-POP (__ldg global), TM-POP (surface), CoDATA vanilla
- * (pure-GPU live MPMC, NO regroup, NO host loop).
+ * (NO regroup, NO host loop).
  * Plume 126x126x512 97542144B planar → float4 surface cudaArray 130MB
- * Fixed ghost (b+1)^3 9^3 11.6K+M*4=28K 3/SM, single prec, M=4096 Q=4
- * nWorkers 168 Euler/56 RK4 (168 both if 28K fits), shm_thresh=4 exch_thresh=4
+ * Fixed ghost (b+1)^3 9^3 11.6K+M*4=28K <48KB 1/SM (both Euler/RK4 same tile, not 10^3 vs 12^3), single prec, M=4096 Q=8
+ * nWorkers 168 Euler (3/SM) / 56 RK4 (1/SM), shm_thresh=32 exch_thresh=32, block held by multiple SMs via atomic batch_next + MPMC
  */
 #if FTK_HAVE_CUDA
 #include <cuda_runtime.h>
 #endif
 #include <cstddef>
 #include <algorithm>
+#include <string>
 namespace ftk2 {
 
 struct MPMCQueue {
@@ -24,6 +25,9 @@ struct MPMCQueue {
 };
 
 // Device data — single prec float, AoS float4 padded (12B→16B, 1 tx/corner)
+// Final config: fixed ghost (b+1)^3 9^3 28K Euler / (b+2g)^3 12^3 43.6K RK4 1/SM, surface substrate always cudaArray 130MB
+// affinity cache sh_cache_bid reuse without flush, Q8 M4096 thresh8 (paper default 4, optimized 8), single persistent <<<nWorkers,256,shmem>>> 56 RK4 1/SM 168 Euler 3/SM
+// Smart copy: use_dual true => surf+gm dual 260MB (staging via __ldg 729×16 coalesced), false => surf only 130MB (staging via surf3Dread cooperative 3/thread, fallback always surf)
 struct ParticleDeviceDataOpt {
   const float4* vel_uvw=nullptr;
   float* pos_x=nullptr;
@@ -39,11 +43,12 @@ struct ParticleDeviceDataOpt {
   int n_blocks[3]={1,1,1};
   int block_size[3]={8,8,8};
   int integrator=1; // 0 Euler 1 RK4
-  cudaSurfaceObject_t surf=0; // 0 → __ldg global fallback, else surface cache
-  int shm_thresh=4;  // SHM vs surface: batch <= thresh skip SHM (default 4)
-  int exch_thresh=4; // exchange vs local: batch <= thresh keep local (default 4)
-  int g=0;           // ghost expansion: 0=Euler 9^3, 2=RK4 12^3 (b+1+2*g ~12^3)
+  cudaSurfaceObject_t surf=0; // 0 → __ldg global fallback, else surface cache (always for CoDATA)
+  int shm_thresh=8;  // SHM vs surface: batch <= thresh skip SHM (paper default 4, optimized 8)
+  int exch_thresh=8; // exchange vs local: batch <= thresh keep local (paper default 4, optimized 8)
+  int g=0;           // ghost expansion: 0=Euler 9^3 28K, 2=RK4 12^3 43.6K (b+1+2*g)
   int M=4096;        // batch size, shmem M*4
+  int use_dual=1;    // smart copy: 1 => dual surf+gm (stage via __ldg), 0 => surf only (stage via surf3Dread)
 };
 
 inline void codata_default_blocking(const int dims[3], int ndim, int n_blocks[3], int block_size[3]){
@@ -69,6 +74,9 @@ int codata_mpmc_num_queues_for_device(int nBlocks);
 int codata_opt_num_workers_for_device(int integrator);
 size_t codata_opt_shmem_bytes(int b,int ndim,int g,int M);
 size_t codata_opt_shmem_bytes(int b,int ndim);
+void codata_opt_set_config(int shm_thresh,int exch_thresh,int M,int g,int nQov);
+void codata_opt_get_config(int &shm_thresh,int &exch_thresh,int &M,int &g,int &nQov);
+void codata_opt_set_fused(bool fused);
 void codata_mpmc_create_queues(MPMCQueue* hq,int nQ,int nBlocks);
 void codata_mpmc_destroy_queues(MPMCQueue* hq,int nQ);
 void codata_mpmc_reset_queues(MPMCQueue* d_queues, MPMCQueue* h_queues, int nQueues);
@@ -77,13 +85,25 @@ void codata_interleave_velocities_float4_f(const float* hu,const float* hv,const
 struct CodataSurfaceField{ cudaArray_t arr=nullptr; cudaSurfaceObject_t surf=0; int dims[3]={0,0,0}; };
 bool codata_surface_create(const float4* hv,const int dims[3],CodataSurfaceField& o);
 void codata_surface_destroy(CodataSurfaceField& f);
+bool codata_surface_alloc(const int dims[3], CodataSurfaceField& o);
+bool codata_surface_copy_h2d(const float4* hv, CodataSurfaceField& o);
+
+// Smart copy heuristic — choose 1 copy (surf only) vs 2 copies (surf+gm) based on hardware and problem size
+// Hardware: sharedPerBlock 48K A30 vs 164K A100, multiProcessorCount 56 vs108, BW ~933G vs1.5T, PCIe ~12G pageable /32G pinned
+// Problem: H2D_field=130MB, H2D_pos=N*12B, kernel_est = N*steps*FLOP_per_step / (peak*%peak_est) FLOP 25 Euler 100 RK4, %peak 1.7% Euler 5.25% RK4 A30 (28.3% A100)
+// Rule: if H2D_total > kernel_est*0.3 -> 1 copy surf only (saves 130MB ~10ms pageable /0.14ms HBM); else 2 copies (kernel 3% faster via __ldg staging)
+// Also if sharedPerBlock <49152 and integrator==1 (RK4 12^3 43.6K) -> prefer 1 copy because __ldg benefit marginal vs surface fallback 8%
+bool use_dual_copy(int nSM, size_t sharedPerBlock, size_t N, int steps, int integrator);
+bool codata_opt_choose_copies(size_t N, int steps, int integrator);
+bool codata_opt_choose_copies_log(size_t N, int steps, int integrator, std::string &reason, double *h2d_ms=nullptr, double *kernel_ms=nullptr);
+void codata_opt_set_force_dual(int mode); // -1 auto smart, 0 force surf only, 1 force dual
 
 // timed kernels — kernel-only warmup20 median100, end-location ping-pong
 double codata_gm_pop_timed_kernel(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int warm,int rep,double& rho,int& nbt,int& nocc);
 double codata_surface_timed_kernel(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int warm,int rep,double& rho,int& nbt,int& nocc);
 double codata_opt_timed_kernel(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int nQov,int warm,int rep,double& rho,int& nbt,int& nocc);
 double codata_opt_timed_kernel_ex(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int nQov,int warm,int rep,int shm_thresh,int exch_thresh,int M,int g,double& rho,int& nbt,int& nocc);
-void codata_opt_set_config(int shm_thresh,int exch_thresh,int M,int g,int nQov);
-void codata_opt_get_config(int &shm_thresh,int &exch_thresh,int &M,int &g,int &nQov);
+double codata_opt_timed_kernel_with_dual(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc);
+double codata_opt_timed_kernel_only(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc);
 
 } // ftk2

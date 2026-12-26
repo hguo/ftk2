@@ -88,3 +88,12 @@ if(FTK_ENABLE_BENCHMARKS)
   # - bench_streaming_memory.cpp (ITER 57k*16 / W7-X 48M streaming vs bulk)
   # Add them here when implemented; keep integer-geometry only, no float topology.
 endif()
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_codata_compress.cu")
+    add_executable(bench_codata_compress bench_codata_compress.cu)
+    target_link_libraries(bench_codata_compress PRIVATE ftk2_particle ftk2)
+    target_include_directories(bench_codata_compress PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+    set_target_properties(bench_codata_compress PROPERTIES CXX_STANDARD 17 CUDA_STANDARD 17)
+    set_source_files_properties(bench_codata_compress.cu PROPERTIES LANGUAGE CUDA)
+    message(STATUS "Benchmark bench_codata_compress enabled (CoDATA compression FP16/ZFP)")
+  endif()
