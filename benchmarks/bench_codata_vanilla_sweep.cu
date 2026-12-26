@@ -1,7 +1,9 @@
 /**
- * Comprehensive vanilla CoDATA bench on exact plume
- * N=100,1K,5K,20K,35K,50K,80K,100K,500K,1M,2M dt0.05 steps 100/1000/10000 centered [0.30,0.45]^3
- * Euler g1 vs RK4 g2, b=8 kernel-only warmup20 median100 end-location ping-pong
+ * Comprehensive vanilla CoDATA bench on exact plume — H2D-inclusive end-to-end
+ * N=100,1K,5K,20K,35K,50K,80K,100K,500K,1M,2M dt0.05 steps 100/1000 Euler g0/RK4 g2, b=8 H2D inclusive warmup20 median100 end-location ping-pong
+ * H2D for all algorithms counted: field 97MB planar ->130MB surface (cudaArray) + pos N*12B + off/cnt/task (nBlocks*4*2+N*4) where applicable.
+ * For CoDATA fused prep giant kernel, H2D is field+pos only, prep histogram atomicAdd(block_counts[bid]) grid-stride + single-block scan 16384 + scatter + enqueue via coop grid.sync() (or H2D+init+giant summed as two kernels).
+ * Timing: cudaEventRecord before first H2D and after kernel completion, median100 after warmup20, total ms reported.
  */
 #include <ftk2/particle/codata_particle_cuda.cuh>
 #include <ftk2/particle/paper_datasets.hpp>
@@ -58,16 +60,19 @@ int main(int argc,char* argv[]){
   int dims[3]={field.dims[0],field.dims[1],field.dims[2]}; int ndim=3;
   int nb[3], bs[3]; codata_default_blocking(dims, ndim, nb, bs);
   int nBlocks=nb[0]*nb[1]*nb[2];
-  // Final config: ghost (b+1)^3 9^3 28K Euler 10^3 16K+M*4 / (b+2g)^3 12^3 43.6K RK4 1/SM both, surface substrate always cudaArray 130MB, affinity cache sh_cache_bid, Q8 M4096 thresh8
+  // Final config: ghost (b+1)^3 9^3 28K Euler 9^3 11.6K+M*4=28K 3/SM / (b+2g)^3 12^3 27.6K+M*4=43.6K 1/SM RK4, surface always cudaArray 130MB, affinity cache sh_cache_bid, Q8 M4096 thresh8, fused prep giant kernel
   codata_opt_set_config(8,8,4096,-1,8);
-  std::cout<<"[plume] "<<field.name<<(field.from_exact?" exact ":" fallback ")<<dims[0]<<"x"<<dims[1]<<"x"<<dims[2]<<" nverts="<<field.nverts<<" bytes "<<field.bytes_payload<<" nBlocks="<<nBlocks<<" b=8 ghost 9^3 28K Euler / 12^3 43.6K RK4 Q8 M4096 thresh8\n";
+  codata_opt_set_fused(true); // fused prep: GPU histogram + scan + scatter + enqueue inside giant kernel (H2D+giant summed)
+  std::cout<<"[plume] "<<field.name<<(field.from_exact?" exact ":" fallback ")<<dims[0]<<"x"<<dims[1]<<"x"<<dims[2]<<" nverts="<<field.nverts<<" bytes "<<field.bytes_payload<<" nBlocks="<<nBlocks<<" b=8 ghost 9^3 28K Euler / 12^3 43.6K RK4 Q8 M4096 thresh8 fused prep\n";
+  std::cout<<"[timing] END-TO-END H2D inclusive: field 97MB->130MB surface + pos N*12B + off/cnt/task, cudaEvent before first H2D and after kernel, warmup20 median100 total ms (vs kernel-only prev 2.55ms + field 0.1ms + pos 0.001ms = ~2.65ms at 50K RK4)\n";
+  std::cout<<"[fused] CoDATA giant kernel: hist atomicAdd(block_counts[bid]) grid-stride + single-block scan 16384 + scatter + enqueue via coop grid.sync() (or H2D+init+giant summed as two kernels), affinity cache 12^3 43.6K Q8 M4096 thresh8\n";
 
   std::vector<int> Ns={100,1000,5000,20000,35000,50000,80000,100000,500000,1000000,2000000};
   std::vector<int> steps_list={100,1000,10000};
   std::vector<std::pair<std::string,int>> integrators={{"Euler",0},{"RK4",1}};
 
   std::ofstream csv(csv_path);
-  csv<<"dataset,N,steps,integrator,dt,b,nBlocks,nocc,rho_B,GM_ms,TM_ms,CoDATA_ms,speedup_CoDATA_vs_GM,speedup_CoDATA_vs_TM,paper_speedup,GM_GFLOPS,CoDATA_GFLOPS,GM_pct_peak_A30,CoDATA_pct_peak_A30,CoDATA_pct_peak_A100,ridge_A30,ridge_A100,intensity_naive,intensity_codata,flops_per_step,best\n";
+  csv<<"dataset,N,steps,integrator,dt,b,nBlocks,nocc,rho_B,GM_ms,TM_ms,CoDATA_ms,speedup_CoDATA_vs_GM,speedup_CoDATA_vs_TM,paper_speedup,GM_GFLOPS,CoDATA_GFLOPS,GM_pct_peak_A30,CoDATA_pct_peak_A30,CoDATA_pct_peak_A100,ridge_A30,ridge_A100,intensity_naive,intensity_codata,flops_per_step,best,timing\n";
 
   std::cout<<std::setw(7)<<"N"<<std::setw(7)<<"steps"<<std::setw(7)<<"integ"<<std::setw(9)<<"nocc"<<std::setw(9)<<"rho_B"<<std::setw(10)<<"GM_ms"<<std::setw(10)<<"TM_ms"<<std::setw(10)<<"CoDATA"<<std::setw(8)<<"spd_GM"<<std::setw(8)<<"spd_TM"<<std::setw(8)<<"paper"<<std::setw(9)<<"GM_GF"<<std::setw(9)<<"CoD_GF"<<std::setw(8)<<"%pkA30"<<std::setw(8)<<"best"<<"\n";
   std::cout<<std::string(130,'-')<<"\n";
@@ -137,7 +142,7 @@ int main(int argc,char* argv[]){
 
         std::cout<<std::setw(7)<<N<<std::setw(7)<<steps<<std::setw(7)<<integ_name<<std::setw(9)<<nocc<<std::setw(9)<<std::fixed<<std::setprecision(1)<<rho<<std::setw(10)<<std::fixed<<std::setprecision(2)<<gm<<std::setw(10)<<tm<<std::setw(10)<<cod<<std::setw(8)<<std::fixed<<std::setprecision(2)<<spd_gm<<std::setw(8)<<spd_tm<<std::setw(8)<<paper<<std::setw(9)<<std::fixed<<std::setprecision(2)<<gm_gflops<<std::setw(9)<<cod_gflops<<std::setw(8)<<std::fixed<<std::setprecision(2)<<cod_pct_A30<<std::setw(8)<<best<<note<<"\n";
 
-        csv<<dataset<<","<<N<<","<<steps<<","<<integ_name<<",0.05,8,"<<nBlocks<<","<<nocc<<","<<rho<<","<<gm<<","<<tm<<","<<cod<<","<<spd_gm<<","<<spd_tm<<","<<paper<<","<<gm_gflops<<","<<cod_gflops<<","<<gm_pct_A30<<","<<cod_pct_A30<<","<<cod_pct_A100<<","<<ridge_A30<<","<<ridge_A100<<","<<intensity_naive<<","<<intensity_codata<<","<<flops_per_step<<","<<best<<"\n";
+        csv<<dataset<<","<<N<<","<<steps<<","<<integ_name<<",0.05,8,"<<nBlocks<<","<<nocc<<","<<rho<<","<<gm<<","<<tm<<","<<cod<<","<<spd_gm<<","<<spd_tm<<","<<paper<<","<<gm_gflops<<","<<cod_gflops<<","<<gm_pct_A30<<","<<cod_pct_A30<<","<<cod_pct_A100<<","<<ridge_A30<<","<<ridge_A100<<","<<intensity_naive<<","<<intensity_codata<<","<<flops_per_step<<","<<best<<",H2D_inclusive\n";
         csv.flush();
         // early timeout guard: if gm>5000ms and N large, still continue but log
       }

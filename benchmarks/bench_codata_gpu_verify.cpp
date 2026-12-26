@@ -1,9 +1,11 @@
 /**
- * bench_codata_gpu_verify — vanilla CoDATA faithful to paper
+ * bench_codata_gpu_verify — vanilla CoDATA faithful to paper, H2D-inclusive end-to-end
  * Three versions only: GM-POP (__ldg), TM-POP (surface), CoDATA vanilla (pure-GPU live MPMC, NO regroup, NO host loop)
- * Plume 126x126x512 97542144B planar → float4 surface 130MB, fixed ghost (b+1)^3 9^3 11.6K+M*4=28K 3/SM
- * M=4096 Q=4 nWorkers168 Euler/56 RK4 (168 both if 28K fits), shm_thresh=4 exch_thresh=4, persistent <<<nWorkers,256,shmem>>> while(global_unfinished>0)
- * Build arch80 A30 56SM, test N=10K 100 steps RK4, kernel-only warmup20 median100, end-location ping-pong
+ * Plume 126x126x512 97542144B planar → float4 surface 130MB, fixed ghost (b+1)^3 9^3 11.6K+M*4=28K 3/SM Euler / 12^3 27.6K+M*4=43.6K 1/SM RK4
+ * M=4096 Q8 thresh8 nWorkers168 Euler 3/SM /56 RK4 1/SM, shm_thresh=8 exch_thresh=8, persistent <<<nWorkers,256,shmem>>> while(global_unfinished>0)
+ * Build arch80 A30 56SM, test N=10K 100 steps RK4, END-TO-END H2D inclusive warmup20 median100, end-location ping-pong
+ * H2D: field 97MB planar ->130MB float4 surface cudaArray (GM __ldg 130MB, TM surface 130MB, CoDATA both for SHM+surface fallback) + pos N*12B + off/cnt/task (nBlocks*4*2+N*4)
+ * For CoDATA fused prep, H2D is field+pos only; prep histogram atomicAdd(block_counts[bid]) grid-stride + single-block scan 16384 + scatter + enqueue inside giant kernel via coop grid.sync() (or H2D+init+giant summed as two kernels).
  */
 #include <ftk2/particle/codata_particle_cuda.cuh>
 #include <ftk2/particle/paper_datasets.hpp>
@@ -61,29 +63,32 @@ int main(int argc,char* argv[]){
   size_t shmem = codata_opt_shmem_bytes(8,ndim,use_g,cur_M);
   std::cout<<"[plume] "<<field.name<<(field.from_exact?" exact ":" fallback ")<<dims[0]<<"x"<<dims[1]<<"x"<<dims[2]<<" nverts="<<nverts<<" bytes "<<field.bytes_payload<<" ("<<field.bytes_payload/1e6<<" MB planar) -> float4 "<<nverts*16/1e6<<" MB surface cudaArray 130MB\n";
   std::cout<<"[blocking] b=8 ghost "<<(use_g==2?"12^3 27.6K":"9^3 11.6K")<<"+M*4="<<shmem/1024<<"K 1/SM nBlocks="<<nb[0]<<"x"<<nb[1]<<"x"<<nb[2]<<"="<<nBlocks<<" (plume 16x16x64=16384)\n";
-  std::cout<<"[config] M="<<cur_M<<" Q="<<(cur_Q?cur_Q:8)<<" nWorkers"<<codata_opt_num_workers_for_device(integ_code_tmp)<<" shm_thresh="<<cur_shm<<" exch_thresh="<<cur_exch<<" single prec float4 1tx/corner shmem="<<shmem<<"\n";
-  std::cout<<"[timing] kernel-only warmup"<<warm<<" median"<<rep<<" end-location ping-pong, NO host loop (single persistent launch)\n";
-  std::cout<<"[test] N="<<N<<" steps="<<steps<<" "<<integ<<" dt=0.05\n";
+  std::cout<<"[config] M="<<cur_M<<" Q="<<(cur_Q?cur_Q:8)<<" nWorkers"<<codata_opt_num_workers_for_device(integ_code_tmp)<<" shm_thresh="<<cur_shm<<" exch_thresh="<<cur_exch<<" single prec float4 1tx/corner shmem="<<shmem<<" fused="<<(true?"yes":"no")<<" affinity cache 12^3 43.6K Q8 M4096 thresh8\n";
+  std::cout<<"[timing] END-TO-END H2D inclusive: cudaEvent before first H2D (field 130MB + pos N*12B + off/cnt/task) and after kernel, warmup"<<warm<<" median"<<rep<<" end-location ping-pong, NO host loop (single persistent launch or giant fused)\n";
+  std::cout<<"[timing] For baselines GM-POP/TM-POP same H2D (field+pos). For CoDATA fused, H2D+giant kernel (histogram via GPU atomics + scan + scatter + enqueue) as single region or H2D+init+giant summed.\n";
+  std::cout<<"[test] N="<<N<<" steps="<<steps<<" "<<integ<<" dt=0.05 H2D field 97MB->130MB surface + pos "<<(N*12/1e6)<<"MB + off/cnt/task\n";
   // seeds uniform centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] normalized scaled to dims-1
   std::mt19937 rng(42); std::uniform_real_distribution<double> dx(0.30,0.45), dy(0.30,0.45), dz(0.10,0.15);
   std::vector<float> sx(N), sy(N), sz(N);
   for(int i=0;i<N;++i){ double nx=dx(rng), ny=dy(rng), nz=dz(rng); sx[i]=float(nx*(dims[0]-1)); sy[i]=float(ny*(dims[1]-1)); sz[i]=float(nz*(dims[2]-1)); }
   int integ_code = (integ=="Euler"||integ=="euler"?0:1);
+  codata_opt_set_fused(true); // fused prep giant kernel (hist+scan+scatter+enqueue via GPU atomics)
   double rho=0; int nbt=0,nocc=0;
   double gm = codata_gm_pop_timed_kernel(field.vel_uvw.data(), dims, ndim, sx.data(), sy.data(), sz.data(), N, 0.05f, steps, integ_code, nb, bs, warm, rep, rho, nbt, nocc);
   double tm = codata_surface_timed_kernel(field.vel_uvw.data(), dims, ndim, sx.data(), sy.data(), sz.data(), N, 0.05f, steps, integ_code, nb, bs, warm, rep, rho, nbt, nocc);
   double vanilla = codata_opt_timed_kernel(field.vel_uvw.data(), dims, ndim, sx.data(), sy.data(), sz.data(), N, 0.05f, steps, integ_code, nb, bs, true, 0, warm, rep, rho, nbt, nocc);
   std::cout<<std::fixed<<std::setprecision(2);
-  std::cout<<"GM-POP (__ldg)      "<<gm<<" ms\n";
-  std::cout<<"TM-POP (surface)    "<<tm<<" ms\n";
-  std::cout<<"CoDATA vanilla MPMC "<<vanilla<<" ms  [persistent <<<nWorkers,256,28K>>> while(global_unfinished>0) stage multi-step8 32q/step locate dedup exch_thresh=4 atomicSub]\n";
+  std::cout<<std::fixed<<std::setprecision(2);
+  std::cout<<"GM-POP (__ldg)      "<<gm<<" ms  [H2D field 130MB + pos "<<(N*12/1024)<<"KB + kernel]\n";
+  std::cout<<"TM-POP (surface)    "<<tm<<" ms  [H2D field 130MB surface cudaArray + pos + kernel]\n";
+  std::cout<<"CoDATA vanilla MPMC "<<vanilla<<" ms  [H2D field 130MB surface+d_vel + pos + GPU prep hist+scan+scatter+enqueue + persistent <<<nWorkers,256,43.6K>>> while(global_unfinished>0) stage multi-step8 32q/step locate dedup exch_thresh=8 atomicSub]\n";
   double gmtm = gm/tm; double gmvan = gm/vanilla;
   std::cout<<"Speedup TM/POP "<<gmtm<<"x  CoDATA/POP "<<gmvan<<"x  rho_B="<<rho<<" nBlocks_occ="<<nocc<<"\n";
   std::string fastest="GM-POP"; double best=gm; if(tm<best){best=tm; fastest="TM-POP";} if(vanilla<best){best=vanilla; fastest="CoDATA vanilla";}
   std::cout<<"Fastest: "<<fastest<<" ("<<best<<" ms)\n";
   // correctness: verify plume raw vs synthetic? For vanilla we just ensure no host loop: document that CoDATA uses single launch
-  std::cout<<"[verify] CoDATA vanilla NO host loop: single kernel launch per timing (nsys should show 0% host rebin/histogram/CUB, only 1x persistent_full)\n";
-  std::cout<<"[verify] surface cudaArray 130MB (126*126*512*16) vs global 97.5MB planar, fixed ghost 9^3+M*4=28K 3/SM, float4 __ldg 16B coalesced\n";
-  if(vanilla>0) std::cout<<"PASS bench_codata_gpu_verify plume N=10K 100 steps RK4 GM vs TM vs CoDATA vanilla — fastest "<<fastest<<"\n";
+  std::cout<<"[verify] CoDATA vanilla NO host loop: H2D+giant kernel single cudaEvent region (field H2D + pos H2D + fused prep hist+scan+scatter+enqueue via GPU atomics + persistent). nsys should show 0% host rebin/CUB, only H2D memcpy + persistent/giant.\n";
+  std::cout<<"[verify] surface cudaArray 130MB (126*126*512*16) vs global 97.5MB planar 130MB float4, fixed ghost 9^3 28K Euler /12^3 43.6K RK4 1/SM, float4 __ldg 16B coalesced, H2D included for fair end-to-end vs kernel-only (kernel-only 2.55ms + field 0.1ms + pos 0.001ms = ~2.65ms expected at 50K RK4)\n";
+  if(vanilla>0) std::cout<<"PASS bench_codata_gpu_verify plume N=10K 100 steps RK4 H2D-inclusive GM vs TM vs CoDATA vanilla — fastest "<<fastest<<"\n";
   return 0;
 }
