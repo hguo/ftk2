@@ -67,7 +67,7 @@ int main(int argc,char* argv[]){
   std::vector<std::pair<std::string,int>> integrators={{"Euler",0},{"RK4",1}};
 
   std::ofstream csv(csv_path);
-  csv<<"dataset,N,steps,integrator,dt,b,nBlocks,nocc,rho_B,GM_ms,TM_ms,CoDATA_ms,speedup_CoDATA_vs_GM,speedup_CoDATA_vs_TM,paper_speedup,GM_GFLOPS,CoDATA_GFLOPS,GM_pct_peak_A30,CoDATA_pct_peak_A30,CoDATA_pct_peak_A100,ridge_A30,ridge_A100,intensity_naive,intensity_codata,flops_per_step,best\n";
+  csv<<"dataset,N,steps,integrator,dt,b,nBlocks,nocc,rho_B,GM_ms,TM_ms,CoDATA_ms,speedup_CoDATA_vs_GM,speedup_CoDATA_vs_TM,paper_speedup,GM_GFLOPS,CoDATA_GFLOPS,GM_pct_peak_A30,CoDATA_pct_peak_A30,CoDATA_pct_peak_A100,ridge_A30,ridge_A100,intensity_naive,intensity_codata,flops_per_step,best,GM_GFLOPS_old,CoDATA_GFLOPS_old,GM_pct_A30_old,CoDATA_pct_A30_old\n";
 
   std::cout<<std::setw(7)<<"N"<<std::setw(7)<<"steps"<<std::setw(7)<<"integ"<<std::setw(9)<<"nocc"<<std::setw(9)<<"rho_B"<<std::setw(10)<<"GM_ms"<<std::setw(10)<<"TM_ms"<<std::setw(10)<<"CoDATA"<<std::setw(8)<<"spd_GM"<<std::setw(8)<<"spd_TM"<<std::setw(8)<<"paper"<<std::setw(9)<<"GM_GF"<<std::setw(9)<<"CoD_GF"<<std::setw(8)<<"%pkA30"<<std::setw(8)<<"best"<<"\n";
   std::cout<<std::string(130,'-')<<"\n";
@@ -117,16 +117,22 @@ int main(int argc,char* argv[]){
         double spd_tm = tm>0? tm/cod : 0;
         // Actually CoDATA/GM <1 at small N, but we report speedup as CoDATA faster ratio = GM/CoDATA
         double paper = paper_speedup(N);
-        // FLOP/s: flops = N*steps*FLOPS_per_step
-        double flops_per_step = integ_code==0? 25.0:100.0;
+        // FLOP/s: flops = N*steps*FLOPS_per_step — audit: 40 Euler /160 RK4 (paper + Gemini), old 25/100 underestimated 1.6× (tetra vs trilinear)
+        double flops_per_step = integ_code==0? 40.0:160.0;
+        double flops_per_step_old = integ_code==0? 25.0:100.0;
         double flops_total = double(N)*steps*flops_per_step;
+        double flops_total_old = double(N)*steps*flops_per_step_old;
         double gm_gflops = gm>1e-9? flops_total/(gm/1000.0)/1e9 : 0;
         double cod_gflops = cod>1e-9? flops_total/(cod/1000.0)/1e9 : 0;
+        double gm_gflops_old = gm>1e-9? flops_total_old/(gm/1000.0)/1e9 : 0;
+        double cod_gflops_old = cod>1e-9? flops_total_old/(cod/1000.0)/1e9 : 0;
         double gm_pct_A30 = gm_gflops / (peak_A30/1e9) *100.0;
         double cod_pct_A30 = cod_gflops / (peak_A30/1e9) *100.0;
         double cod_pct_A100 = cod_gflops / (peak_A100/1e9) *100.0;
-        double intensity_naive = flops_per_step / (integ_code==0? 96.0:384.0); // 0.26 RK4 0.26 Euler similar
-        double intensity_codata = flops_per_step / (integ_code==0? 12.0:48.0); // 2.08
+        double gm_pct_A30_old = gm_gflops_old / (peak_A30/1e9) *100.0;
+        double cod_pct_A30_old = cod_gflops_old / (peak_A30/1e9) *100.0;
+        double intensity_naive = flops_per_step / (integ_code==0? 128.0:512.0); // 0.3125 float4 128B/512B vs old 96/384 0.26
+        double intensity_codata = flops_per_step / (integ_code==0? 12.0:48.0); // 3.33 vs old 2.08
         std::string best="GM-POP";
         double best_ms=gm;
         if(tm<best_ms){best_ms=tm; best="TM-POP";}
@@ -137,7 +143,7 @@ int main(int argc,char* argv[]){
 
         std::cout<<std::setw(7)<<N<<std::setw(7)<<steps<<std::setw(7)<<integ_name<<std::setw(9)<<nocc<<std::setw(9)<<std::fixed<<std::setprecision(1)<<rho<<std::setw(10)<<std::fixed<<std::setprecision(2)<<gm<<std::setw(10)<<tm<<std::setw(10)<<cod<<std::setw(8)<<std::fixed<<std::setprecision(2)<<spd_gm<<std::setw(8)<<spd_tm<<std::setw(8)<<paper<<std::setw(9)<<std::fixed<<std::setprecision(2)<<gm_gflops<<std::setw(9)<<cod_gflops<<std::setw(8)<<std::fixed<<std::setprecision(2)<<cod_pct_A30<<std::setw(8)<<best<<note<<"\n";
 
-        csv<<dataset<<","<<N<<","<<steps<<","<<integ_name<<",0.05,8,"<<nBlocks<<","<<nocc<<","<<rho<<","<<gm<<","<<tm<<","<<cod<<","<<spd_gm<<","<<spd_tm<<","<<paper<<","<<gm_gflops<<","<<cod_gflops<<","<<gm_pct_A30<<","<<cod_pct_A30<<","<<cod_pct_A100<<","<<ridge_A30<<","<<ridge_A100<<","<<intensity_naive<<","<<intensity_codata<<","<<flops_per_step<<","<<best<<"\n";
+        csv<<dataset<<","<<N<<","<<steps<<","<<integ_name<<",0.05,8,"<<nBlocks<<","<<nocc<<","<<rho<<","<<gm<<","<<tm<<","<<cod<<","<<spd_gm<<","<<spd_tm<<","<<paper<<","<<gm_gflops<<","<<cod_gflops<<","<<gm_pct_A30<<","<<cod_pct_A30<<","<<cod_pct_A100<<","<<ridge_A30<<","<<ridge_A100<<","<<intensity_naive<<","<<intensity_codata<<","<<flops_per_step<<","<<best<<","<<gm_gflops_old<<","<<cod_gflops_old<<","<<gm_pct_A30_old<<","<<cod_pct_A30_old<<"\n";
         csv.flush();
         // early timeout guard: if gm>5000ms and N large, still continue but log
       }

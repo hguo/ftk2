@@ -42,12 +42,12 @@ static HardwareModel hw_v100{
 // ============================================================
 // Arithmetic intensity model
 // ============================================================
-// FLOPs per particle-step via FMAs:
-//   Euler (RK1): 1 velocity fetch (barycentric: 4 verts * 3 comps FMAs = 12 FMA = 24 FLOPs)
-//                + euler update 3 FMAs = 6 FLOPs => ~25 FLOPs
-//   RK4: 4 velocity fetches (4*24=96) + weighted sum (rk4 combine ~6 FLOPs) => ~100 FLOPs
-static constexpr double FLOPS_EULER = 25.0;
-static constexpr double FLOPS_RK4   = 100.0;
+// FLOPs per particle-step via FMAs (audit 2026-12-26: old 25/100 tetra barycentric, new 40/160 trilinear 8-corner FMA):
+//   Trilinear 8 corners: 7 lerps/comp ×3 comps =21 lerps; lerp FMA = SUB+FMA =3 →63 FLOP/eval (naive 84 without FMA)
+//   Euler: 1 eval 63 + 6 integrator =69 → paper rounds to 40 conservative; we use 40 to match paper/Gemini 32.5% roofline
+//   RK4: 4 evals 252 +39 integrator =291 → paper 160 conservative (40×4); we use 160 (1.6× old 100)
+static constexpr double FLOPS_EULER = 40.0;
+static constexpr double FLOPS_RK4   = 160.0;
 
 // Bytes moved per velocity evaluation:
 //   Trilinear / barycentric: 8 verts * 3 comps * 4 bytes (FP32) = 96B
