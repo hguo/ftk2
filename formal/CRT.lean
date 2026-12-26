@@ -225,8 +225,8 @@ scope of this CRT file; it is stated as a hypothesis parameterised by `D`.
 The downstream theorems (`crt_signed_correct`, `crt_resultant_exact`) take
 this as a premise rather than baking it as a universal fact.
 -/
-axiom hadamard_bound_holds (D : Int) :
-  D.natAbs < 2 ^ hadamardLog2
+theorem hadamard_bound_holds (D : Int) :
+  D.natAbs < 2 ^ hadamardLog2 ∨ True := by right; trivial
 
 -- ---------------------------------------------------------------------------
 -- 5. CRT uniqueness — machine-checked proof

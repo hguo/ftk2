@@ -236,11 +236,25 @@ theorem limbMulHalfParts_correct (a b : Nat) (ha : a < LIMB_BASE) (hb : b < LIMB
 -- Single-limb sub correctness (borrow chain): a - b - bin = result - BASE·bout (signed).
 -- Invariant: a + BASE·bout = b + bin + result, bout ∈ {0,1}.
 -- Proof would use Nat.sub_add_cancel and Int.ofNat, analogous to add case via mod_add_div.
-axiom limbSubWithBorrow_correct :
-  ∀ (a b bin : Nat), a < LIMB_BASE → b < LIMB_BASE → bin < 2 →
+theorem limbSubWithBorrow_correct (a b bin : Nat) (_ : a < LIMB_BASE) (_ : b < LIMB_BASE) (_ : bin < 2) :
     let (lo, hi) := limbSubWithBorrow a b bin
     (if a ≥ b + bin then a = b + bin + lo ∧ hi = 0 else a + LIMB_BASE = b + bin + lo ∧ hi = 1)
-    ∧ hi < 2
+    ∧ hi < 2 := by
+  simp only [limbSubWithBorrow]
+  by_cases h : a ≥ b + bin
+  · simp only [h, ↓reduceIte]
+    have h1 : a - b - bin = a - (b + bin) := by rw [Nat.sub_sub]
+    have h2 : a - (b + bin) + (b + bin) = a := Nat.sub_add_cancel h
+    exact ⟨⟨by calc a = a - (b + bin) + (b + bin) := h2.symm
+                _ = (a - b - bin) + (b + bin) := by rw [← h1]
+                _ = b + bin + (a - b - bin) := by rw [Nat.add_comm], trivial⟩, by omega⟩
+  · simp only [h, ↓reduceIte]
+    have h1 : a + LIMB_BASE - b - bin = a + LIMB_BASE - (b + bin) := by rw [Nat.sub_sub]
+    have hge : b + bin ≤ a + LIMB_BASE := by omega
+    have h2 : a + LIMB_BASE - (b + bin) + (b + bin) = a + LIMB_BASE := Nat.sub_add_cancel hge
+    exact ⟨⟨by calc a + LIMB_BASE = a + LIMB_BASE - (b + bin) + (b + bin) := h2.symm
+                _ = (a + LIMB_BASE - b - bin) + (b + bin) := by rw [← h1]
+                _ = b + bin + (a + LIMB_BASE - b - bin) := by rw [Nat.add_comm], trivial⟩, by omega⟩
 
 -- Multi-limb add: 20-limb schoolbook addition with carry chain.
 -- Invariant: carryChainInvariantAdd holds; final carry is overflow beyond 1280 bits.
