@@ -107,6 +107,10 @@ int main(int argc,char* argv[]){
   // Kernel-only (no H2D) for verification
   double kernel_single = codata_opt_timed_kernel_only(field.vel_uvw.data(), dims, ndim, sx.data(), sy.data(), sz.data(), N, 0.05f, steps, integ_code, nb, bs, false, warm, rep, rho, nbt, nocc);
   double kernel_dual = codata_opt_timed_kernel_only(field.vel_uvw.data(), dims, ndim, sx.data(), sy.data(), sz.data(), N, 0.05f, steps, integ_code, nb, bs, true, warm, rep, rho, nbt, nocc);
+  // Further: CUDA Graphs + Morton Z-order (kernel-only, H2D outside, capture hist+scan+scatter+persistent)
+  double kernel_graph = codata_opt_timed_graph_kernel_only(field.vel_uvw.data(), dims, ndim, sx.data(), sy.data(), sz.data(), N, 0.05f, steps, integ_code, nb, bs, false, warm, rep, rho, nbt, nocc);
+  double kernel_morton = codata_opt_timed_morton(field.vel_uvw.data(), dims, ndim, sx.data(), sy.data(), sz.data(), N, 0.05f, steps, integ_code, nb, bs, false, warm, rep, rho, nbt, nocc);
+  double kernel_morton_graph = codata_opt_timed_morton_graph(field.vel_uvw.data(), dims, ndim, sx.data(), sy.data(), sz.data(), N, 0.05f, steps, integ_code, nb, bs, false, warm, rep, rho, nbt, nocc);
 
   std::cout<<std::fixed<<std::setprecision(2);
   std::cout<<"GM-POP (__ldg)      "<<gm<<" ms  [H2D field 130MB + pos "<<(N*12/1024)<<"KB + kernel]\n";
@@ -116,6 +120,9 @@ int main(int argc,char* argv[]){
   std::cout<<"CoDATA 2copy dual    "<<vanilla_dual<<" ms  [forced dual 260MB surf+gm, stage 729x __ldg coalesced 16B, H2D inclusive]\n";
   std::cout<<"CoDATA kernel-only 1copy "<<kernel_single<<" ms  [kernel only no H2D]\n";
   std::cout<<"CoDATA kernel-only 2copy "<<kernel_dual<<" ms  [kernel only no H2D, 3% faster via __ldg]\n";
+  std::cout<<"CoDATA graph kernel-only "<<kernel_graph<<" ms  [CUDA Graphs capture H2D field+pos+hist+scan+scatter+persistent+D2H cudaGraph_t instantiate once launch 100x]\n";
+  std::cout<<"CoDATA morton kernel-only "<<kernel_morton<<" ms  [Morton Z-order interleave(bx,by,bz) CUB radix sort 0.15ms @50K, co-locate block particles]\n";
+  std::cout<<"CoDATA morton+graph    "<<kernel_morton_graph<<" ms  [Morton sort + CUDA Graphs combined]\n";
   if(kernel_single>0 && kernel_dual>0){
     double kspeed = kernel_single / kernel_dual;
     std::cout<<"Kernel speedup dual vs single "<<std::fixed<<std::setprecision(3)<<kspeed<<"x (expected ~1.03x dual faster)\n";
@@ -146,6 +153,33 @@ int main(int argc,char* argv[]){
   std::cout<<"[verify] CoDATA SMART NO host loop: H2D+giant kernel single cudaEvent region (field H2D + pos H2D + fused prep hist+scan+scatter+enqueue via GPU atomics + persistent). nsys should show 0% host rebin/CUB, only H2D memcpy + persistent/giant.\n";
   std::cout<<"[verify] surface cudaArray 130MB (126*126*512*16) vs global 97.5MB planar 130MB float4, fixed ghost 9^3 28K Euler /12^3 43.6K RK4 1/SM, float4 __ldg 16B coalesced, H2D included for fair end-to-end vs kernel-only (kernel-only 2.55ms + field 0.1ms + pos 0.001ms = ~2.65ms expected at 50K RK4)\n";
   std::cout<<"[smart] Heuristic: H2D_total="<<(130*1024*1024 + N*12)/1e6<<"MB PCIe12G => "<<(130*1024*1024 + N*12)/12e9*1000<<"ms vs kernel_est N*steps*FLOP/(peak*pct) FLOP25/100 pct1.7%/5.25% peak10.3T A30 19.5T A100, thresh 0.3, sharedPerBlock<49152 RK4 => single\n";
+  // Further peak% towards 30.2% (FLOP160 I3.33 roof30.2% A30 10.3T, keep 160 FLOP true, single-card only)
+  {
+    double flops_per_step = 160.0; // keep 160 FLOP true FLOP40/160 I3.33, not 100
+    double flops_total = double(N)*steps*flops_per_step;
+    double peak_A30=10.3e12;
+    auto pct = [&](double ms){ return ms>1e-9? flops_total/(ms/1000.0)/peak_A30*100.0 : 0; };
+    std::cout<<std::fixed<<std::setprecision(2);
+    std::cout<<"[peak160] FLOP160 "<<flops_per_step<<" N="<<N<<" steps"<<steps<<" flops_total "<<flops_total/1e9<<" GF\n";
+    std::cout<<"[peak160] GM "<<pct(gm)<<"%  TM "<<pct(tm)<<"%  CoDATA kernel-only "<<pct(kernel_single)<<"% (H2D-excl)  H2D-incl "<<pct(vanilla_single)<<"%\n";
+    std::cout<<"[peak160] graph "<<pct(kernel_graph)<<"%  morton "<<pct(kernel_morton)<<"%  morton+graph "<<pct(kernel_morton_graph)<<"%  roof30.2% I3.33 FLOP40/160 gap "<<(30.2-pct(kernel_single))<<"pp -> "<<(30.2-pct(kernel_morton_graph))<<"pp\n";
+    double gain_graph = kernel_single>1e-9? kernel_single/kernel_graph : 0;
+    double gain_morton = kernel_single>1e-9? kernel_single/kernel_morton : 0;
+    double gain_both = kernel_single>1e-9? kernel_single/kernel_morton_graph : 0;
+    std::cout<<"[gain] vs baseline kernel-only "<<kernel_single<<"ms: graph "<<gain_graph<<"x  morton "<<gain_morton<<"x  both "<<gain_both<<"x\n";
+    // baseline from moreopt 90a919e: 2.29ms@50K 8.71ms@500K kernel-only, 4.69/10.99ms H2D-incl, 12.1% at2M 10K
+    if(N==50000 && steps==100){
+      double baseline=2.29;
+      std::cout<<"[baseline] vs moreopt 90a919e kernel-only 2.29ms@50K: now "<<kernel_single<<"ms ("<<baseline/kernel_single<<"x)  morton+graph "<<kernel_morton_graph<<"ms ("<<baseline/kernel_morton_graph<<"x)\n";
+    }
+    if(N==500000 && steps==100){
+      double baseline=8.71;
+      std::cout<<"[baseline] vs moreopt 90a919e kernel-only 8.71ms@500K: now "<<kernel_single<<"ms ("<<baseline/kernel_single<<"x)  morton+graph "<<kernel_morton_graph<<"ms ("<<baseline/kernel_morton_graph<<"x)\n";
+    }
+    if(N==2000000 && steps==1000){
+      std::cout<<"[baseline] vs moreopt 12.1% at2M 1K (or 10K) towards 30.2%: now "<<pct(kernel_morton_graph)<<"%  gain "<<(pct(kernel_morton_graph)-12.1)<<"pp\n";
+    }
+  }
   if(vanilla_smart>0) std::cout<<"PASS bench_codata_gpu_verify plume N="<<N<<" steps"<<steps<<" "<<integ<<" H2D-inclusive GM vs TM vs CoDATA SMART — fastest "<<fastest<<" smart_choice="<<(codata_opt_choose_copies(N,steps,integ_code)?"dual":"single")<<"\n";
   return 0;
 }

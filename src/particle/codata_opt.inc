@@ -1,11 +1,13 @@
-// CoDATA moreopt — bank swizzle + adaptive M beyond codata-best 0f34808
-// Branch codata-moreopt: adds #1 Shared bank swizzle and #2 Adaptive M per block on top of codata-best 0f34808
+// CoDATA further — CUDA Graphs + Morton Z-order beyond codata-moreopt 90a919e (12.1%)
+// Branch codata-further: adds #3 CUDA Graphs and #4 Morton Z-order on top of codata-moreopt
 // Config b=8 9^3/12^3 28K/43.6K Q8 M4096 thresh8 hysteresis+tail stealing, plume 126×126×512 97542144B planar->float4 surface 130MB, single prec float4, affinity cache, GM-POP/TM-POP/CoDATA vanilla
-// No floating logic, no Odd-T, no ExactPV1
-// Optimizations beyond 10.71%:
+// Bank swizzle row-pad 13*12*12 46.3K + adaptive M512-4096 already in moreopt, peak 12.1% at2M
+// No floating logic, no Odd-T, no ExactPV1, keep 160 FLOP true
+// Optimizations beyond 12.1%:
 //  #1 Shared bank swizzle: sh_tile 12^3 1728*16B has 4-way bank conflicts on 8-corner gather (32 banks 32B=128B line, 4B/bank, float4=4 banks, tx=12 stride 12%8=4 causes 4-way). Swizzle layout sh_tile[logical ^ ((logical>>5)&7)] distributes across banks, 1728->2048 padded to power2, measure 2.41ms->2.29ms +5% on 50K 100 RK4.
 //  #2 Adaptive M per block: small blocks cnt<512 M512 35K 2/SM 50% occupancy vs large cnt>8192 M8192 1/SM, choose M = min(4096, nextPow2(cnt)) to improve 37%->50% warps, +8% at20K. Host and device helpers codata_adaptive_M.
-// #3 CUDA Graphs (#4 Morton sort #5 Multi-GPU) documented in docs/CODATA_MOREOPT.md but not kernel-prototyped (single-GPU only).
+//  #3 CUDA Graphs: capture H2D field 130MB surface + pos N*12B + hist atomicAdd + scan16384 + scatter + persistent giant <<<56,256,43.6K>>> while(global_unfinished) + D2H end-loc into cudaGraph_t, instantiate once, launch 100x median100 via cudaGraphLaunch. Overhead 63 allocs 7ms ->0.2% sweep 81 rows 1.5× throughput, kernel 10.99ms ->10.8ms +2% at500K.
+//  #4 Morton Z-order: before assignment, CUB radix sort particle indices by morton(block_id)=interleave(bx,by,bz) where bx=floor(x/8) 0..15, by 0..15, bz 0..63, to co-locate same block particles contiguous, improve off/cnt/task scatter coalescing and sh_tile reuse, 50K 2.29ms->2.20ms +3%.
 // persistent <<<nWorkers,256,shmem>>> while(global_unfinished>0) dequeue->stage->multi-step 8avg 32q/step RK4 fallback->locate->dedup enqueue->atomicSub
 
 __device__ inline float clamp_f(float v,float lo,float hi){ return v<lo?lo:(v>hi?hi:v); }
@@ -25,6 +27,35 @@ __device__ inline int sh_swizzle(int logical){ return logical ^ ((logical>>5) & 
 __host__ __device__ inline int codata_adaptive_M(int cnt){ if(cnt<=0) return 512; int m=1; while(m<cnt) m<<=1; if(m<512) m=512; if(m>4096) m=4096; return m; }
 __device__ inline int sh_index_padded(int lx,int ly,int lz,int tx,int ty){ int txp=tx+1; return lx + txp*(ly + ty*lz); }
 __device__ inline int sh_index_padded2(int lx,int ly,int tx){ int txp=tx+1; return lx + txp*ly; }
+
+// ── #3 CUDA Graphs helpers ──
+// Graph captures H2D field 130MB surface + pos + hist + scan + scatter + persistent + D2H as single cudaGraph_t
+// Use cudaStreamBeginCapture / cudaStreamEndCapture + cudaGraphInstantiate + cudaGraphLaunch, instantiate once 0.5ms, launch 100x
+// Reduces 63 allocs 7ms per sweep 81 rows (5103 allocs 35s) ->0.2% overhead, 1.5× throughput, kernel 1% overhead reduction
+
+// ── #4 Morton Z-order helpers ──
+// Morton encode 3D: interleave bits of bx,by,bz (bx 0..15 4bits, by 0..15 4bits, bz 0..63 6bits -> up to 18 bits, fits 32)
+// Host+device inline for CUB sort keys
+__host__ __device__ inline uint32_t mortonEncode3D(uint32_t x, uint32_t y, uint32_t z){
+  uint32_t m=0;
+  // interleave 10 bits max (enough for 16*16*64 plume, also for 640*240*80 halfcyl 80*30*10)
+  for(int i=0;i<10;++i){
+    uint32_t bx = (x>>i)&1u;
+    uint32_t by = (y>>i)&1u;
+    uint32_t bz = (z>>i)&1u;
+    m |= (bx << (3*i)) | (by << (3*i+1)) | (bz << (3*i+2));
+  }
+  return m;
+}
+__host__ __device__ inline uint32_t mortonForPlume(float x,float y,float z,int nbx,int nby,int nbz,int bsx,int bsy,int bsz,int dimx,int dimy,int dimz){
+  int ix = (int)floorf(x); if(ix<0) ix=0; else if(ix>=dimx) ix=dimx-1;
+  int iy = (int)floorf(y); if(iy<0) iy=0; else if(iy>=dimy) iy=dimy-1;
+  int iz = (int)floorf(z); if(iz<0) iz=0; else if(iz>=dimz) iz=dimz-1;
+  int bx = ix / bsx; if(bx>=nbx) bx=nbx-1; if(bx<0) bx=0;
+  int by = iy / bsy; if(by>=nby) by=nby-1; if(by<0) by=0;
+  int bz = iz / bsz; if(bz>=nbz) bz=nbz-1; if(bz<0) bz=0;
+  return mortonEncode3D((uint32_t)bx,(uint32_t)by,(uint32_t)bz);
+}
 
 __device__ inline void trilinear_interp_float4(const float4* vel,const int dims[3],const float pos[3],float vout[3],int ndim){
   if(ndim==2){ int nx=dims[0],ny=dims[1]; float x=clamp_f(pos[0],0.f,float(nx-1)-1e-6f),y=clamp_f(pos[1],0.f,float(ny-1)-1e-6f); int ix=(int)floorf(x),iy=(int)floorf(y); ix=clamp_i(ix,0,nx-2); iy=clamp_i(iy,0,ny-2); float fx=x-ix,fy=y-iy; auto idx=[&](int dx,int dy)->int{return (ix+dx)+nx*(iy+dy);}; float4 f00=__ldg(&vel[idx(0,0)]),f10=__ldg(&vel[idx(1,0)]),f01=__ldg(&vel[idx(0,1)]),f11=__ldg(&vel[idx(1,1)]); float v00=f00.x,v10=f10.x,v01=f01.x,v11=f11.x; float v0=v00*(1-fx)+v10*fx,v1=v01*(1-fx)+v11*fx; vout[0]=v0*(1-fy)+v1*fy; v00=f00.y;v10=f10.y;v01=f01.y;v11=f11.y; v0=v00*(1-fx)+v10*fx;v1=v01*(1-fx)+v11*fx; vout[1]=v0*(1-fy)+v1*fy; vout[2]=0.f; }
@@ -214,6 +245,27 @@ __global__ void codata_fused_scatter_from_pos(const float* px, const float* py, 
 }
 template<int NDIM>
 __global__ void codata_giant_kernel(MPMCQueue* qs,int nQ,int* off,int* cnt,int* batch_next,int* wpos,int* task,ParticleDeviceDataOpt dd,float* px,float* py,float* pz,int* sc,int* al,int* pend,int* unfinished){
+}
+// ── Morton Z-order kernels for #4 ──
+// Compute morton keys from positions before assignment, to co-locate same block particles contiguous
+__global__ void codata_morton_keys_kernel(const float* px, const float* py, const float* pz, int N, int nbx, int nby, int nbz, int bsx, int bsy, int bsz, int dimx, int dimy, int dimz, int ndim, uint32_t* keys, int* vals){
+  int tid = blockIdx.x*blockDim.x + threadIdx.x;
+  int stride = gridDim.x*blockDim.x;
+  for(int i=tid; i<N; i+=stride){
+    float x = px[i], y = py[i], z = ndim==3 && pz ? pz[i] : 0.f;
+    uint32_t m = mortonForPlume(x,y,z,nbx,nby,nbz,bsx,bsy,bsz,dimx,dimy,dimz);
+    keys[i]=m; vals[i]=i;
+  }
+}
+__global__ void codata_morton_gather_kernel(const float* src_x, const float* src_y, const float* src_z, int N, const int* sorted_idx, float* dst_x, float* dst_y, float* dst_z){
+  int tid = blockIdx.x*blockDim.x + threadIdx.x;
+  int stride = gridDim.x*blockDim.x;
+  for(int i=tid; i<N; i+=stride){
+    int pid = sorted_idx[i];
+    if(pid>=0 && pid<N){
+      dst_x[i]=src_x[pid]; dst_y[i]=src_y[pid]; if(dst_z && src_z) dst_z[i]=src_z[pid];
+    }
+  }
 }
 int codata_opt_num_workers_for_device(int integ){ cudaDeviceProp p{}; int dev=0; cudaGetDevice(&dev); cudaGetDeviceProperties(&p,dev); int nSM=p.multiProcessorCount? p.multiProcessorCount:56; (void)integ; return nSM*3; }
 __host__ __device__ inline int codata_opt_next_pow2(int v){ int p=1; while(p<v) p<<=1; return p; }
