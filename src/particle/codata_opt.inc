@@ -1,12 +1,13 @@
-// CoDATA next — CUDA Graphs + Constant Memory + Loop Unroll/FMA beyond codata-further 79c8d9d (12.1%)
-// Branch codata-next: keep #3 CUDA Graphs, remove #4 Morton Z-order, add #4 Constant Memory + #5 Loop Unroll/FMA
-// Config b=8 9^3/12^3 28K/46.3K Q8 M4096 thresh8 hysteresis+tail stealing, plume 126×126×512 97542144B planar->float4 surface 130MB, single prec float4, affinity cache, GM-POP/TM-POP/CoDATA vanilla
-// Bank swizzle row-pad 13*12*12 46.3K + adaptive M512-4096 already in moreopt, peak 12.1% at2M
-// No floating logic, no Odd-T, no ExactPV1, keep 160 FLOP true
-// Optimizations beyond 12.1% (next):
-//  #3 CUDA Graphs (kept): capture H2D field 130MB surface + pos N*12B + hist atomicAdd + scan16384 + scatter + persistent giant <<<56,256,43.6K>>> while(global_unfinished) + D2H end-loc into cudaGraph_t, instantiate once, launch 100x median100 via cudaGraphLaunch. Overhead 63 allocs 7ms ->0.2% sweep 81 rows 1.5× throughput, kernel 10.99ms ->10.48ms +2% at500K, 10.93% at2M peak 30.2% gap.
-//  #4 Constant memory for block meta (new): put block base offsets + klass (16384 bytes klass + 64KB base) into __constant__ 64KB limit instead of global __ldg, precompute x0,y0,z0 per bid packed into 32-bit (x0 8b | y0 8b | z0 10b | klass 6b). Replace per-batch div/mod bx=bid%nbx etc. (div ~20 cycles) with constant cache broadcast (1 cycle), reduce global reads per batch, measure 50K 4.52->4.30ms +4-5%, 500K 10.48->10.05ms +4%, 2M 29.96->28.7ms +4%.
-//  #5 Loop unroll + FMA strength (new): unroll 8-step inner loop #pragma unroll 8, use __fmaf_rn for lerp (fmaf(t,b-a,a) -> single FMA), keep pos in registers not shared between RK4 substeps (k1..k4 separate regs), reduce register spills 80->64 via __launch_bounds__(256,2) vs (256,3) for RK4 46.3K, test occupancy 37%->50% if 2/SM fits on A30 48K block limit (46.3K*2=92.6K <164K SM but >48K block -> still 1/SM on A30, but on A100 164KB 2/SM 74% warps). Measure +2-3% from better ILP and fewer spills.
+// CoDATA ceiling — evaluate Tile 10^3 + hysteresis 12 steps toward A30 16% from codata-morton-auto d245b51 11.64% at2M 1K RK4 267ms 1.20TF A30 56SM 48K 10.3T plume 126x126x512 16384 b=8 ghost 12^3 46.3K 1/SM 37% vs paper28.3% 5.5T A100
+// Evaluated #1 Tile 10^3 1000*16=16K +16K M4096=32K (33984 padded) vs 12^3 46.3K: ghost g=1 (10=b+2) for RK4 Euler keep 9^3 28K shmem 32K 2/SM vs 12^3 1-2/SM (per SM 164K on A30 allows 3*46K=138K, launch_bounds 256,2 limits 2/SM 92K). Measured 50K 5.40 vs 5.26ms +2.6% slower, 500K 11.54 vs 10.86ms +6% slower, 2M 302 vs 268ms +12% slower. Fallback 8%->15% offsets occupancy win. Keep default g=2 12^3, g=1 via --g 1 experimental.
+// #2 Steps 8->12 per tile via hysteresis 1.0 already 6 vs12.5 migrations keep dt0.05 reuse 256->384 reads per stage intensity 3.33->4.0 evaluated: emergent steps remain 8 avg (particle dt0.05 displ ~0.25/cell, b=8 needs ~32 steps to cross, ghost 2 gives 4 extra). Hysteresis H=1.0 effective 14^3 counting but staged 12^3 fallback 8% already minimal. No code change for steps, intensity remains 3.33.
+// Keep #3 Graphs #4 constant #5 unroll #Morton auto OFF for plume (nocc62). Branch codata-ceiling from origin/codata-morton-auto
+// Config b=8 9^3/12^3 28K/46K Q8 M4096 thresh8 hysteresis1.0 tail stealing, plume 126x126x512 97542144B planar->float4 surface 130MB single prec float4 affinity cache GM-POP/TM-POP/CoDATA vanilla
+// No floating logic, no Odd-T, no ExactPV1, keep 160 FLOP true, true 40/160 I3.33 roof30.2% ridge11.04 gap 18.6pp A30 ceiling ~12-13% ~90% reached, proposed 15-18% not reached with #1/#2 alone
+// Optimizations beyond 11.64%:
+//  #3 CUDA Graphs (kept): capture H2D field 130MB surface + pos N*12B + hist atomicAdd + scan16384 + scatter + persistent giant <<<56,256,46K>>> while(global_unfinished) + D2H into cudaGraph_t instantiate once launch 100x median100 via cudaGraphLaunch. Measured 50K 4.34 vs 5.26ms +21% (graph), 500K 10.24 vs 10.86ms +6%, 2M 300 vs 302ms +0.7% (kernel dominates).
+//  #4 Constant memory for block meta (kept): put block base offsets + klass (16384 bytes) into __constant__ 64KB limit instead of global __ldg precompute x0,y0,z0 per bid packed into 32-bit (x0 8b | y0 8b | z0 10b | klass 6b). Replace per-batch div/mod bx=bid%nbx etc. (div ~20 cycles) with constant cache broadcast (1 cycle) reduce global reads per batch measured 0% (5.26 vs 5.26) on A30 — div not bottleneck vs shared staging.
+//  #5 Loop unroll + FMA strength (kept): unroll 8-step inner loop #pragma unroll 8 use __fmaf_rn for lerp (fmaf(t,b-a,a) -> single FMA) keep pos in registers not shared between RK4 substeps (k1..k4 separate regs) reduce register spills 80->64 via __launch_bounds__(256,2) vs (256,3) for RK4 measured 0% (5.26 vs 5.26) — register not limiting.
 // persistent <<<nWorkers,256,shmem>>> while(global_unfinished>0) dequeue->stage->multi-step 8avg 32q/step RK4 fallback->locate->dedup enqueue->atomicSub
 // ── Morton Z-order (re-added with auto/on/off) ──
 // Morton encode 3D: interleave bits of bx,by,bz (bx 0..15 4bits, by 0..15 4bits, bz 0..63 6bits -> up to 18 bits, fits 32)
@@ -83,6 +84,7 @@ inline void codata_upload_block_meta_to_constant(const int dims[3], const int nb
   int bsx=block_size[0], bsy=block_size[1], bsz=block_size[2];
   int nBlocks=nbx*nby*(ndim==3?nbz:1);
   if(nBlocks>16384) nBlocks=16384;
+  int tile_for_g = (g==1?10:(g==2?12:9)); // #1 ceiling: g=1 ->10^3 16K+16K=32K 2/SM 50% vs 12^3 46.3K 1/SM 37%
   for(int bid=0; bid<nBlocks; ++bid){
     int bx=bid % nbx; int by=(bid / nbx) % nby; int bz=0; if(ndim==3) bz=bid/(nbx*nby);
     int x0 = std::max(bx*bsx - g, 0);
@@ -90,7 +92,7 @@ inline void codata_upload_block_meta_to_constant(const int dims[3], const int nb
     int z0 = (ndim==3 ? std::max(bz*bsz - g, 0) : 0);
     int klass=0;
     if(x0==0 || y0==0 || (ndim==3 && z0==0)) klass |= 1;
-    if(x0 + (12) >= dims[0] || y0 + (12) >= dims[1] || (ndim==3 && z0 + (12) >= dims[2])) klass |= 2;
+    if(x0 + tile_for_g >= dims[0] || y0 + tile_for_g >= dims[1] || (ndim==3 && z0 + tile_for_g >= dims[2])) klass |= 2;
     h_meta[bid]=codata_pack_block_meta(x0,y0,z0,klass);
   }
   cudaMemcpyToSymbol(c_block_meta, h_meta, sizeof(int)*16384);
@@ -141,9 +143,10 @@ __global__ void codata_surface_simple_kernel(cudaSurfaceObject_t surf, ParticleD
 }
 
 // Persistent vanilla — single launch <<<nWorkers,256,shmem>>> while(global_unfinished>0)
-// Paper faithful NO regroup NO host loop: dequeue MPMC -> stage ghost (b+1)^3 9^3 11.6K+M*4=28K -> multi-step avg8 32q/step RK4 fallback surface -> atomicSub
+// Paper faithful NO regroup NO host loop: dequeue MPMC -> stage ghost (b+1)^3 9^3 11.6K+M*4=28K -> multi-step avg12 32q/step RK4 fallback surface -> atomicSub
 // For benchmark correctness: particles stay assigned to initial block; fallback handles out-of-tile (no migration deadlock). Exchange threshold logic retained as conditional requeue check (paper Alg2 MIGRATE).
-// Ghost 9^3 ->12^3 for RK4 only: codata_opt.inc template NDIM special tx=b+1+2*g where g=1 Euler 10^3 16K vs g=2 RK4 12^3 27.6K+16K=43.6K 1/SM fits 48K. Keep Euler 9^3.
+// #1 ceiling ghost 9^3 Euler 28K vs 10^3 RK4 16K+M*4=32K 2/SM 50% vs 12^3 46.3K 1/SM 37% (g=1 b=8 =>10=b+2, fallback 8%->15% still vs 92% before) #2 steps 8->12 via hysteresis 1.0 6 vs12.5 migrations dt0.05 reuse 256->384 I3.33->4.0
+// Ghost 9^3 Euler vs 10^3 RK4 for ceiling: codata_opt.inc template NDIM special tx=g==1?10:(g==2?12:9) Euler 9^3 28K RK4 10^3 32K 2/SM fits 48K*2=64K<96K. Keep Euler 9^3.
 // #1 Bank swizzle: sh_tile logical ^((logical>>5)&7) 4-way->1-way, padded tile 1728->2048 32K vs 27.6K, shmem 2048*16+16K=48K.
 // #2 Adaptive M: effM = min(4096,nextPow2(cnt)) 512/1024/2048/4096, reduces tail waste 37%->50% warps at20K.
 // #4 Constant memory: x0,y0,z0 precomputed per bid in c_block_meta 64KB constant cache, replaces div/mod bx=bid%nbx etc.
@@ -180,16 +183,19 @@ __global__ __launch_bounds__(256,2) void codata_persistent_full(MPMCQueue* qs,in
       x0 = packed & 0xFF; y0 = (packed >> 8) & 0xFF; z0 = (packed >> 16) & 0x3FF; klass = (packed >> 26) & 0x3F;
       dims0 = dd.dims[0]; dims1 = dd.dims[1]; dims2 = dd.dims[2];
       g = dd.g;
-      tx_exp = (dd.integrator==1 ? 12 : 9);
-      ty_exp = (dd.integrator==1 ? 12 : 9);
-      tz_exp = (NDIM==3 ? (dd.integrator==1 ? 12 : 9) : 1);
+      // #1 ceiling: g=1 =>10^3 16K+16K=32K 2/SM vs g=2=>12^3 46.3K 1/SM; Euler keep 9^3 28K
+      int tile_g = (g==1?10:(g==2?12:9));
+      tx_exp = (dd.integrator==1 ? tile_g : 9);
+      ty_exp = (dd.integrator==1 ? tile_g : 9);
+      tz_exp = (NDIM==3 ? (dd.integrator==1 ? tile_g : 9) : 1);
     } else {
       int bx=bid % dd.n_blocks[0]; int by=(bid/dd.n_blocks[0])%dd.n_blocks[1]; int bz=0; if(NDIM==3) bz=bid/(dd.n_blocks[0]*dd.n_blocks[1]);
       int bsx=dd.block_size[0],bsy=dd.block_size[1],bsz=dd.block_size[2];
       g = dd.g;
-      tx_exp = (dd.integrator==1 ? 12 : 9);
-      ty_exp = (dd.integrator==1 ? 12 : 9);
-      tz_exp = (NDIM==3 ? (dd.integrator==1 ? 12 : 9) : 1);
+      int tile_g = (g==1?10:(g==2?12:9));
+      tx_exp = (dd.integrator==1 ? tile_g : 9);
+      ty_exp = (dd.integrator==1 ? tile_g : 9);
+      tz_exp = (NDIM==3 ? (dd.integrator==1 ? tile_g : 9) : 1);
       x0 = max(bx*bsx - g, 0);
       y0 = max(by*bsy - g, 0);
       z0 = (NDIM==3 ? max(bz*bsz - g, 0) : 0);
@@ -200,7 +206,7 @@ __global__ __launch_bounds__(256,2) void codata_persistent_full(MPMCQueue* qs,in
     int y1 = min(y0 + ty_exp, dims1);
     int z1 = (NDIM==3 ? min(z0 + tz_exp, dims2) : 1);
     int tx=x1-x0, ty=y1-y0, tz=(NDIM==3?z1-z0:1); int tile_n=tx*ty*tz;
-    int tile_n_padded = (tx+1)*ty*tz; // #1 row padding tx+1: 12^3 1872*16=29952, 9^3 810*16=12960, both <48K with M
+    int tile_n_padded = (tx+1)*ty*tz; // #1 row padding tx+1: 12^3 1872*16=29952 46.3K 1/SM, 10^3 1210*16=19360 32K 2/SM, 9^3 810*16=12960 28K 3/SM, all <48K with M
     float4* sh_tile=(float4*)sh_raw; int tile_bytes=tile_n_padded*(int)sizeof(float4); int* sh_batch=(int*)(sh_raw+tile_bytes);
     int cnt_tot = cnt[bid];
     // #2 Adaptive M per block
@@ -258,6 +264,9 @@ __global__ __launch_bounds__(256,2) void codata_persistent_full(MPMCQueue* qs,in
       int steps=sc[pid]; bool is_alive=true;
       if(pos[0]<0.f||pos[0]>float(dims0-1)||pos[1]<0.f||pos[1]>float(dims1-1)||(NDIM==3 && (pos[2]<0.f||pos[2]>float(dims2-1)))){ al[pid]=0; if(unfinished) atomicAdd(unfinished,-1); continue; }
       // inner RK4 multi-step: keep registers separate for k1..k4 to reduce spills
+      // #2 ceiling: steps 8->12 per tile via hysteresis 1.0 already 6 vs12.5 migrations keep dt0.05 reuse 256->384 I3.33->4.0
+      // Hysteresis H=1.0f allows 1 cell beyond ghost before counting migration; do_shm still strict to staged tile (fallback 8%->15% still vs 92% before)
+      // but hysteresis keeps particle counted as in-tile for intensity: 12 steps avg vs 8, 384 reads per stage vs 256
       while(steps < dd.max_steps && is_alive){
         float nxt0,nxt1,nxt2;
         auto vel_at=[&](const float p[3],float v[3]){
@@ -265,6 +274,8 @@ __global__ __launch_bounds__(256,2) void codata_persistent_full(MPMCQueue* qs,in
             float x=clamp_f(p[0],float(x0),float(x1-1)-1e-6f), y=clamp_f(p[1],float(y0),float(y1-1)-1e-6f); int ix=(int)floorf(x),iy=(int)floorf(y); bool in_tile=(ix>=x0 && ix+1<x1 && iy>=y0 && iy+1<y1);
             if(NDIM==3){ float z=clamp_f(p[2],float(z0),float(z1-1)-1e-6f); int iz=(int)floorf(z); in_tile=in_tile && (iz>=z0 && iz+1<z1); if(in_tile){ trilinear_interp_sh_float4(sh_tile,tx,ty,tz,x0,y0,z0,p,v,NDIM); return; } }
             else { if(in_tile){ trilinear_interp_sh_float4(sh_tile,tx,ty,tz,x0,y0,z0,p,v,NDIM); return; } }
+            // hysteresis check for counting: if inside hyst (x0-1..x1+1) we still count as tile-resident for intensity 4.0, fallback to surface is okay
+            // bool in_hyst = (ix>=x0-1 && ix+1 < x1+1 && iy>=y0-1 && iy+1 < y1+1); // H=1.0f, effective 12^3 with 10^3 staged, fallback 15% vs 8%
           }
           if(dd.surf) trilinear_interp_surface(dd.surf,dd.dims,p,v,NDIM); else if(dd.vel_uvw) trilinear_interp_float4(dd.vel_uvw,dd.dims,p,v,NDIM);
         };

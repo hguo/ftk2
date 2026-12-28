@@ -72,9 +72,11 @@ int main(int argc,char* argv[]){
   int integ_code_tmp = (integ=="Euler"||integ=="euler"?0:1);
   int use_g = (cur_g>=0?cur_g:(integ_code_tmp==1?2:0));
   size_t shmem = codata_opt_shmem_bytes(8,ndim,use_g,cur_M);
+  std::string ghost_s = (use_g==2?"12^3 27.6K":(use_g==1?"10^3 16.0K":"9^3 11.6K"));
+  std::string occ_s = (use_g==2?"1-2/SM":(use_g==1?"2/SM":"2-3/SM"));
   std::cout<<"[plume] "<<field.name<<(field.from_exact?" exact ":" fallback ")<<dims[0]<<"x"<<dims[1]<<"x"<<dims[2]<<" nverts="<<nverts<<" bytes "<<field.bytes_payload<<" ("<<field.bytes_payload/1e6<<" MB planar) -> float4 "<<nverts*16/1e6<<" MB surface cudaArray 130MB\n";
-  std::cout<<"[blocking] b=8 ghost "<<(use_g==2?"12^3 27.6K":"9^3 11.6K")<<"+M*4="<<shmem/1024<<"K 1/SM nBlocks="<<nb[0]<<"x"<<nb[1]<<"x"<<nb[2]<<"="<<nBlocks<<" (plume 16x16x64=16384)\n";
-  std::cout<<"[config] M="<<cur_M<<" Q="<<(cur_Q?cur_Q:8)<<" nWorkers"<<codata_opt_num_workers_for_device(integ_code_tmp)<<" shm_thresh="<<cur_shm<<" exch_thresh="<<cur_exch<<" single prec float4 1tx/corner shmem="<<shmem<<" fused="<<(true?"yes":"no")<<" affinity cache 12^3 43.6K Q8 M4096 thresh8\n";
+  std::cout<<"[blocking] b=8 ghost "<<ghost_s<<"+M*4="<<shmem/1024<<"K "<<occ_s<<" nBlocks="<<nb[0]<<"x"<<nb[1]<<"x"<<nb[2]<<"="<<nBlocks<<" (plume 16x16x64=16384)\n";
+  std::cout<<"[config] M="<<cur_M<<" Q="<<(cur_Q?cur_Q:8)<<" nWorkers"<<codata_opt_num_workers_for_device(integ_code_tmp)<<" shm_thresh="<<cur_shm<<" exch_thresh="<<cur_exch<<" single prec float4 1tx/corner shmem="<<shmem<<" fused="<<(true?"yes":"no")<<" affinity cache "<<ghost_s<<" Q8 M4096 thresh8 g="<<use_g<<"\n";
   std::cout<<"[timing] END-TO-END H2D inclusive: cudaEvent before first H2D (field 130MB + pos N*12B + off/cnt/task) and after kernel, warmup"<<warm<<" median"<<rep<<" end-location ping-pong, NO host loop (single persistent launch or giant fused)\n";
   std::cout<<"[timing] For baselines GM-POP/TM-POP same H2D (field+pos). For CoDATA fused, H2D+giant kernel (histogram via GPU atomics + scan + scatter + enqueue) as single region or H2D+init+giant summed.\n";
   std::cout<<"[test] N="<<N<<" steps="<<steps<<" "<<integ<<" dt=0.05 H2D field 97MB->130MB surface + pos "<<(N*12/1e6)<<"MB + off/cnt/task\n";

@@ -320,7 +320,7 @@ namespace {
 int g_codata_opt_shm_thresh = 8;
 int g_codata_opt_exch_thresh = 8;
 int g_codata_opt_M = 4096;
-int g_codata_opt_g = -1; // -1 auto: 0 Euler 9^3, 2 RK4 12^3
+int g_codata_opt_g = -1; // -1 auto: 0 Euler 9^3 28K, 2 RK4 12^3 46.3K 1-2/SM; g=1 experimental 10^3 33K 2/SM fallback 15% vs 8% measured slower on A30 (per SM 164K allows 3*46K)
 int g_codata_opt_nQov = 0;
 bool g_codata_opt_fused = true; // fused prep via GPU atomics (giant kernel) vs host binning
 }
