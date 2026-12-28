@@ -180,16 +180,12 @@ __global__ __launch_bounds__(256,2) void codata_persistent_full(MPMCQueue* qs,in
       x0 = packed & 0xFF; y0 = (packed >> 8) & 0xFF; z0 = (packed >> 16) & 0x3FF; klass = (packed >> 26) & 0x3F;
       dims0 = dd.dims[0]; dims1 = dd.dims[1]; dims2 = dd.dims[2];
       g = dd.g;
-      tx_exp = (dd.integrator==1 ? 12 : 9);
-      ty_exp = (dd.integrator==1 ? 12 : 9);
-      tz_exp = (NDIM==3 ? (dd.integrator==1 ? 12 : 9) : 1);
+      { int bv = dd.b ? dd.b : 8; tx_exp = bv + 2*g; ty_exp = bv + 2*g; tz_exp = (NDIM==3 ? bv + 2*g : 1); }
     } else {
       int bx=bid % dd.n_blocks[0]; int by=(bid/dd.n_blocks[0])%dd.n_blocks[1]; int bz=0; if(NDIM==3) bz=bid/(dd.n_blocks[0]*dd.n_blocks[1]);
       int bsx=dd.block_size[0],bsy=dd.block_size[1],bsz=dd.block_size[2];
       g = dd.g;
-      tx_exp = (dd.integrator==1 ? 12 : 9);
-      ty_exp = (dd.integrator==1 ? 12 : 9);
-      tz_exp = (NDIM==3 ? (dd.integrator==1 ? 12 : 9) : 1);
+      { int bv = dd.b ? dd.b : 8; tx_exp = bv + 2*g; ty_exp = bv + 2*g; tz_exp = (NDIM==3 ? bv + 2*g : 1); }
       x0 = max(bx*bsx - g, 0);
       y0 = max(by*bsy - g, 0);
       z0 = (NDIM==3 ? max(bz*bsz - g, 0) : 0);
@@ -348,7 +344,7 @@ __global__ void codata_giant_kernel(MPMCQueue* qs,int nQ,int* off,int* cnt,int* 
 }
 int codata_opt_num_workers_for_device(int integ){ cudaDeviceProp p{}; int dev=0; cudaGetDevice(&dev); cudaGetDeviceProperties(&p,dev); int nSM=p.multiProcessorCount? p.multiProcessorCount:56; (void)integ; return nSM*3; }
 __host__ __device__ inline int codata_opt_next_pow2(int v){ int p=1; while(p<v) p<<=1; return p; }
-size_t codata_opt_shmem_bytes(int b,int ndim,int g,int M){ int tx,ty,tz; if(g==2){ tx=12; ty=12; tz=(ndim==3?12:1);} else if(g==1){ tx=10; ty=10; tz=(ndim==3?10:1);} else { tx=b+1; ty=b+1; tz=(ndim==3?b+1:1);} int tile=tx*ty*tz; int tile_padded=(tx+1)*ty*tz; // #1 row padding tx+1
+size_t codata_opt_shmem_bytes(int b,int ndim,int g,int M){ int tx,ty,tz; tx=b+2*g; ty=b+2*g; tz=(ndim==3?b+2*g:1); if(tx<1) tx=1; if(ty<1) ty=1; if(tz<1) tz=1; int tile=tx*ty*tz; int tile_padded=(tx+1)*ty*tz; // #1 row padding tx+1, b-aware: b=4 g=1→6^3, b=8 g=2→12^3, b=12 g=2→16^3(>48K fail)
  size_t tile_bytes=(size_t)tile_padded*sizeof(float4); size_t batch=(size_t)(M?M:4096)*sizeof(int); return tile_bytes+batch; }
 size_t codata_opt_shmem_bytes(int b,int ndim){ return codata_opt_shmem_bytes(b,ndim,0,4096); }
 void codata_interleave_velocities_float4(const double* hu,const double* hv,const double* hw,size_t n,float4* out){ for(size_t i=0;i<n;++i){ out[i].x=float(hu[i]); out[i].y=float(hv?hv[i]:0); out[i].z=float(hw?hw[i]:0); out[i].w=0.f; } }

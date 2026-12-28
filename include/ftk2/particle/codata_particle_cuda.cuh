@@ -25,10 +25,11 @@ struct MPMCQueue {
   int capacity=0;
   int mask=0;
 };
+// ── float3 12B storage + per-worker private queue (codata-float3q) ──
 struct PrivateQueue {
   int* items=nullptr;
-  int* head=nullptr;
-  int* tail=nullptr;
+  int* head=nullptr; // dequeue pos (atomicAdd)
+  int* tail=nullptr; // enqueue pos (atomicAdd)
   int capacity=0;
   int mask=0;
 };
@@ -37,8 +38,10 @@ struct PrivateQueue {
 // Final config: fixed ghost (b+1)^3 9^3 28K Euler / (b+2g)^3 12^3 43.6K RK4 1/SM, surface substrate always cudaArray 130MB
 // affinity cache sh_cache_bid reuse without flush, Q8 M4096 thresh8 (paper default 4, optimized 8), single persistent <<<nWorkers,256,shmem>>> 56 RK4 1/SM 168 Euler 3/SM
 // Smart copy: use_dual true => surf+gm dual 260MB (staging via __ldg 729×16 coalesced), false => surf only 130MB (staging via surf3Dread cooperative 3/thread, fallback always surf)
+// float3q: vel_uvw3 12B linear (97MB vs 130MB), 12^3=1728*12=20.7K vs 27.6K float4, total 36.7K <48K; private queues 56×4096 without CAS
 struct ParticleDeviceDataOpt {
   const float4* vel_uvw=nullptr;
+  const float3* vel_uvw3=nullptr; // float3 storage 12B (float3q)
   float* pos_x=nullptr;
   float* pos_y=nullptr;
   float* pos_z=nullptr;
@@ -58,8 +61,8 @@ struct ParticleDeviceDataOpt {
   int g=0;           // ghost expansion: 0=Euler 9^3 28K, 2=RK4 12^3 43.6K (b+1+2*g)
   int M=4096;        // batch size, shmem M*4
   int use_dual=1;    // smart copy: 1 => dual surf+gm (stage via __ldg), 0 => surf only (stage via surf3Dread)
-  const float3* vel_uvw3=nullptr; // float3 12B field 97MB vs float4 130MB
-  int use_float3=0;
+  int use_float3=0;  // float3q: 1 => vel_uvw3 12B linear __ldg 20.7K tile, 0 => vel_uvw 16B
+  int b=8;           // NEW3: block size for b sweep (4/8/12), tile = b+2*g, default 8
 };
 
 inline void codata_default_blocking(const int dims[3], int ndim, int n_blocks[3], int block_size[3]){
@@ -76,8 +79,13 @@ __device__ int mpmc_dequeue(MPMCQueue* q);
 __device__ int mpmc_dequeue_multi(MPMCQueue* qs,int nQ,int seed);
 __global__ void codata_mpmc_init_seq_kernel(int* seq,int cap);
 template<int NDIM> __global__ void codata_persistent_full(MPMCQueue* qs,int nQ,const int* off,const int* cnt,int* batch_next,const int* task,ParticleDeviceDataOpt dd,float* px,float* py,float* pz,int* sc,int* al,int* pend,int* unfinished);
+__global__ void codata_fused_hist_from_pos(const float* px, const float* py, const float* pz, int N, int nbx, int nby, int nbz, int bsx, int bsy, int bsz, int dimx, int dimy, int dimz, int ndim, int* cnt);
+__global__ void codata_fused_scan_single_block(const int* cnt, int* off, int nB);
+__global__ void codata_fused_scatter_from_pos(const float* px, const float* py, const float* pz, int N, int nbx, int nby, int nbz, int bsx, int bsy, int bsz, int dimx, int dimy, int dimz, int ndim, const int* off, int* wpos, int* task);
+__global__ void codata_enqueue_blocklets_kernel(const int* cnt,int nB,MPMCQueue* qs,int nQ);
 __global__ void codata_gm_pop_kernel(const float4* vel, ParticleDeviceDataOpt dd, float* nx,float* ny,float* nz,int* na);
 __global__ void codata_surface_simple_kernel(cudaSurfaceObject_t surf, ParticleDeviceDataOpt dd,float* nx,float* ny,float* nz,int* na);
+// float3 12B + private queue kernels (codata_float3q.inc)
 __device__ bool private_enqueue(PrivateQueue* q,int val);
 __device__ int private_dequeue(PrivateQueue* q);
 __device__ int private_dequeue_steal(PrivateQueue* qs,int nQ,int wid);
@@ -97,6 +105,7 @@ size_t codata_opt_shmem_bytes(int b,int ndim);
 void codata_opt_set_config(int shm_thresh,int exch_thresh,int M,int g,int nQov);
 void codata_opt_get_config(int &shm_thresh,int &exch_thresh,int &M,int &g,int &nQov);
 void codata_opt_set_fused(bool fused);
+void codata_opt_set_b(int b); int codata_opt_get_b();
 void codata_mpmc_create_queues(MPMCQueue* hq,int nQ,int nBlocks);
 void codata_mpmc_destroy_queues(MPMCQueue* hq,int nQ);
 void codata_mpmc_reset_queues(MPMCQueue* d_queues, MPMCQueue* h_queues, int nQueues);
@@ -107,6 +116,17 @@ bool codata_surface_create(const float4* hv,const int dims[3],CodataSurfaceField
 void codata_surface_destroy(CodataSurfaceField& f);
 bool codata_surface_alloc(const int dims[3], CodataSurfaceField& o);
 bool codata_surface_copy_h2d(const float4* hv, CodataSurfaceField& o);
+// float3 12B storage: 97MB vs 130MB float4 (25% less), SHM 20.7K vs 27.6K (12^3*12 vs 16), 36.7K total
+void codata_interleave_velocities_float3(const double* hu,const double* hv,const double* hw,size_t n,float3* out);
+void codata_interleave_velocities_float3_f(const float* hu,const float* hv,const float* hw,size_t n,float3* out);
+size_t codata_opt_shmem_bytes_float3(int b,int ndim,int g,int M);
+// per-worker private queue: 56 private rings 4096 cap, single owner atomicAdd without CAS, steal via (wid*7919)%56
+int codata_private_num_queues_for_device(int nWorkers);
+void codata_private_create_queues(PrivateQueue* hq,int nQ,int nBlocks);
+void codata_private_destroy_queues(PrivateQueue* hq,int nQ);
+void codata_private_reset_queues(PrivateQueue* d_q, PrivateQueue* h_q,int nQ);
+void codata_set_float3_mode(int mode); int codata_get_float3_mode();
+void codata_set_private_queue_mode(int mode); int codata_get_private_queue_mode();
 
 // Smart copy heuristic — choose 1 copy (surf only) vs 2 copies (surf+gm) based on hardware and problem size
 // Hardware: sharedPerBlock 48K A30 vs 164K A100, multiProcessorCount 56 vs108, BW ~933G vs1.5T, PCIe ~12G pageable /32G pinned
@@ -120,8 +140,15 @@ void codata_opt_set_force_dual(int mode); // -1 auto smart, 0 force surf only, 1
 
 // timed kernels — kernel-only warmup20 median100, end-location ping-pong
 double codata_gm_pop_timed_kernel(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int warm,int rep,double& rho,int& nbt,int& nocc);
+double codata_gm_pop_timed_kernel_float3(const float3* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int warm,int rep,double& rho,int& nbt,int& nocc);
 double codata_surface_timed_kernel(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int warm,int rep,double& rho,int& nbt,int& nocc);
 double codata_opt_timed_kernel(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int nQov,int warm,int rep,double& rho,int& nbt,int& nocc);
+// float3q + private queue timed variants (kernel-only, warmup20 median100)
+double codata_opt_timed_kernel_float3(const float3* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int nQov,int warm,int rep,double& rho,int& nbt,int& nocc);
+double codata_opt_timed_kernel_private(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int warm,int rep,double& rho,int& nbt,int& nocc);
+double codata_opt_timed_kernel_float3_private(const float3* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int warm,int rep,double& rho,int& nbt,int& nocc);
+double codata_opt_timed_kernel_only_float3(const float3* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc);
+double codata_opt_timed_kernel_only_private(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc);
 double codata_opt_timed_kernel_ex(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int nQov,int warm,int rep,int shm_thresh,int exch_thresh,int M,int g,double& rho,int& nbt,int& nocc);
 double codata_opt_timed_kernel_with_dual(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc);
 double codata_opt_timed_kernel_only(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc);
@@ -144,21 +171,5 @@ std::string codata_morton_auto_log(const float* sx,const float* sy,const float* 
 // morton-aware timed variants (branch inside)
 double codata_opt_timed_morton(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int morton_mode,int warm,int rep,double& rho,int& nbt,int& nocc);
 double codata_opt_timed_morton_graph(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int morton_mode,int warm,int rep,double& rho,int& nbt,int& nocc);
-// float3 12B + private queue 56*4096 per-worker steal (wid*7919)%56
-void codata_set_float3_mode(int m); int codata_get_float3_mode();
-void codata_set_private_queue_mode(int m); int codata_get_private_queue_mode();
-void codata_interleave_velocities_float3(const double* hu,const double* hv,const double* hw,size_t n,float3* out);
-void codata_interleave_velocities_float3_f(const float* hu,const float* hv,const float* hw,size_t n,float3* out);
-size_t codata_opt_shmem_bytes_float3(int b,int ndim,int g,int M);
-int codata_private_num_queues_for_device(int nWorkers);
-void codata_private_create_queues(PrivateQueue* hq,int nQ,int nBlocks);
-void codata_private_destroy_queues(PrivateQueue* hq,int nQ);
-void codata_private_reset_queues(PrivateQueue* d_q, PrivateQueue* h_q,int nQ);
-double codata_gm_pop_timed_kernel_float3(const float3* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int warm,int rep,double& rho,int& nbt,int& nocc);
-double codata_opt_timed_kernel_float3(const float3* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int nQov,int warm,int rep,double& rho,int& nbt,int& nocc);
-double codata_opt_timed_kernel_private(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int warm,int rep,double& rho,int& nbt,int& nocc);
-double codata_opt_timed_kernel_float3_private(const float3* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int warm,int rep,double& rho,int& nbt,int& nocc);
-double codata_opt_timed_kernel_only_float3(const float3* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc);
-double codata_opt_timed_kernel_only_private(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc);
 
 } // ftk2

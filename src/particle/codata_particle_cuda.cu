@@ -342,10 +342,13 @@ int g_codata_opt_M = 4096;
 int g_codata_opt_g = -1; // -1 auto: 0 Euler 9^3, 2 RK4 12^3
 int g_codata_opt_nQov = 0;
 bool g_codata_opt_fused = true; // fused prep via GPU atomics (giant kernel) vs host binning
+int g_codata_opt_b = 8; // b sweep: 4/8/12 (paper Table 5 b=8 optimal on A100, A30 may differ)
 }
 void codata_opt_set_config(int shm_thresh,int exch_thresh,int M,int g,int nQov){ if(shm_thresh>=0) g_codata_opt_shm_thresh=shm_thresh; if(exch_thresh>=0) g_codata_opt_exch_thresh=exch_thresh; if(M>0) g_codata_opt_M=M; if(g>=0) g_codata_opt_g=g; if(nQov>0) g_codata_opt_nQov=nQov; }
 void codata_opt_get_config(int &shm_thresh,int &exch_thresh,int &M,int &g,int &nQov){ shm_thresh=g_codata_opt_shm_thresh; exch_thresh=g_codata_opt_exch_thresh; M=g_codata_opt_M; g=g_codata_opt_g; nQov=g_codata_opt_nQov; }
 void codata_opt_set_fused(bool fused){ g_codata_opt_fused = fused; }
+void codata_opt_set_b(int b){ if(b>0) g_codata_opt_b=b; }
+int codata_opt_get_b(){ return g_codata_opt_b; }
 
 double codata_opt_timed_kernel_ex(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int nQov,int warm,int rep,int shm_thresh,int exch_thresh,int M,int g,double& rho,int& nbt,int& nocc){
   (void)use_smem;
@@ -427,8 +430,8 @@ double codata_opt_timed_kernel_ex(const float4* hv,const int dims[3],int ndim,co
       int tpb=256; int gg=(nBlocks+tpb-1)/tpb;
       codata_enqueue_blocklets_kernel<<<gg,tpb>>>(d_cnt,nBlocks,d_q,nQ);
     }
-    ParticleDeviceDataOpt dd{}; dd.vel_uvw=d_vel; dd.surf=surf.surf; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.step_cnt=d_sc; dd.alive=d_al; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; for(int d=0;d<3;++d){ dd.n_blocks[d]=nb[d]; dd.block_size[d]=bs[d]; } dd.integrator=integ; dd.shm_thresh=shm_thresh; dd.exch_thresh=exch_thresh; dd.g=g; dd.M=M; dd.use_dual = use_dual ? 1 : 0;
-    size_t shmem = codata_opt_shmem_bytes(8,ndim,g,M);
+    ParticleDeviceDataOpt dd{}; dd.vel_uvw=d_vel; dd.surf=surf.surf; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.step_cnt=d_sc; dd.alive=d_al; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; for(int d=0;d<3;++d){ dd.n_blocks[d]=nb[d]; dd.block_size[d]=bs[d]; } dd.integrator=integ; dd.shm_thresh=shm_thresh; dd.exch_thresh=exch_thresh; dd.g=g; dd.M=M; dd.b=g_codata_opt_b; dd.use_dual = use_dual ? 1 : 0;
+    size_t shmem = codata_opt_shmem_bytes(g_codata_opt_b,ndim,g,M);
     // giant/persistent kernel — this is the main CoDATA work, includes prep histogram+queue init via GPU atomics when fused
     if(g_codata_opt_fused){
       // Try cooperative giant kernel if supported, else persistent_full (prep already done above, so persistent is enough)
@@ -525,8 +528,8 @@ double codata_opt_timed_kernel_only(const float4* hv,const int dims[3],int ndim,
       cudaMemcpy(d_task,h_task.data(),N*sizeof(int),cudaMemcpyHostToDevice);
       int tpb=256; int gg=(nBlocks+tpb-1)/tpb; codata_enqueue_blocklets_kernel<<<gg,tpb>>>(d_cnt,nBlocks,d_q,nQ);
     }
-    ParticleDeviceDataOpt dd{}; dd.vel_uvw=d_vel; dd.surf=surf.surf; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.step_cnt=d_sc; dd.alive=d_al; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; for(int d=0;d<3;++d){ dd.n_blocks[d]=nb[d]; dd.block_size[d]=bs[d]; } dd.integrator=integ; dd.shm_thresh=shm_thresh; dd.exch_thresh=exch_thresh; dd.g=g; dd.M=M; dd.use_dual = use_dual_eff?1:0;
-    size_t shmem = codata_opt_shmem_bytes(8,ndim,g,M);
+    ParticleDeviceDataOpt dd{}; dd.vel_uvw=d_vel; dd.surf=surf.surf; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.step_cnt=d_sc; dd.alive=d_al; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; for(int d=0;d<3;++d){ dd.n_blocks[d]=nb[d]; dd.block_size[d]=bs[d]; } dd.integrator=integ; dd.shm_thresh=shm_thresh; dd.exch_thresh=exch_thresh; dd.g=g; dd.M=M; dd.b=g_codata_opt_b; dd.use_dual = use_dual_eff?1:0;
+    size_t shmem = codata_opt_shmem_bytes(g_codata_opt_b,ndim,g,M);
     if(ndim==2) codata_persistent_full<2><<<nWorkers,256,shmem>>>(d_q,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
     else codata_persistent_full<3><<<nWorkers,256,shmem>>>(d_q,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
     cudaEventRecord(e,0); cudaEventSynchronize(e); float ms=0; cudaEventElapsedTime(&ms,s,e); cudaEventDestroy(s); cudaEventDestroy(e);
@@ -611,8 +614,8 @@ double codata_opt_timed_graph_kernel_only(const float4* hv,const int dims[3],int
     codata_fused_scatter_from_pos<<<g_hist,tpb2,0,capStream>>>(d_px,d_py,d_pz,N,nb[0],nb[1],ndim==3?nb[2]:1,bs[0],bs[1],bs[2],dims[0],dims[1],dims[2],ndim,d_off,d_wpos,d_task);
     int g_enq=(nBlocks+tpb2-1)/tpb2;
     codata_enqueue_blocklets_kernel<<<g_enq,tpb2,0,capStream>>>(d_cnt,nBlocks,d_q,nQ);
-    ParticleDeviceDataOpt dd{}; dd.vel_uvw=d_vel; dd.surf=surf.surf; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.step_cnt=d_sc; dd.alive=d_al; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; for(int d=0;d<3;++d){ dd.n_blocks[d]=nb[d]; dd.block_size[d]=bs[d]; } dd.integrator=integ; dd.shm_thresh=shm_thresh; dd.exch_thresh=exch_thresh; dd.g=g; dd.M=M; dd.use_dual=use_dual_eff?1:0;
-    size_t shmem=codata_opt_shmem_bytes(8,ndim,g,M);
+    ParticleDeviceDataOpt dd{}; dd.vel_uvw=d_vel; dd.surf=surf.surf; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.step_cnt=d_sc; dd.alive=d_al; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; for(int d=0;d<3;++d){ dd.n_blocks[d]=nb[d]; dd.block_size[d]=bs[d]; } dd.integrator=integ; dd.shm_thresh=shm_thresh; dd.exch_thresh=exch_thresh; dd.g=g; dd.M=M; dd.b=g_codata_opt_b; dd.use_dual=use_dual_eff?1:0;
+    size_t shmem=codata_opt_shmem_bytes(g_codata_opt_b,ndim,g,M);
     if(ndim==2) codata_persistent_full<2><<<nWorkers,256,shmem,capStream>>>(d_q,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
     else codata_persistent_full<3><<<nWorkers,256,shmem,capStream>>>(d_q,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
   }
@@ -779,8 +782,8 @@ static double codata_float3q_timed_kernel_only_impl(const float3* hv3,const floa
       if(use_private) codata_private_enqueue_blocklets_kernel<<<gg,tpb>>>(d_cnt,nBlocks,d_pq,nQ);
       else codata_enqueue_blocklets_kernel<<<gg,tpb>>>(d_cnt,nBlocks,d_q,nQ);
     }
-    ParticleDeviceDataOpt dd{}; if(is_float3) dd.vel_uvw3=d_vel3; else dd.vel_uvw=d_vel4; dd.surf=surf.surf; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.step_cnt=d_sc; dd.alive=d_al; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; for(int d=0;d<3;++d){ dd.n_blocks[d]=nb[d]; dd.block_size[d]=bs[d]; } dd.integrator=integ; dd.shm_thresh=shm_thresh; dd.exch_thresh=exch_thresh; dd.g=g; dd.M=M; dd.use_dual = 1; dd.use_float3 = is_float3?1:0;
-    size_t shmem = is_float3 ? codata_opt_shmem_bytes_float3(8,ndim,g,M) : codata_opt_shmem_bytes(8,ndim,g,M);
+    ParticleDeviceDataOpt dd{}; if(is_float3) dd.vel_uvw3=d_vel3; else dd.vel_uvw=d_vel4; dd.surf=surf.surf; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.step_cnt=d_sc; dd.alive=d_al; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; for(int d=0;d<3;++d){ dd.n_blocks[d]=nb[d]; dd.block_size[d]=bs[d]; } dd.integrator=integ; dd.shm_thresh=shm_thresh; dd.exch_thresh=exch_thresh; dd.g=g; dd.M=M; dd.b=g_codata_opt_b; dd.use_dual = 1; dd.use_float3 = is_float3?1:0;
+    size_t shmem = is_float3 ? codata_opt_shmem_bytes_float3(g_codata_opt_b,ndim,g,M) : codata_opt_shmem_bytes(g_codata_opt_b,ndim,g,M);
     if(use_private){
       if(is_float3){
         if(ndim==2) codata_persistent_float3q<2><<<nWorkers,256,shmem>>>(d_pq,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);

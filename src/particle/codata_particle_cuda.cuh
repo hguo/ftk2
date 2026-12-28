@@ -62,6 +62,7 @@ struct ParticleDeviceDataOpt {
   int M=4096;        // batch size, shmem M*4
   int use_dual=1;    // smart copy: 1 => dual surf+gm (stage via __ldg), 0 => surf only (stage via surf3Dread)
   int use_float3=0;  // float3q: 1 => vel_uvw3 12B linear __ldg 20.7K tile, 0 => vel_uvw 16B
+  int b=8;           // NEW3: block size for b sweep (4/8/12), tile = b+2*g, default 8
 };
 
 inline void codata_default_blocking(const int dims[3], int ndim, int n_blocks[3], int block_size[3]){
@@ -78,6 +79,10 @@ __device__ int mpmc_dequeue(MPMCQueue* q);
 __device__ int mpmc_dequeue_multi(MPMCQueue* qs,int nQ,int seed);
 __global__ void codata_mpmc_init_seq_kernel(int* seq,int cap);
 template<int NDIM> __global__ void codata_persistent_full(MPMCQueue* qs,int nQ,const int* off,const int* cnt,int* batch_next,const int* task,ParticleDeviceDataOpt dd,float* px,float* py,float* pz,int* sc,int* al,int* pend,int* unfinished);
+__global__ void codata_fused_hist_from_pos(const float* px, const float* py, const float* pz, int N, int nbx, int nby, int nbz, int bsx, int bsy, int bsz, int dimx, int dimy, int dimz, int ndim, int* cnt);
+__global__ void codata_fused_scan_single_block(const int* cnt, int* off, int nB);
+__global__ void codata_fused_scatter_from_pos(const float* px, const float* py, const float* pz, int N, int nbx, int nby, int nbz, int bsx, int bsy, int bsz, int dimx, int dimy, int dimz, int ndim, const int* off, int* wpos, int* task);
+__global__ void codata_enqueue_blocklets_kernel(const int* cnt,int nB,MPMCQueue* qs,int nQ);
 __global__ void codata_gm_pop_kernel(const float4* vel, ParticleDeviceDataOpt dd, float* nx,float* ny,float* nz,int* na);
 __global__ void codata_surface_simple_kernel(cudaSurfaceObject_t surf, ParticleDeviceDataOpt dd,float* nx,float* ny,float* nz,int* na);
 // float3 12B + private queue kernels (codata_float3q.inc)
@@ -100,6 +105,7 @@ size_t codata_opt_shmem_bytes(int b,int ndim);
 void codata_opt_set_config(int shm_thresh,int exch_thresh,int M,int g,int nQov);
 void codata_opt_get_config(int &shm_thresh,int &exch_thresh,int &M,int &g,int &nQov);
 void codata_opt_set_fused(bool fused);
+void codata_opt_set_b(int b); int codata_opt_get_b();
 void codata_mpmc_create_queues(MPMCQueue* hq,int nQ,int nBlocks);
 void codata_mpmc_destroy_queues(MPMCQueue* hq,int nQ);
 void codata_mpmc_reset_queues(MPMCQueue* d_queues, MPMCQueue* h_queues, int nQueues);
