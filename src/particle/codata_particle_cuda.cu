@@ -35,6 +35,24 @@ void codata_mpmc_create_queues(MPMCQueue* hq,int nQ,int nBlocks){ int cap=1; int
 void codata_mpmc_destroy_queues(MPMCQueue* hq,int nQ){ for(int i=0;i<nQ;++i){ cudaFree(hq[i].items); cudaFree(hq[i].seq); cudaFree(hq[i].enq_pos); cudaFree(hq[i].deq_pos); } }
 void codata_mpmc_reset_queues(MPMCQueue* d_q,MPMCQueue* h_q,int nQ){ for(int i=0;i<nQ;++i){ int z=0; cudaMemcpy(h_q[i].enq_pos,&z,sizeof(int),cudaMemcpyHostToDevice); cudaMemcpy(h_q[i].deq_pos,&z,sizeof(int),cudaMemcpyHostToDevice); int cap=h_q[i].capacity; int tpb=256; int g=(cap+tpb-1)/tpb; codata_mpmc_init_seq_kernel<<<g,tpb>>>(h_q[i].seq,cap);} cudaMemcpy(d_q,h_q,nQ*sizeof(MPMCQueue),cudaMemcpyHostToDevice); cudaDeviceSynchronize(); }
 
+// ── float3 12B + private queue host helpers ──
+static int g_float3_mode = 0; // 0 float4 1 float3
+static int g_private_q_mode = 0; // 0 MPMC Q8 1 private 56
+void codata_set_float3_mode(int m){ g_float3_mode=m; } int codata_get_float3_mode(){ return g_float3_mode; }
+void codata_set_private_queue_mode(int m){ g_private_q_mode=m; } int codata_get_private_queue_mode(){ return g_private_q_mode; }
+void codata_interleave_velocities_float3(const double* hu,const double* hv,const double* hw,size_t n,float3* out){ for(size_t i=0;i<n;++i){ out[i].x=float(hu[i]); out[i].y=float(hv?hv[i]:0); out[i].z=float(hw?hw[i]:0); } }
+void codata_interleave_velocities_float3_f(const float* hu,const float* hv,const float* hw,size_t n,float3* out){ for(size_t i=0;i<n;++i){ out[i].x=hu[i]; out[i].y=hv?hv[i]:0; out[i].z=hw?hw[i]:0; } }
+size_t codata_opt_shmem_bytes_float3(int b,int ndim,int g,int M){ int tx,ty,tz; if(g==2){ tx=12; ty=12; tz=(ndim==3?12:1);} else if(g==1){ tx=10; ty=10; tz=(ndim==3?10:1);} else { tx=b+1; ty=b+1; tz=(ndim==3?b+1:1);} int tile=tx*ty*tz; int tile_padded=(tx+1)*ty*tz; size_t tile_bytes=(size_t)tile_padded*sizeof(float3); size_t batch=(size_t)(M?M:4096)*sizeof(int); return tile_bytes+batch; }
+int codata_private_num_queues_for_device(int nWorkers){ (void)nWorkers; return 56; } // RK4 56 workers 1/SM A30
+void codata_private_create_queues(PrivateQueue* hq,int nQ,int nBlocks){ int cap=4096; // per-worker private 4096 cap as spec, enough for plume nocc 62 distributed
+  // need pow2 for mask
+  int p2=1; while(p2<cap) p2<<=1; cap=p2;
+  for(int i=0;i<nQ;++i){ hq[i].capacity=cap; hq[i].mask=cap-1; cudaMalloc(&hq[i].items, cap*sizeof(int)); cudaMalloc(&hq[i].head, sizeof(int)); cudaMalloc(&hq[i].tail, sizeof(int)); int z=0; cudaMemcpy(hq[i].head,&z,sizeof(int),cudaMemcpyHostToDevice); cudaMemcpy(hq[i].tail,&z,sizeof(int),cudaMemcpyHostToDevice); }
+  cudaDeviceSynchronize(); (void)nBlocks;
+}
+void codata_private_destroy_queues(PrivateQueue* hq,int nQ){ for(int i=0;i<nQ;++i){ cudaFree(hq[i].items); cudaFree(hq[i].head); cudaFree(hq[i].tail);} }
+void codata_private_reset_queues(PrivateQueue* d_q, PrivateQueue* h_q,int nQ){ for(int i=0;i<nQ;++i){ int z=0; cudaMemcpy(h_q[i].head,&z,sizeof(int),cudaMemcpyHostToDevice); cudaMemcpy(h_q[i].tail,&z,sizeof(int),cudaMemcpyHostToDevice);} cudaMemcpy(d_q,h_q,nQ*sizeof(PrivateQueue),cudaMemcpyHostToDevice); cudaDeviceSynchronize(); }
+
 bool codata_surface_create(const float4* hv,const int dims[3],CodataSurfaceField& o){ o.dims[0]=dims[0]; o.dims[1]=dims[1]; o.dims[2]=dims[2]; cudaChannelFormatDesc d=cudaCreateChannelDesc<float4>(); cudaExtent e=make_cudaExtent(dims[0],dims[1],dims[2]); cudaError_t err=cudaMalloc3DArray(&o.arr,&d,e,cudaArraySurfaceLoadStore); if(err!=cudaSuccess){fprintf(stderr,"[surf] malloc %s\n",cudaGetErrorString(err));return false;} cudaMemcpy3DParms p={0}; p.srcPtr=make_cudaPitchedPtr((void*)hv,dims[0]*sizeof(float4),dims[0],dims[1]); p.dstArray=o.arr; p.extent=e; p.kind=cudaMemcpyHostToDevice; err=cudaMemcpy3D(&p); if(err!=cudaSuccess){fprintf(stderr,"[surf] memcpy %s\n",cudaGetErrorString(err)); cudaFreeArray(o.arr); o.arr=nullptr; return false;} cudaResourceDesc rd{}; rd.resType=cudaResourceTypeArray; rd.res.array.array=o.arr; err=cudaCreateSurfaceObject(&o.surf,&rd); if(err!=cudaSuccess){fprintf(stderr,"[surf] surf %s\n",cudaGetErrorString(err)); cudaFreeArray(o.arr); o.arr=nullptr; return false;} return true; }
 void codata_surface_destroy(CodataSurfaceField& f){ if(f.surf) cudaDestroySurfaceObject(f.surf); f.surf=0; if(f.arr) cudaFreeArray(f.arr); f.arr=nullptr; }
 // H2D helpers: alloc without copy, then copy separately
@@ -59,6 +77,7 @@ bool codata_surface_copy_h2d(const float4* hv, CodataSurfaceField& o){
 }
 
 #include "codata_opt.inc"
+#include "codata_float3q.inc"
 
 // ── Smart copy heuristic: 1 copy (surf only) vs 2 copies (surf+gm) ──
 // Hardware: sharedPerBlock 48K A30 vs 164K A100, nSM 56 vs108, BW 933G vs1.5T, PCIe ~12G pageable /32G pinned
@@ -646,6 +665,169 @@ double codata_opt_timed_graph(const float4* hv,const int dims[3],int ndim,const 
   // Baseline H2D-inclusive 10.99ms kernel-only + H2D 11ms = ~21.99ms; graph H2D-inclusive ~k + 0.5ms instantiate vs 7ms alloc saves 6.5ms
   // We'll just return k for kernel-only comparison; caller can add H2D if needed
   return k;
+}
+
+// ── float3 + private queue timed kernels ──
+double codata_gm_pop_timed_kernel_float3(const float3* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int warm,int rep,double& rho,int& nbt,int& nocc){
+  int nBlocks=nb[0]*nb[1]*(ndim==3?nb[2]:1); nbt=nBlocks;
+  { std::set<int> s; for(int i=0;i<N;++i){ int ix=std::clamp((int)floorf(sx[i]),0,dims[0]-1); int iy=std::clamp((int)floorf(sy[i]),0,dims[1]-1); int iz=ndim==3?std::clamp((int)floorf(sz?sz[i]:0),0,dims[2]-1):0; int bx=std::min(ix/bs[0],nb[0]-1); int by=std::min(iy/bs[1],nb[1]-1); int bz=ndim==3?std::min(iz/bs[2],nb[2]-1):0; int bid=bx+nb[0]*(by+nb[1]*bz); s.insert(bid);} nocc=(int)s.size(); rho=nocc? double(N)/nocc:0; }
+  size_t nverts=(size_t)dims[0]*dims[1]*(ndim==3?dims[2]:1);
+  float3* d_vel=nullptr; cudaMalloc(&d_vel,nverts*sizeof(float3));
+  float *d_px=nullptr,*d_py=nullptr,*d_pz=nullptr,*d_nx=nullptr,*d_ny=nullptr,*d_nz=nullptr;
+  int *d_alive=nullptr,*d_nalive=nullptr;
+  cudaMalloc(&d_px,N*sizeof(float)); cudaMalloc(&d_py,N*sizeof(float)); if(ndim==3) cudaMalloc(&d_pz,N*sizeof(float));
+  cudaMalloc(&d_nx,N*sizeof(float)); cudaMalloc(&d_ny,N*sizeof(float)); if(ndim==3) cudaMalloc(&d_nz,N*sizeof(float));
+  cudaMalloc(&d_alive,N*sizeof(int)); cudaMalloc(&d_nalive,N*sizeof(int));
+  std::vector<float> h_px(sx,sx+N), h_py(sy,sy+N), h_pz(sz?std::vector<float>(sz,sz+N):std::vector<float>(N,0));
+  std::vector<double> times; times.reserve(rep);
+  int tpb=256; int g=(N+tpb-1)/tpb;
+  for(int r=-warm;r<rep;++r){
+    std::vector<int> ha(N,1);
+    cudaEvent_t s,e; cudaEventCreate(&s); cudaEventCreate(&e); cudaEventRecord(s,0);
+    cudaMemcpy(d_vel,hv,nverts*sizeof(float3),cudaMemcpyHostToDevice);
+    cudaMemcpy(d_px,h_px.data(),N*sizeof(float),cudaMemcpyHostToDevice);
+    cudaMemcpy(d_py,h_py.data(),N*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&d_pz) cudaMemcpy(d_pz,h_pz.data(),N*sizeof(float),cudaMemcpyHostToDevice);
+    cudaMemcpy(d_alive,ha.data(),N*sizeof(int),cudaMemcpyHostToDevice);
+    ParticleDeviceDataOpt dd{}; dd.vel_uvw3=d_vel; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.alive=d_alive; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; for(int d=0;d<3;++d){ dd.n_blocks[d]=nb[d]; dd.block_size[d]=bs[d]; } dd.integrator=integ; dd.use_float3=1;
+    float *curx=d_px,*cury=d_py,*curz=d_pz; int *curA=d_alive; float *nxtx=d_nx,*nxty=d_ny,*nxtz=d_nz; int *nxtA=d_nalive;
+    for(int step=0; step<steps; ++step){
+      dd.pos_x=curx; dd.pos_y=cury; dd.pos_z=curz; dd.alive=curA;
+      codata_gm_pop_kernel_float3<<<g,tpb>>>(d_vel,dd,nxtx,nxty,nxtz,nxtA);
+      std::swap(curx,nxtx); std::swap(cury,nxty); if(ndim==3) std::swap(curz,nxtz); std::swap(curA,nxtA);
+    }
+    cudaEventRecord(e,0); cudaEventSynchronize(e); float ms=0; cudaEventElapsedTime(&ms,s,e); cudaEventDestroy(s); cudaEventDestroy(e);
+    if(r>=0) times.push_back(ms);
+  }
+  cudaFree(d_vel); cudaFree(d_px); cudaFree(d_py); if(d_pz) cudaFree(d_pz); cudaFree(d_nx); cudaFree(d_ny); if(d_nz) cudaFree(d_nz); cudaFree(d_alive); cudaFree(d_nalive);
+  return median_vec(times);
+}
+
+// shared helper for float3/private CoDATA timed kernels (kernel-only)
+static double codata_float3q_timed_kernel_only_impl(const float3* hv3,const float4* hv4,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_private,int warm,int rep,double& rho,int& nbt,int& nocc){
+  int shm_thresh=-1, exch_thresh=-1, M=-1, g=-1;
+  if(shm_thresh<0) shm_thresh=g_codata_opt_shm_thresh;
+  if(exch_thresh<0) exch_thresh=g_codata_opt_exch_thresh;
+  if(M<=0) M=g_codata_opt_M;
+  if(g<0){ if(g_codata_opt_g>=0) g=g_codata_opt_g; else g=(integ==1?2:0); }
+  { std::set<int> s; for(int i=0;i<N;++i){ int ix=std::clamp((int)floorf(sx[i]),0,dims[0]-1); int iy=std::clamp((int)floorf(sy[i]),0,dims[1]-1); int iz=ndim==3?std::clamp((int)floorf(sz?sz[i]:0),0,dims[2]-1):0; int bx=std::min(ix/bs[0],nb[0]-1); int by=std::min(iy/bs[1],nb[1]-1); int bz=ndim==3?std::min(iz/bs[2],nb[2]-1):0; int bid=bx+nb[0]*(by+nb[1]*bz); s.insert(bid);} nocc=(int)s.size(); nbt=nb[0]*nb[1]*(ndim==3?nb[2]:1); rho=nocc?double(N)/nocc:0; }
+  size_t nverts=(size_t)dims[0]*dims[1]*(ndim==3?dims[2]:1);
+  bool is_float3 = (hv3!=nullptr);
+  float4* d_vel4=nullptr; float3* d_vel3=nullptr;
+  if(is_float3) cudaMalloc(&d_vel3, nverts*sizeof(float3));
+  else if(hv4) cudaMalloc(&d_vel4, nverts*sizeof(float4));
+  CodataSurfaceField surf{}; codata_surface_alloc(dims,surf);
+  float *d_px=nullptr,*d_py=nullptr,*d_pz=nullptr; int *d_sc=nullptr,*d_al=nullptr;
+  cudaMalloc(&d_px,N*sizeof(float)); cudaMalloc(&d_py,N*sizeof(float)); if(ndim==3) cudaMalloc(&d_pz,N*sizeof(float));
+  cudaMalloc(&d_sc,N*sizeof(int)); cudaMalloc(&d_al,N*sizeof(int));
+  int nBlocks=nbt;
+  std::vector<int> h_bid(N), h_off(nBlocks), h_cnt(nBlocks,0);
+  for(int i=0;i<N;++i){ int ix=std::clamp((int)floorf(sx[i]),0,dims[0]-1); int iy=std::clamp((int)floorf(sy[i]),0,dims[1]-1); int iz=ndim==3?std::clamp((int)floorf(sz?sz[i]:0),0,dims[2]-1):0; int bx=std::min(ix/bs[0],nb[0]-1); int by=std::min(iy/bs[1],nb[1]-1); int bz=ndim==3?std::min(iz/bs[2],nb[2]-1):0; h_bid[i]=bx+nb[0]*(by+nb[1]*bz); h_cnt[h_bid[i]]++; }
+  int off=0; for(int b=0;b<nBlocks;++b){ h_off[b]=off; off+=h_cnt[b]; }
+  std::vector<int> h_task(N), h_pos=h_off; for(int i=0;i<N;++i){ int b=h_bid[i]; int p=h_pos[b]++; h_task[p]=i; }
+  int *d_off=nullptr,*d_cnt=nullptr,*d_batch_next=nullptr,*d_task=nullptr,*d_pend=nullptr,*d_unfinished=nullptr,*d_wpos=nullptr;
+  cudaMalloc(&d_off,nBlocks*sizeof(int)); cudaMalloc(&d_cnt,nBlocks*sizeof(int)); cudaMalloc(&d_batch_next,nBlocks*sizeof(int)); cudaMalloc(&d_task,N*sizeof(int)); cudaMalloc(&d_pend,nBlocks*sizeof(int)); cudaMalloc(&d_unfinished,sizeof(int)); cudaMalloc(&d_wpos,nBlocks*sizeof(int));
+  int nQ = use_private ? codata_private_num_queues_for_device(codata_opt_num_workers_for_device(integ)) : codata_mpmc_num_queues_for_device(nBlocks);
+  // For private, nQ=56 fixed
+  MPMCQueue* h_q=nullptr; MPMCQueue* d_q=nullptr;
+  PrivateQueue* h_pq=nullptr; PrivateQueue* d_pq=nullptr;
+  if(use_private){
+    h_pq=new PrivateQueue[nQ]; codata_private_create_queues(h_pq,nQ,nBlocks); cudaMalloc(&d_pq,nQ*sizeof(PrivateQueue)); cudaMemcpy(d_pq,h_pq,nQ*sizeof(PrivateQueue),cudaMemcpyHostToDevice);
+  } else {
+    h_q=new MPMCQueue[nQ]; codata_mpmc_create_queues(h_q,nQ,nBlocks); cudaMalloc(&d_q,nQ*sizeof(MPMCQueue)); cudaMemcpy(d_q,h_q,nQ*sizeof(MPMCQueue),cudaMemcpyHostToDevice);
+  }
+  int nWorkers = use_private ? nQ : codata_opt_num_workers_for_device(integ);
+  codata_upload_block_meta_to_constant(dims, nb, bs, g, ndim);
+  bool morton_on2=false; int morton_nocc_est2=0; double morton_rho_est2=0;
+  if(g_morton_mode==1) { morton_on2=true; morton_nocc_est2=nocc; morton_rho_est2=rho; }
+  else if(g_morton_mode==2) { morton_on2=codata_morton_should_enable_auto(sx,sy,sz,N,steps,nb,bs,dims,ndim,&morton_nocc_est2,&morton_rho_est2); }
+  std::vector<double> times; times.reserve(rep);
+  if(is_float3) cudaMemcpy(d_vel3,hv3,nverts*sizeof(float3),cudaMemcpyHostToDevice);
+  else if(d_vel4) cudaMemcpy(d_vel4,hv4,nverts*sizeof(float4),cudaMemcpyHostToDevice);
+  if(hv4) codata_surface_copy_h2d(hv4, surf);
+  else if(is_float3 && hv3){
+    // float3 path still needs surface for fallback outside ghost: convert float3->float4 surface on fly via temporary
+    std::vector<float4> tmp4(nverts);
+    for(size_t i=0;i<nverts;++i) tmp4[i]=make_float4(hv3[i].x,hv3[i].y,hv3[i].z,0.f);
+    codata_surface_copy_h2d(tmp4.data(), surf);
+  }
+  std::vector<float> h_px(sx,sx+N), h_py(sy,sy+N), h_pz(sz?std::vector<float>(sz,sz+N):std::vector<float>(N,0));
+  cudaDeviceSynchronize();
+  for(int r=-warm;r<rep;++r){
+    cudaMemcpy(d_px,h_px.data(),N*sizeof(float),cudaMemcpyHostToDevice);
+    cudaMemcpy(d_py,h_py.data(),N*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&d_pz) cudaMemcpy(d_pz,h_pz.data(),N*sizeof(float),cudaMemcpyHostToDevice);
+    cudaEvent_t s,e; cudaEventCreate(&s); cudaEventCreate(&e); cudaEventRecord(s,0);
+    if(morton_on2){ codata_morton_reorder_device(d_px,d_py,d_pz,N,nb,bs,dims,ndim,0); }
+    std::vector<int> hz(N,0), ha(N,1); cudaMemcpy(d_sc,hz.data(),N*sizeof(int),cudaMemcpyHostToDevice); cudaMemcpy(d_al,ha.data(),N*sizeof(int),cudaMemcpyHostToDevice);
+    cudaMemset(d_batch_next,0,nBlocks*sizeof(int)); cudaMemset(d_pend,0,nBlocks*sizeof(int));
+    int h_unf=N; cudaMemcpy(d_unfinished,&h_unf,sizeof(int),cudaMemcpyHostToDevice);
+    if(use_private) codata_private_reset_queues(d_pq,h_pq,nQ);
+    else codata_mpmc_reset_queues(d_q,h_q,nQ);
+    if(g_codata_opt_fused){
+      cudaMemset(d_cnt,0,nBlocks*sizeof(int)); cudaMemset(d_off,0,nBlocks*sizeof(int)); cudaMemset(d_wpos,0,nBlocks*sizeof(int));
+      int tpb=256; int g_hist=(N+tpb-1)/tpb;
+      codata_fused_hist_from_pos<<<g_hist,tpb>>>(d_px,d_py,d_pz,N,nb[0],nb[1],ndim==3?nb[2]:1,bs[0],bs[1],bs[2],dims[0],dims[1],dims[2],ndim,d_cnt);
+      codata_fused_scan_single_block<<<1,256>>>(d_cnt,d_off,nBlocks);
+      codata_fused_scatter_from_pos<<<g_hist,tpb>>>(d_px,d_py,d_pz,N,nb[0],nb[1],ndim==3?nb[2]:1,bs[0],bs[1],bs[2],dims[0],dims[1],dims[2],ndim,d_off,d_wpos,d_task);
+      int g_enq=(nBlocks+tpb-1)/tpb;
+      if(use_private) codata_private_enqueue_blocklets_kernel<<<g_enq,tpb,0>>>(d_cnt,nBlocks,d_pq,nQ);
+      else codata_enqueue_blocklets_kernel<<<g_enq,tpb>>>(d_cnt,nBlocks,d_q,nQ);
+    } else {
+      cudaMemcpy(d_off,h_off.data(),nBlocks*sizeof(int),cudaMemcpyHostToDevice);
+      cudaMemcpy(d_cnt,h_cnt.data(),nBlocks*sizeof(int),cudaMemcpyHostToDevice);
+      cudaMemcpy(d_task,h_task.data(),N*sizeof(int),cudaMemcpyHostToDevice);
+      int tpb=256; int gg=(nBlocks+tpb-1)/tpb;
+      if(use_private) codata_private_enqueue_blocklets_kernel<<<gg,tpb>>>(d_cnt,nBlocks,d_pq,nQ);
+      else codata_enqueue_blocklets_kernel<<<gg,tpb>>>(d_cnt,nBlocks,d_q,nQ);
+    }
+    ParticleDeviceDataOpt dd{}; if(is_float3) dd.vel_uvw3=d_vel3; else dd.vel_uvw=d_vel4; dd.surf=surf.surf; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.step_cnt=d_sc; dd.alive=d_al; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; for(int d=0;d<3;++d){ dd.n_blocks[d]=nb[d]; dd.block_size[d]=bs[d]; } dd.integrator=integ; dd.shm_thresh=shm_thresh; dd.exch_thresh=exch_thresh; dd.g=g; dd.M=M; dd.use_dual = 1; dd.use_float3 = is_float3?1:0;
+    size_t shmem = is_float3 ? codata_opt_shmem_bytes_float3(8,ndim,g,M) : codata_opt_shmem_bytes(8,ndim,g,M);
+    if(use_private){
+      if(is_float3){
+        if(ndim==2) codata_persistent_float3q<2><<<nWorkers,256,shmem>>>(d_pq,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
+        else codata_persistent_float3q<3><<<nWorkers,256,shmem>>>(d_pq,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
+      } else {
+        if(ndim==2) codata_persistent_private<2><<<nWorkers,256,shmem>>>(d_pq,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
+        else codata_persistent_private<3><<<nWorkers,256,shmem>>>(d_pq,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
+      }
+    } else {
+      if(is_float3){
+        if(ndim==2) codata_persistent_float3_mpmc<2><<<nWorkers,256,shmem>>>(d_q,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
+        else codata_persistent_float3_mpmc<3><<<nWorkers,256,shmem>>>(d_q,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
+      } else {
+        if(ndim==2) codata_persistent_full<2><<<nWorkers,256,shmem>>>(d_q,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
+        else codata_persistent_full<3><<<nWorkers,256,shmem>>>(d_q,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
+      }
+    }
+    cudaEventRecord(e,0); cudaEventSynchronize(e); float ms=0; cudaEventElapsedTime(&ms,s,e); cudaEventDestroy(s); cudaEventDestroy(e);
+    if(r>=0) times.push_back(ms);
+  }
+  if(d_vel3) cudaFree(d_vel3); if(d_vel4) cudaFree(d_vel4); codata_surface_destroy(surf);
+  cudaFree(d_px); cudaFree(d_py); if(d_pz) cudaFree(d_pz); cudaFree(d_sc); cudaFree(d_al);
+  cudaFree(d_off); cudaFree(d_cnt); cudaFree(d_batch_next); cudaFree(d_task); cudaFree(d_pend); cudaFree(d_unfinished); cudaFree(d_wpos);
+  if(use_private){ codata_private_destroy_queues(h_pq,nQ); delete[] h_pq; cudaFree(d_pq); }
+  else { codata_mpmc_destroy_queues(h_q,nQ); delete[] h_q; cudaFree(d_q); }
+  return median_vec(times);
+}
+
+double codata_opt_timed_kernel_float3(const float3* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int nQov,int warm,int rep,double& rho,int& nbt,int& nocc){
+  (void)use_smem; (void)nQov;
+  return codata_float3q_timed_kernel_only_impl(hv,nullptr,dims,ndim,sx,sy,sz,N,dt,steps,integ,nb,bs,false,warm,rep,rho,nbt,nocc);
+}
+double codata_opt_timed_kernel_private(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int warm,int rep,double& rho,int& nbt,int& nocc){
+  (void)use_smem;
+  return codata_float3q_timed_kernel_only_impl(nullptr,hv,dims,ndim,sx,sy,sz,N,dt,steps,integ,nb,bs,true,warm,rep,rho,nbt,nocc);
+}
+double codata_opt_timed_kernel_float3_private(const float3* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_smem,int warm,int rep,double& rho,int& nbt,int& nocc){
+  (void)use_smem;
+  return codata_float3q_timed_kernel_only_impl(hv,nullptr,dims,ndim,sx,sy,sz,N,dt,steps,integ,nb,bs,true,warm,rep,rho,nbt,nocc);
+}
+double codata_opt_timed_kernel_only_float3(const float3* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc){
+  (void)use_dual;
+  return codata_opt_timed_kernel_float3(hv,dims,ndim,sx,sy,sz,N,dt,steps,integ,nb,bs,true,0,warm,rep,rho,nbt,nocc);
+}
+double codata_opt_timed_kernel_only_private(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc){
+  (void)use_dual;
+  return codata_opt_timed_kernel_private(hv,dims,ndim,sx,sy,sz,N,dt,steps,integ,nb,bs,true,warm,rep,rho,nbt,nocc);
 }
 
 } // namespace ftk2
