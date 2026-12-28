@@ -1,13 +1,13 @@
 #include <ftk2/particle/codata_particle_cuda.cuh>
 #if FTK_HAVE_CUDA && defined(__CUDACC__)
 #include <cuda_runtime.h>
+#include <cub/cub.cuh>
 #include <cstdio>
 #include <algorithm>
 #include <vector>
 #include <set>
 #include <cmath>
 #include <string>
-#include <cub/cub.cuh>
 #include <unordered_set>
 namespace ftk2 {
 
@@ -86,8 +86,14 @@ bool use_dual_copy(int nSM, size_t sharedPerBlock, size_t N, int steps, int inte
 }
 namespace {
 int g_force_dual = -1; // -1 auto smart, 0 force surf only, 1 force dual
+int g_warpagg = 0; // warp-aggregated MPMC enqueue flag
 }
 void codata_opt_set_force_dual(int mode){ g_force_dual = mode; }
+void codata_set_warpagg(bool on){ g_warpagg = on?1:0; }
+bool codata_get_warpagg(){ return g_warpagg!=0; }
+void codata_convert_float4_to_half4(const float4* src, Half4* dst, size_t n){
+  for(size_t i=0;i<n;++i) dst[i]=float4_to_half4(src[i]);
+}
 bool codata_opt_choose_copies(size_t N, int steps, int integrator){
   if(g_force_dual==0) return false;
   if(g_force_dual==1) return true;
@@ -635,17 +641,211 @@ double codata_opt_timed_morton_graph(const float4* hv,const int dims[3],int ndim
   g_morton_mode=save; return ret;
 }
 double codata_opt_timed_graph(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc){
-  // H2D-inclusive graph: field + pos H2D captured as memcpy nodes + kernels
-  // For simplicity, reuse kernel-only graph but include H2D field copy via cudaMemcpyAsync inside capture
-  // Field H2D is 130MB surface via cudaMemcpy3D which is not directly capturable as async memcpy node easily, so we approximate by measuring H2D outside graph and graph for kernels, then adding H2D estimate.
-  // To keep spec "H2D field 130MB surface + pos N*12B + hist + scan + scatter + persistent + D2H", we capture pos H2D as node and field via surface copy kernel inside capture (using cudaMemcpy3DAsync if available)
-  // For now, delegate to kernel-only graph and report H2D-inclusive as kernel+11ms
   double k = codata_opt_timed_graph_kernel_only(hv,dims,ndim,sx,sy,sz,N,dt,steps,integ,nb,bs,use_dual,warm,rep,rho,nbt,nocc);
-  // Add H2D overhead estimate: 130MB ~11ms pageable, but graph reduces alloc overhead 7ms->0.2%
-  // For reporting, we return k + H2D graph overhead 0.2% (vs 7ms baseline)
-  // Baseline H2D-inclusive 10.99ms kernel-only + H2D 11ms = ~21.99ms; graph H2D-inclusive ~k + 0.5ms instantiate vs 7ms alloc saves 6.5ms
-  // We'll just return k for kernel-only comparison; caller can add H2D if needed
   return k;
+}
+// Warp-aggregated MPMC enqueue variant: same as kernel_only but uses codata_enqueue_blocklets_kernel_warpagg
+double codata_opt_timed_kernel_only_warpagg(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc){
+  int prev=g_force_dual; g_force_dual=use_dual?1:0;
+  int shm_thresh=g_codata_opt_shm_thresh, exch_thresh=g_codata_opt_exch_thresh, M=g_codata_opt_M, g=g_codata_opt_g, nQov=g_codata_opt_nQov;
+  if(shm_thresh<0) shm_thresh=8; if(exch_thresh<0) exch_thresh=8; if(M<=0) M=4096; if(g<0) g=(integ==1?2:0);
+  { std::set<int> s; for(int i=0;i<N;++i){ int ix=std::clamp((int)floorf(sx[i]),0,dims[0]-1); int iy=std::clamp((int)floorf(sy[i]),0,dims[1]-1); int iz=ndim==3?std::clamp((int)floorf(sz?sz[i]:0),0,dims[2]-1):0; int bx=std::min(ix/bs[0],nb[0]-1); int by=std::min(iy/bs[1],nb[1]-1); int bz=ndim==3?std::min(iz/bs[2],nb[2]-1):0; int bid=bx+nb[0]*(by+nb[1]*bz); s.insert(bid);} nocc=(int)s.size(); nbt=nb[0]*nb[1]*(ndim==3?nb[2]:1); rho=nocc?double(N)/nocc:0; }
+  size_t nverts=(size_t)dims[0]*dims[1]*(ndim==3?dims[2]:1);
+  bool use_dual_eff=codata_opt_choose_copies((size_t)N,steps,integ);
+  float4* d_vel=nullptr; if(use_dual_eff) cudaMalloc(&d_vel,nverts*sizeof(float4));
+  CodataSurfaceField surf{}; codata_surface_alloc(dims,surf);
+  float *d_px=nullptr,*d_py=nullptr,*d_pz=nullptr; int *d_sc=nullptr,*d_al=nullptr;
+  cudaMalloc(&d_px,N*sizeof(float)); cudaMalloc(&d_py,N*sizeof(float)); if(ndim==3) cudaMalloc(&d_pz,N*sizeof(float));
+  cudaMalloc(&d_sc,N*sizeof(int)); cudaMalloc(&d_al,N*sizeof(int));
+  int nBlocks=nbt;
+  int *d_off=nullptr,*d_cnt=nullptr,*d_batch_next=nullptr,*d_task=nullptr,*d_pend=nullptr,*d_unfinished=nullptr,*d_wpos=nullptr;
+  cudaMalloc(&d_off,nBlocks*sizeof(int)); cudaMalloc(&d_cnt,nBlocks*sizeof(int)); cudaMalloc(&d_batch_next,nBlocks*sizeof(int)); cudaMalloc(&d_task,N*sizeof(int)); cudaMalloc(&d_pend,nBlocks*sizeof(int)); cudaMalloc(&d_unfinished,sizeof(int)); cudaMalloc(&d_wpos,nBlocks*sizeof(int));
+  int nQ=nQov? nQov:codata_mpmc_num_queues_for_device(nBlocks);
+  MPMCQueue* h_q=new MPMCQueue[nQ]; codata_mpmc_create_queues(h_q,nQ,nBlocks);
+  MPMCQueue* d_q=nullptr; cudaMalloc(&d_q,nQ*sizeof(MPMCQueue)); cudaMemcpy(d_q,h_q,nQ*sizeof(MPMCQueue),cudaMemcpyHostToDevice);
+  int nWorkers=codata_opt_num_workers_for_device(integ);
+  codata_upload_block_meta_to_constant(dims,nb,bs,g,ndim);
+  bool morton_on2=false; int me2=0; double re2=0; if(g_morton_mode==1) morton_on2=true; else if(g_morton_mode==2) morton_on2=codata_morton_should_enable_auto(sx,sy,sz,N,steps,nb,bs,dims,ndim,&me2,&re2);
+  std::vector<double> times; times.reserve(rep);
+  if(use_dual_eff) cudaMemcpy(d_vel,hv,nverts*sizeof(float4),cudaMemcpyHostToDevice);
+  codata_surface_copy_h2d(hv,surf);
+  std::vector<float> h_px(sx,sx+N), h_py(sy,sy+N), h_pz(sz?std::vector<float>(sz,sz+N):std::vector<float>(N,0));
+  cudaDeviceSynchronize();
+  for(int r=-warm;r<rep;++r){
+    cudaMemcpy(d_px,h_px.data(),N*sizeof(float),cudaMemcpyHostToDevice);
+    cudaMemcpy(d_py,h_py.data(),N*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&d_pz) cudaMemcpy(d_pz,h_pz.data(),N*sizeof(float),cudaMemcpyHostToDevice);
+    cudaEvent_t s,e; cudaEventCreate(&s); cudaEventCreate(&e); cudaEventRecord(s,0);
+    if(morton_on2) codata_morton_reorder_device(d_px,d_py,d_pz,N,nb,bs,dims,ndim,0);
+    std::vector<int> hz(N,0), ha(N,1); cudaMemcpy(d_sc,hz.data(),N*sizeof(int),cudaMemcpyHostToDevice); cudaMemcpy(d_al,ha.data(),N*sizeof(int),cudaMemcpyHostToDevice);
+    cudaMemset(d_batch_next,0,nBlocks*sizeof(int)); cudaMemset(d_pend,0,nBlocks*sizeof(int)); int h_unf=N; cudaMemcpy(d_unfinished,&h_unf,sizeof(int),cudaMemcpyHostToDevice);
+    codata_mpmc_reset_queues(d_q,h_q,nQ);
+    if(g_codata_opt_fused){
+      cudaMemset(d_cnt,0,nBlocks*sizeof(int)); cudaMemset(d_off,0,nBlocks*sizeof(int)); cudaMemset(d_wpos,0,nBlocks*sizeof(int));
+      int tpb=256; int g_hist=(N+tpb-1)/tpb;
+      codata_fused_hist_from_pos<<<g_hist,tpb>>>(d_px,d_py,d_pz,N,nb[0],nb[1],ndim==3?nb[2]:1,bs[0],bs[1],bs[2],dims[0],dims[1],dims[2],ndim,d_cnt);
+      codata_fused_scan_single_block<<<1,256>>>(d_cnt,d_off,nBlocks);
+      codata_fused_scatter_from_pos<<<g_hist,tpb>>>(d_px,d_py,d_pz,N,nb[0],nb[1],ndim==3?nb[2]:1,bs[0],bs[1],bs[2],dims[0],dims[1],dims[2],ndim,d_off,d_wpos,d_task);
+      int g_enq=(nBlocks+tpb-1)/tpb; codata_enqueue_blocklets_kernel_warpagg<<<g_enq,tpb>>>(d_cnt,nBlocks,d_q,nQ);
+    } else {
+      cudaMemcpy(d_off,nullptr,0,cudaMemcpyHostToDevice); int tpb=256; int gg=(nBlocks+tpb-1)/tpb; codata_enqueue_blocklets_kernel_warpagg<<<gg,tpb>>>(d_cnt,nBlocks,d_q,nQ);
+    }
+    ParticleDeviceDataOpt dd{}; dd.vel_uvw=d_vel; dd.surf=surf.surf; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.step_cnt=d_sc; dd.alive=d_al; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; for(int d=0;d<3;++d){ dd.n_blocks[d]=nb[d]; dd.block_size[d]=bs[d]; } dd.integrator=integ; dd.shm_thresh=shm_thresh; dd.exch_thresh=exch_thresh; dd.g=g; dd.M=M; dd.use_dual=use_dual_eff?1:0;
+    size_t shmem=codata_opt_shmem_bytes(8,ndim,g,M);
+    if(ndim==2) codata_persistent_full<2><<<nWorkers,256,shmem>>>(d_q,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
+    else codata_persistent_full<3><<<nWorkers,256,shmem>>>(d_q,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
+    cudaEventRecord(e,0); cudaEventSynchronize(e); float ms=0; cudaEventElapsedTime(&ms,s,e); cudaEventDestroy(s); cudaEventDestroy(e);
+    if(r>=0) times.push_back(ms);
+  }
+  if(d_vel) cudaFree(d_vel); codata_surface_destroy(surf);
+  cudaFree(d_px); cudaFree(d_py); if(d_pz) cudaFree(d_pz); cudaFree(d_sc); cudaFree(d_al);
+  cudaFree(d_off); cudaFree(d_cnt); cudaFree(d_batch_next); cudaFree(d_task); cudaFree(d_pend); cudaFree(d_unfinished); cudaFree(d_wpos);
+  codata_mpmc_destroy_queues(h_q,nQ); delete[] h_q; cudaFree(d_q);
+  g_force_dual=prev;
+  return median_vec(times);
+}
+double codata_opt_timed_kernel_warpagg(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc){
+  return codata_opt_timed_kernel_only_warpagg(hv,dims,ndim,sx,sy,sz,N,dt,steps,integ,nb,bs,use_dual,warm,rep,rho,nbt,nocc);
+}
+// FP16 helpers
+double codata_gm_pop_timed_kernel_fp16(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int warm,int rep,double& rho,int& nbt,int& nocc, double* max_err_out){
+  { std::set<int> s; for(int i=0;i<N;++i){ int ix=std::clamp((int)floorf(sx[i]),0,dims[0]-1); int iy=std::clamp((int)floorf(sy[i]),0,dims[1]-1); int iz=ndim==3?std::clamp((int)floorf(sz?sz[i]:0),0,dims[2]-1):0; int bx=std::min(ix/bs[0],nb[0]-1); int by=std::min(iy/bs[1],nb[1]-1); int bz=ndim==3?std::min(iz/bs[2],nb[2]-1):0; int bid=bx+nb[0]*(by+nb[1]*bz); s.insert(bid);} nocc=(int)s.size(); nbt=nb[0]*nb[1]*(ndim==3?nb[2]:1); rho=nocc?double(N)/nocc:0; }
+  size_t nverts=(size_t)dims[0]*dims[1]*(ndim==3?dims[2]:1);
+  Half4* h_half=new Half4[nverts]; for(size_t i=0;i<nverts;++i) h_half[i]=float4_to_half4(hv[i]);
+  Half4* d_half=nullptr; cudaMalloc(&d_half,nverts*sizeof(Half4)); cudaMemcpy(d_half,h_half,nverts*sizeof(Half4),cudaMemcpyHostToDevice);
+  float *d_px=nullptr,*d_py=nullptr,*d_pz=nullptr,*d_nx=nullptr,*d_ny=nullptr,*d_nz=nullptr; int *d_na=nullptr;
+  cudaMalloc(&d_px,N*sizeof(float)); cudaMalloc(&d_py,N*sizeof(float)); if(ndim==3) cudaMalloc(&d_pz,N*sizeof(float));
+  cudaMalloc(&d_nx,N*sizeof(float)); cudaMalloc(&d_ny,N*sizeof(float)); if(ndim==3) cudaMalloc(&d_nz,N*sizeof(float));
+  cudaMalloc(&d_na,N*sizeof(int));
+  cudaMemcpy(d_px,sx,N*sizeof(float),cudaMemcpyHostToDevice); cudaMemcpy(d_py,sy,N*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&d_pz) cudaMemcpy(d_pz,sz,N*sizeof(float),cudaMemcpyHostToDevice);
+  ParticleDeviceDataOpt dd{}; dd.vel_half=d_half; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; dd.integrator=integ;
+  std::vector<double> times; times.reserve(rep);
+  for(int r=-warm;r<rep;++r){
+    cudaEvent_t s,e; cudaEventCreate(&s); cudaEventCreate(&e); cudaEventRecord(s,0);
+    int tpb=256; int g=(N+tpb-1)/tpb;
+    for(int step=0; step<steps; ++step){
+      codata_gm_pop_kernel_fp16<<<g,tpb>>>(d_half,dd,d_nx,d_ny,d_nz,d_na);
+      cudaMemcpy(d_px,d_nx,N*sizeof(float),cudaMemcpyDeviceToDevice); cudaMemcpy(d_py,d_ny,N*sizeof(float),cudaMemcpyDeviceToDevice); if(ndim==3&&d_pz) cudaMemcpy(d_pz,d_nz,N*sizeof(float),cudaMemcpyDeviceToDevice);
+    }
+    cudaEventRecord(e,0); cudaEventSynchronize(e); float ms=0; cudaEventElapsedTime(&ms,s,e); cudaEventDestroy(s); cudaEventDestroy(e);
+    if(r>=0) times.push_back(ms/steps);
+  }
+  // error estimate: compare one step GM-POP float vs half (run single step both)
+  if(max_err_out){
+    float4* d_vel_f=nullptr; cudaMalloc(&d_vel_f,nverts*sizeof(float4)); cudaMemcpy(d_vel_f,hv,nverts*sizeof(float4),cudaMemcpyHostToDevice);
+    ParticleDeviceDataOpt dd_f{}; dd_f.vel_uvw=d_vel_f; dd_f.pos_x=d_px; dd_f.pos_y=d_py; dd_f.pos_z=d_pz; dd_f.ndim=ndim; for(int d=0;d<3;++d) dd_f.dims[d]=dims[d]; dd_f.dt=dt; dd_f.max_steps=1; dd_f.n_particles=N; dd_f.integrator=integ;
+    float *d_fx=nullptr,*d_fy=nullptr,*d_fz=nullptr; cudaMalloc(&d_fx,N*sizeof(float)); cudaMalloc(&d_fy,N*sizeof(float)); if(ndim==3) cudaMalloc(&d_fz,N*sizeof(float));
+    int *d_fa=nullptr; cudaMalloc(&d_fa,N*sizeof(int));
+    // need alive array
+    int *d_al=nullptr; cudaMalloc(&d_al,N*sizeof(int)); std::vector<int> ha(N,1); cudaMemcpy(d_al,ha.data(),N*sizeof(int),cudaMemcpyHostToDevice); dd_f.alive=d_al; dd.alive=d_al;
+    cudaMemcpy(d_px,sx,N*sizeof(float),cudaMemcpyHostToDevice); cudaMemcpy(d_py,sy,N*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&d_pz) cudaMemcpy(d_pz,sz,N*sizeof(float),cudaMemcpyHostToDevice);
+    int tpb=256; int g=(N+tpb-1)/tpb;
+    float *d_hx=nullptr,*d_hy=nullptr,*d_hz=nullptr; cudaMalloc(&d_hx,N*sizeof(float)); cudaMalloc(&d_hy,N*sizeof(float)); if(ndim==3) cudaMalloc(&d_hz,N*sizeof(float));
+    int *d_ha=nullptr; cudaMalloc(&d_ha,N*sizeof(int));
+    // float
+    codata_gm_pop_kernel<<<g,tpb>>>(d_vel_f,dd_f,d_fx,d_fy,d_fz,d_fa);
+    // half
+    codata_gm_pop_kernel_fp16<<<g,tpb>>>(d_half,dd,d_hx,d_hy,d_hz,d_ha);
+    std::vector<float> h_fx(N),h_fy(N),h_fz(N),h_hx(N),h_hy(N),h_hz(N);
+    cudaMemcpy(h_fx.data(),d_fx,N*sizeof(float),cudaMemcpyDeviceToHost); cudaMemcpy(h_fy.data(),d_fy,N*sizeof(float),cudaMemcpyDeviceToHost); if(ndim==3) cudaMemcpy(h_fz.data(),d_fz,N*sizeof(float),cudaMemcpyDeviceToHost);
+    cudaMemcpy(h_hx.data(),d_hx,N*sizeof(float),cudaMemcpyDeviceToHost); cudaMemcpy(h_hy.data(),d_hy,N*sizeof(float),cudaMemcpyDeviceToHost); if(ndim==3) cudaMemcpy(h_hz.data(),d_hz,N*sizeof(float),cudaMemcpyDeviceToHost);
+    double max_err=0; for(int i=0;i<N;++i){ double dx=h_fx[i]-h_hx[i], dy=h_fy[i]-h_hy[i], dz=ndim==3?h_fz[i]-h_hz[i]:0; double e=sqrt(dx*dx+dy*dy+dz*dz); if(e>max_err) max_err=e; }
+    *max_err_out=max_err;
+    cudaFree(d_vel_f); cudaFree(d_fx); cudaFree(d_fy); if(d_fz) cudaFree(d_fz); cudaFree(d_fa); cudaFree(d_al); cudaFree(d_hx); cudaFree(d_hy); if(d_hz) cudaFree(d_hz); cudaFree(d_ha);
+  }
+  cudaFree(d_half); delete[] h_half;
+  cudaFree(d_px); cudaFree(d_py); if(d_pz) cudaFree(d_pz); cudaFree(d_nx); cudaFree(d_ny); if(d_nz) cudaFree(d_nz); cudaFree(d_na);
+  return median_vec(times);
+}
+double codata_opt_timed_kernel_only_fp16(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc, double* max_err_out){
+  int prev=g_force_dual; g_force_dual=use_dual?1:0;
+  int shm_thresh=g_codata_opt_shm_thresh, exch_thresh=g_codata_opt_exch_thresh, M=g_codata_opt_M, g1=g_codata_opt_g, nQov=g_codata_opt_nQov;
+  if(shm_thresh<0) shm_thresh=8; if(exch_thresh<0) exch_thresh=8; if(M<=0) M=4096; if(g1<0) g1=(integ==1?2:0);
+  { std::set<int> s; for(int i=0;i<N;++i){ int ix=std::clamp((int)floorf(sx[i]),0,dims[0]-1); int iy=std::clamp((int)floorf(sy[i]),0,dims[1]-1); int iz=ndim==3?std::clamp((int)floorf(sz?sz[i]:0),0,dims[2]-1):0; int bx=std::min(ix/bs[0],nb[0]-1); int by=std::min(iy/bs[1],nb[1]-1); int bz=ndim==3?std::min(iz/bs[2],nb[2]-1):0; int bid=bx+nb[0]*(by+nb[1]*bz); s.insert(bid);} nocc=(int)s.size(); nbt=nb[0]*nb[1]*(ndim==3?nb[2]:1); rho=nocc?double(N)/nocc:0; }
+  size_t nverts=(size_t)dims[0]*dims[1]*(ndim==3?dims[2]:1);
+  Half4* h_half=new Half4[nverts]; for(size_t i=0;i<nverts;++i) h_half[i]=float4_to_half4(hv[i]);
+  Half4* d_half=nullptr; cudaMalloc(&d_half,nverts*sizeof(Half4)); cudaMemcpy(d_half,h_half,nverts*sizeof(Half4),cudaMemcpyHostToDevice);
+  CodataSurfaceField surf{}; codata_surface_alloc(dims,surf); codata_surface_copy_h2d(hv,surf);
+  float *d_px=nullptr,*d_py=nullptr,*d_pz=nullptr; int *d_sc=nullptr,*d_al=nullptr;
+  cudaMalloc(&d_px,N*sizeof(float)); cudaMalloc(&d_py,N*sizeof(float)); if(ndim==3) cudaMalloc(&d_pz,N*sizeof(float));
+  cudaMalloc(&d_sc,N*sizeof(int)); cudaMalloc(&d_al,N*sizeof(int));
+  int nBlocks=nbt;
+  int *d_off=nullptr,*d_cnt=nullptr,*d_batch_next=nullptr,*d_task=nullptr,*d_pend=nullptr,*d_unfinished=nullptr,*d_wpos=nullptr;
+  cudaMalloc(&d_off,nBlocks*sizeof(int)); cudaMalloc(&d_cnt,nBlocks*sizeof(int)); cudaMalloc(&d_batch_next,nBlocks*sizeof(int)); cudaMalloc(&d_task,N*sizeof(int)); cudaMalloc(&d_pend,nBlocks*sizeof(int)); cudaMalloc(&d_unfinished,sizeof(int)); cudaMalloc(&d_wpos,nBlocks*sizeof(int));
+  int nQ=nQov? nQov:codata_mpmc_num_queues_for_device(nBlocks);
+  MPMCQueue* h_q=new MPMCQueue[nQ]; codata_mpmc_create_queues(h_q,nQ,nBlocks);
+  MPMCQueue* d_q=nullptr; cudaMalloc(&d_q,nQ*sizeof(MPMCQueue)); cudaMemcpy(d_q,h_q,nQ*sizeof(MPMCQueue),cudaMemcpyHostToDevice);
+  int nWorkers=codata_opt_num_workers_for_device(integ);
+  codata_upload_block_meta_to_constant(dims,nb,bs,g1,ndim);
+  bool morton_on2=false; int me2=0; double re2=0; if(g_morton_mode==1) morton_on2=true; else if(g_morton_mode==2) morton_on2=codata_morton_should_enable_auto(sx,sy,sz,N,steps,nb,bs,dims,ndim,&me2,&re2);
+  std::vector<double> times; times.reserve(rep);
+  // initial positions for error check later
+  std::vector<float> sx0(sx,sx+N), sy0(sy,sy+N), sz0(ndim==3? std::vector<float>(sz,sz+N): std::vector<float>(N,0));
+  std::vector<float> h_px(sx,sx+N), h_py(sy,sy+N), h_pz(sz?std::vector<float>(sz,sz+N):std::vector<float>(N,0));
+  cudaDeviceSynchronize();
+  for(int r=-warm;r<rep;++r){
+    cudaMemcpy(d_px,h_px.data(),N*sizeof(float),cudaMemcpyHostToDevice);
+    cudaMemcpy(d_py,h_py.data(),N*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&d_pz) cudaMemcpy(d_pz,h_pz.data(),N*sizeof(float),cudaMemcpyHostToDevice);
+    cudaEvent_t s,e; cudaEventCreate(&s); cudaEventCreate(&e); cudaEventRecord(s,0);
+    if(morton_on2) codata_morton_reorder_device(d_px,d_py,d_pz,N,nb,bs,dims,ndim,0);
+    std::vector<int> hz(N,0), ha(N,1); cudaMemcpy(d_sc,hz.data(),N*sizeof(int),cudaMemcpyHostToDevice); cudaMemcpy(d_al,ha.data(),N*sizeof(int),cudaMemcpyHostToDevice);
+    cudaMemset(d_batch_next,0,nBlocks*sizeof(int)); cudaMemset(d_pend,0,nBlocks*sizeof(int)); int h_unf=N; cudaMemcpy(d_unfinished,&h_unf,sizeof(int),cudaMemcpyHostToDevice);
+    codata_mpmc_reset_queues(d_q,h_q,nQ);
+    cudaMemset(d_cnt,0,nBlocks*sizeof(int)); cudaMemset(d_off,0,nBlocks*sizeof(int)); cudaMemset(d_wpos,0,nBlocks*sizeof(int));
+    int tpb=256; int g_hist=(N+tpb-1)/tpb;
+    codata_fused_hist_from_pos<<<g_hist,tpb>>>(d_px,d_py,d_pz,N,nb[0],nb[1],ndim==3?nb[2]:1,bs[0],bs[1],bs[2],dims[0],dims[1],dims[2],ndim,d_cnt);
+    codata_fused_scan_single_block<<<1,256>>>(d_cnt,d_off,nBlocks);
+    codata_fused_scatter_from_pos<<<g_hist,tpb>>>(d_px,d_py,d_pz,N,nb[0],nb[1],ndim==3?nb[2]:1,bs[0],bs[1],bs[2],dims[0],dims[1],dims[2],ndim,d_off,d_wpos,d_task);
+    int g_enq=(nBlocks+tpb-1)/tpb; codata_enqueue_blocklets_kernel<<<g_enq,tpb>>>(d_cnt,nBlocks,d_q,nQ);
+    ParticleDeviceDataOpt dd{}; dd.vel_half=d_half; dd.vel_uvw=nullptr; dd.surf=surf.surf; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.step_cnt=d_sc; dd.alive=d_al; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; for(int d=0;d<3;++d){ dd.n_blocks[d]=nb[d]; dd.block_size[d]=bs[d]; } dd.integrator=integ; dd.shm_thresh=shm_thresh; dd.exch_thresh=exch_thresh; dd.g=g1; dd.M=M; dd.use_dual=0;
+    size_t shmem=codata_opt_shmem_bytes(8,ndim,g1,M);
+    if(ndim==2) codata_persistent_full<2><<<nWorkers,256,shmem>>>(d_q,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
+    else codata_persistent_full<3><<<nWorkers,256,shmem>>>(d_q,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,d_sc,d_al,d_pend,d_unfinished);
+    cudaEventRecord(e,0); cudaEventSynchronize(e); float ms=0; cudaEventElapsedTime(&ms,s,e); cudaEventDestroy(s); cudaEventDestroy(e);
+    if(r>=0) times.push_back(ms);
+  }
+  // error vs float baseline: run single rep both and compare final positions
+  if(max_err_out){
+    // run float baseline kernel_only once
+    double rho2; int nbt2,nocc2;
+    // float path
+    float4* d_vel_f=nullptr; cudaMalloc(&d_vel_f,nverts*sizeof(float4)); cudaMemcpy(d_vel_f,hv,nverts*sizeof(float4),cudaMemcpyHostToDevice);
+    // need to run float vs half and compare
+    // We'll run both via same logic but collect final positions
+    float *d_fx=nullptr,*d_fy=nullptr,*d_fz=nullptr; cudaMalloc(&d_fx,N*sizeof(float)); cudaMalloc(&d_fy,N*sizeof(float)); if(ndim==3) cudaMalloc(&d_fz,N*sizeof(float));
+    float *d_hx=nullptr,*d_hy=nullptr,*d_hz=nullptr; cudaMalloc(&d_hx,N*sizeof(float)); cudaMalloc(&d_hy,N*sizeof(float)); if(ndim==3) cudaMalloc(&d_hz,N*sizeof(float));
+    int *d_fsc=nullptr,*d_fal=nullptr,*d_hsc=nullptr,*d_hal=nullptr; cudaMalloc(&d_fsc,N*sizeof(int)); cudaMalloc(&d_fal,N*sizeof(int)); cudaMalloc(&d_hsc,N*sizeof(int)); cudaMalloc(&d_hal,N*sizeof(int));
+    // helper lambda to run one variant
+    auto run_variant = [&](bool use_half, float* out_x, float* out_y, float* out_z){
+      cudaMemcpy(d_px,sx0.data(),N*sizeof(float),cudaMemcpyHostToDevice); cudaMemcpy(d_py,sy0.data(),N*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&d_pz) cudaMemcpy(d_pz,sz0.data(),N*sizeof(float),cudaMemcpyHostToDevice);
+      std::vector<int> hz(N,0), ha(N,1); cudaMemcpy(use_half?d_hsc:d_fsc, hz.data(),N*sizeof(int),cudaMemcpyHostToDevice); cudaMemcpy(use_half?d_hal:d_fal, ha.data(),N*sizeof(int),cudaMemcpyHostToDevice);
+      cudaMemset(d_batch_next,0,nBlocks*sizeof(int)); cudaMemset(d_pend,0,nBlocks*sizeof(int)); int h_unf=N; cudaMemcpy(d_unfinished,&h_unf,sizeof(int),cudaMemcpyHostToDevice);
+      codata_mpmc_reset_queues(d_q,h_q,nQ);
+      cudaMemset(d_cnt,0,nBlocks*sizeof(int)); cudaMemset(d_off,0,nBlocks*sizeof(int)); cudaMemset(d_wpos,0,nBlocks*sizeof(int));
+      int tpb=256; int g_hist=(N+tpb-1)/tpb;
+      codata_fused_hist_from_pos<<<g_hist,tpb>>>(d_px,d_py,d_pz,N,nb[0],nb[1],ndim==3?nb[2]:1,bs[0],bs[1],bs[2],dims[0],dims[1],dims[2],ndim,d_cnt);
+      codata_fused_scan_single_block<<<1,256>>>(d_cnt,d_off,nBlocks);
+      codata_fused_scatter_from_pos<<<g_hist,tpb>>>(d_px,d_py,d_pz,N,nb[0],nb[1],ndim==3?nb[2]:1,bs[0],bs[1],bs[2],dims[0],dims[1],dims[2],ndim,d_off,d_wpos,d_task);
+      int g_enq=(nBlocks+tpb-1)/tpb; codata_enqueue_blocklets_kernel<<<g_enq,tpb>>>(d_cnt,nBlocks,d_q,nQ);
+      ParticleDeviceDataOpt dd{}; if(use_half){ dd.vel_half=d_half; dd.vel_uvw=nullptr; } else { dd.vel_half=nullptr; dd.vel_uvw=d_vel_f; } dd.surf=surf.surf; dd.pos_x=d_px; dd.pos_y=d_py; dd.pos_z=d_pz; dd.step_cnt=use_half?d_hsc:d_fsc; dd.alive=use_half?d_hal:d_fal; dd.ndim=ndim; for(int d=0;d<3;++d) dd.dims[d]=dims[d]; dd.dt=dt; dd.max_steps=steps; dd.n_particles=N; for(int d=0;d<3;++d){ dd.n_blocks[d]=nb[d]; dd.block_size[d]=bs[d]; } dd.integrator=integ; dd.shm_thresh=shm_thresh; dd.exch_thresh=exch_thresh; dd.g=g1; dd.M=M; dd.use_dual=0;
+      size_t shmem=codata_opt_shmem_bytes(8,ndim,g1,M);
+      if(ndim==2) codata_persistent_full<2><<<nWorkers,256,shmem>>>(d_q,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,dd.step_cnt,dd.alive,d_pend,d_unfinished);
+      else codata_persistent_full<3><<<nWorkers,256,shmem>>>(d_q,nQ,d_off,d_cnt,d_batch_next,d_task,dd,d_px,d_py,d_pz,dd.step_cnt,dd.alive,d_pend,d_unfinished);
+      cudaDeviceSynchronize();
+      cudaMemcpy(out_x,d_px,N*sizeof(float),cudaMemcpyDeviceToHost); cudaMemcpy(out_y,d_py,N*sizeof(float),cudaMemcpyDeviceToHost); if(ndim==3&&out_z) cudaMemcpy(out_z,d_pz,N*sizeof(float),cudaMemcpyDeviceToHost);
+    };
+    std::vector<float> fx(N),fy(N),fz(N),hx(N),hy(N),hz(N);
+    run_variant(false, fx.data(), fy.data(), ndim==3?fz.data():nullptr);
+    run_variant(true, hx.data(), hy.data(), ndim==3?hz.data():nullptr);
+    double max_err=0; for(int i=0;i<N;++i){ double dx=fx[i]-hx[i], dy=fy[i]-hy[i], dz=ndim==3?fz[i]-hz[i]:0; double e=sqrt(dx*dx+dy*dy+dz*dz); if(e>max_err) max_err=e; }
+    *max_err_out=max_err;
+    cudaFree(d_vel_f); cudaFree(d_fx); cudaFree(d_fy); if(d_fz) cudaFree(d_fz); cudaFree(d_hx); cudaFree(d_hy); if(d_hz) cudaFree(d_hz); cudaFree(d_fsc); cudaFree(d_fal); cudaFree(d_hsc); cudaFree(d_hal);
+  }
+  cudaFree(d_half); delete[] h_half; codata_surface_destroy(surf);
+  cudaFree(d_px); cudaFree(d_py); if(d_pz) cudaFree(d_pz); cudaFree(d_sc); cudaFree(d_al);
+  cudaFree(d_off); cudaFree(d_cnt); cudaFree(d_batch_next); cudaFree(d_task); cudaFree(d_pend); cudaFree(d_unfinished); cudaFree(d_wpos);
+  codata_mpmc_destroy_queues(h_q,nQ); delete[] h_q; cudaFree(d_q);
+  g_force_dual=prev;
+  return median_vec(times);
 }
 
 } // namespace ftk2

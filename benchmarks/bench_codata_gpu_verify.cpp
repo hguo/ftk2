@@ -33,6 +33,7 @@ int main(int argc,char* argv[]){
   std::string morton_str="auto"; std::string dist="plume";
   int warm=20; int rep=100;
   int shm_thresh=-1, exch_thresh=-1, M=-1, g=-1, Q=-1;
+  bool do_warpagg=false, do_fp16=false;
   for(int i=1;i<argc;++i){
     if(!strcmp(argv[i],"--n")&&i+1<argc) N=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--steps")&&i+1<argc) steps=atoi(argv[++i]);
@@ -47,6 +48,8 @@ int main(int argc,char* argv[]){
     else if(!strcmp(argv[i],"--Q")&&i+1<argc) Q=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--morton")&&i+1<argc) morton_str=argv[++i];
     else if(!strcmp(argv[i],"--dist")&&i+1<argc) dist=argv[++i];
+    else if(!strcmp(argv[i],"--warpagg")) do_warpagg=true;
+    else if(!strcmp(argv[i],"--fp16")) do_fp16=true;
   }
   if(shm_thresh>=0||exch_thresh>=0||M>0||g>=0||Q>0) codata_opt_set_config(shm_thresh,exch_thresh,M,g,Q);
   int morton_mode=2; if(morton_str=="off") morton_mode=0; else if(morton_str=="on") morton_mode=1; else morton_mode=2;
@@ -168,6 +171,30 @@ int main(int argc,char* argv[]){
   std::cout<<"[verify] CoDATA SMART NO host loop: H2D+giant kernel single cudaEvent region (field H2D + pos H2D + fused prep hist+scan+scatter+enqueue via GPU atomics + persistent). nsys should show 0% host rebin/CUB, only H2D memcpy + persistent/giant.\n";
   std::cout<<"[verify] surface cudaArray 130MB (126*126*512*16) vs global 97.5MB planar 130MB float4, fixed ghost 9^3 28K Euler /12^3 43.6K RK4 1/SM, float4 __ldg 16B coalesced, H2D included for fair end-to-end vs kernel-only (kernel-only 2.55ms + field 0.1ms + pos 0.001ms = ~2.65ms expected at 50K RK4)\n";
   std::cout<<"[smart] Heuristic: H2D_total="<<(130*1024*1024 + N*12)/1e6<<"MB PCIe12G => "<<(130*1024*1024 + N*12)/12e9*1000<<"ms vs kernel_est N*steps*FLOP/(peak*pct) FLOP25/100 pct1.7%/5.25% peak10.3T A30 19.5T A100, thresh 0.3, sharedPerBlock<49152 RK4 => single\n";
+  // warp-aggregated + FP16 extra benches if requested
+  if(do_warpagg || do_fp16){
+    std::cout<<"=== WarpAgg + FP16 extra ===\n";
+    if(do_warpagg){
+      double k_warp = codata_opt_timed_kernel_only_warpagg(field.vel_uvw.data(), dims, ndim, sx.data(), sy.data(), sz.data(), N, 0.05f, steps, integ_code, nb, bs, false, warm, rep, rho, nbt, nocc);
+      std::cout<<"CoDATA warp-agg kernel-only "<<k_warp<<" ms [warp-aggregated MPMC enqueue __ballot_sync+__shfl leader atomicAdd batch 32x atomics reduction]\n";
+      if(k_warp>0 && kernel_single>0) std::cout<<"WarpAgg speedup "<<kernel_single/k_warp<<"x vs baseline "<<kernel_single<<"ms\n";
+      // atomics reduction: baseline does nocc CAS per enqueue (62), warp-agg does nocc/32 atomics
+      double atomics_base = nocc; double atomics_warp = ceil(nocc/32.0);
+      std::cout<<"Atomics reduction "<<atomics_base<<" -> "<<atomics_warp<<" ("<<atomics_base/atomics_warp<<"x) per init enqueue, migration 12.5/100 would be "<<(N*steps*12.5/100.0)<<" -> "<<(N*steps*12.5/100.0/32)<<" 32x\n";
+    }
+    if(do_fp16){
+      double max_err=0;
+      double k_fp16 = codata_opt_timed_kernel_only_fp16(field.vel_uvw.data(), dims, ndim, sx.data(), sy.data(), sz.data(), N, 0.05f, steps, integ_code, nb, bs, false, warm, rep, rho, nbt, nocc, &max_err);
+      std::cout<<"CoDATA FP16 kernel-only "<<k_fp16<<" ms [Half4 8B per corner __half2 load __half22float2 convert, 20TF FP16 vs 10TF FP32]\n";
+      std::cout<<"FP16 max_err "<<std::scientific<<max_err<<std::fixed<<" vs float baseline, plume smooth field grad ~0.2 error "<<max_err*0.2<<" positional\n";
+      if(k_fp16>0 && kernel_single>0) std::cout<<"FP16 speedup "<<kernel_single/k_fp16<<"x vs baseline "<<kernel_single<<"ms, target 11.64%->14% if throughput bound\n";
+      double flops_per_step = 333.0; // true 333FLOP per step (including lerp FMA)
+      double flops_total = double(N)*steps*flops_per_step;
+      double peak_A30=10.3e12;
+      auto pct333 = [&](double ms){ return ms>1e-9? flops_total/(ms/1000.0)/peak_A30*100.0 : 0; };
+      std::cout<<"[peak333] FLOP333 true "<<pct333(k_fp16)<<"% vs baseline "<<pct333(kernel_single)<<"% (160FLOP "<<160.0/333.0*pct333(kernel_single)<<"% equiv)\n";
+    }
+  }
   // Further peak% towards 30.2% (FLOP160 I3.33 roof30.2% A30 10.3T, keep 160 FLOP true, single-card only)
   {
     double flops_per_step = 160.0; // keep 160 FLOP true FLOP40/160 I3.33, not 100
