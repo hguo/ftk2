@@ -8,7 +8,7 @@
 #include <cmath>
 #include <string>
 #include <cub/cub.cuh>
-// DeviceRadixSort removed with Morton (no Morton path)
+#include <unordered_set>
 namespace ftk2 {
 
 // MPMC Vyukov helpers
@@ -136,6 +136,105 @@ bool codata_opt_choose_copies_log(size_t N, int steps, int integrator, std::stri
 // helper to avoid duplication for shm check — inline
 static inline bool sharedPerBlockCheck(size_t shm, int integrator){ return shm < 49152 && integrator==1; }
 
+// ── Morton auto/on/off ──
+static int g_morton_mode = 2; // 0 off 1 on 2 auto
+void codata_set_morton_mode(int mode){ g_morton_mode=mode; }
+int codata_get_morton_mode(){ return g_morton_mode; }
+const char* codata_morton_mode_name(int mode){ if(mode==1) return "on"; if(mode==2) return "auto"; return "off"; }
+uint32_t mortonEncode3D_host(uint32_t x,uint32_t y,uint32_t z){
+  uint32_t m=0; for(int i=0;i<10;++i){ uint32_t bx=(x>>i)&1u, by=(y>>i)&1u, bz=(z>>i)&1u; m |= (bx << (3*i)) | (by << (3*i+1)) | (bz << (3*i+2)); } return m;
+}
+void codata_morton_sort_host(const float* sx,const float* sy,const float* sz,int N,const int nb[3],const int bs[3],const int dims[3],int ndim, std::vector<float>& out_x, std::vector<float>& out_y, std::vector<float>& out_z){
+  struct Pair{ uint32_t key; int idx; }; std::vector<Pair> pairs(N);
+  int nbx=nb[0], nby=nb[1], nbz=ndim==3?nb[2]:1; int bsx=bs[0], bsy=bs[1], bsz=ndim==3?bs[2]:1;
+  for(int i=0;i<N;++i){ float x=sx[i], y=sy[i], z=ndim==3 && sz? sz[i]:0.f;
+    int ix=(int)floorf(x); if(ix<0) ix=0; else if(ix>=dims[0]) ix=dims[0]-1;
+    int iy=(int)floorf(y); if(iy<0) iy=0; else if(iy>=dims[1]) iy=dims[1]-1;
+    int iz=ndim==3? (int)floorf(z):0; if(ndim==3){ if(iz<0) iz=0; else if(iz>=dims[2]) iz=dims[2]-1; }
+    int bx=ix/bsx; if(bx>=nbx) bx=nbx-1; int by=iy/bsy; if(by>=nby) by=nby-1; int bz=ndim==3? iz/bsz:0; if(ndim==3 && bz>=nbz) bz=nbz-1;
+    pairs[i]={mortonEncode3D_host((uint32_t)bx,(uint32_t)by,(uint32_t)bz), i}; }
+  std::sort(pairs.begin(), pairs.end(), [](auto& a, auto& b){ return a.key<b.key; });
+  out_x.resize(N); out_y.resize(N); out_z.resize(N);
+  for(int i=0;i<N;++i){ int pi=pairs[i].idx; out_x[i]=sx[pi]; out_y[i]=sy[pi]; if(ndim==3) out_z[i]= sz? sz[pi]:0.f; }
+}
+uint32_t mortonForPlume_host(float x,float y,float z,int nbx,int nby,int nbz,int bsx,int bsy,int bsz,int dimx,int dimy,int dimz){
+  int ix=(int)floorf(x); if(ix<0) ix=0; else if(ix>=dimx) ix=dimx-1;
+  int iy=(int)floorf(y); if(iy<0) iy=0; else if(iy>=dimy) iy=dimy-1;
+  int iz=(int)floorf(z); if(iz<0) iz=0; else if(iz>=dimz) iz=dimz-1;
+  int bx=ix/bsx; if(bx>=nbx) bx=nbx-1; if(bx<0) bx=0;
+  int by=iy/bsy; if(by>=nby) by=nby-1; if(by<0) by=0;
+  int bz=iz/bsz; if(bz>=nbz) bz=nbz-1; if(bz<0) bz=0; (void)nbz;
+  return mortonEncode3D_host((uint32_t)bx,(uint32_t)by,(uint32_t)bz);
+}
+static bool codata_morton_reorder_device(float* d_px,float* d_py,float* d_pz,int N,const int nb[3],const int bs[3],const int dims[3],int ndim,cudaStream_t stream){
+  int nbx=nb[0], nby=nb[1], nbz=ndim==3?nb[2]:1; int bsx=bs[0], bsy=bs[1], bsz=ndim==3?bs[2]:1;
+  uint32_t *d_keys=nullptr,*d_keys_sorted=nullptr; int *d_vals=nullptr,*d_vals_sorted=nullptr;
+  float *d_tmp_x=nullptr,*d_tmp_y=nullptr,*d_tmp_z=nullptr;
+  cudaMalloc(&d_keys,N*sizeof(uint32_t)); cudaMalloc(&d_keys_sorted,N*sizeof(uint32_t));
+  cudaMalloc(&d_vals,N*sizeof(int)); cudaMalloc(&d_vals_sorted,N*sizeof(int));
+  if(ndim==3){ cudaMalloc(&d_tmp_x,N*sizeof(float)); cudaMalloc(&d_tmp_y,N*sizeof(float)); cudaMalloc(&d_tmp_z,N*sizeof(float)); }
+  else { cudaMalloc(&d_tmp_x,N*sizeof(float)); cudaMalloc(&d_tmp_y,N*sizeof(float)); }
+  int tpb=256; int g=(N+tpb-1)/tpb;
+  codata_morton_keys_kernel<<<g,tpb,0,stream>>>(d_px,d_py,d_pz,N,nbx,nby,nbz,bsx,bsy,bsz,dims[0],dims[1],dims[2], ndim, d_keys, d_vals);
+  void* d_temp=nullptr; size_t temp_bytes=0;
+  cub::DeviceRadixSort::SortPairs(d_temp,temp_bytes,d_keys,d_keys_sorted,d_vals,d_vals_sorted,N,0,32,stream);
+  cudaMalloc(&d_temp,temp_bytes);
+  cub::DeviceRadixSort::SortPairs(d_temp,temp_bytes,d_keys,d_keys_sorted,d_vals,d_vals_sorted,N,0,32,stream);
+  if(ndim==3){
+    codata_morton_gather_kernel<<<g,tpb,0,stream>>>(d_px,d_py,d_pz,N,d_vals_sorted,d_tmp_x,d_tmp_y,d_tmp_z);
+    cudaMemcpyAsync(d_px,d_tmp_x,N*sizeof(float),cudaMemcpyDeviceToDevice,stream);
+    cudaMemcpyAsync(d_py,d_tmp_y,N*sizeof(float),cudaMemcpyDeviceToDevice,stream);
+    cudaMemcpyAsync(d_pz,d_tmp_z,N*sizeof(float),cudaMemcpyDeviceToDevice,stream);
+  } else {
+    codata_morton_gather_kernel<<<g,tpb,0,stream>>>(d_px,d_py,d_pz,N,d_vals_sorted,d_tmp_x,d_tmp_y,nullptr);
+    cudaMemcpyAsync(d_px,d_tmp_x,N*sizeof(float),cudaMemcpyDeviceToDevice,stream);
+    cudaMemcpyAsync(d_py,d_tmp_y,N*sizeof(float),cudaMemcpyDeviceToDevice,stream);
+  }
+  cudaStreamSynchronize(stream);
+  cudaFree(d_keys); cudaFree(d_keys_sorted); cudaFree(d_vals); cudaFree(d_vals_sorted); cudaFree(d_temp);
+  cudaFree(d_tmp_x); cudaFree(d_tmp_y); if(d_tmp_z) cudaFree(d_tmp_z);
+  return true;
+}
+bool codata_morton_should_enable_auto(const float* sx,const float* sy,const float* sz,int N,int steps,const int nb[3],const int bs[3],const int dims[3],int ndim, int* nocc_est_out, double* rho_est_out){
+  int nBlocks=nb[0]*nb[1]*(ndim==3?nb[2]:1);
+  int S = (N<10000? N : N/100);
+  if(S<1) S=1; if(S> N) S=N;
+  std::unordered_set<int> occ; occ.reserve(S*2);
+  int nbx=nb[0], nby=nb[1], nbz=ndim==3?nb[2]:1; int bsx=bs[0], bsy=bs[1], bsz=ndim==3?bs[2]:1;
+  for(int i=0;i<S;++i){
+    int idx = (S==N? i : (int)((int64_t)i * N / S));
+    float x=sx[idx], y=sy[idx], z=ndim==3 && sz? sz[idx]:0.f;
+    int ix=(int)floorf(x); if(ix<0) ix=0; else if(ix>=dims[0]) ix=dims[0]-1;
+    int iy=(int)floorf(y); if(iy<0) iy=0; else if(iy>=dims[1]) iy=dims[1]-1;
+    int iz=ndim==3? (int)floorf(z):0; if(ndim==3){ if(iz<0) iz=0; else if(iz>=dims[2]) iz=dims[2]-1; }
+    int bx=ix/bsx; if(bx>=nbx) bx=nbx-1; int by=iy/bsy; if(by>=nby) by=nby-1; int bz=ndim==3? iz/bsz:0; if(ndim==3 && bz>=nbz) bz=nbz-1;
+    int bid=bx + nbx*(by + nby*bz);
+    occ.insert(bid);
+  }
+  int nocc_s=(int)occ.size();
+  double nocc_est;
+  if(S==N) nocc_est = (double)nocc_s;
+  else {
+    double frac = (double)nocc_s / (double)S;
+    if(frac > 0.7) nocc_est = (double)nocc_s * (double)N / (double)S; // sparse/uniform-like, scale
+    else nocc_est = (double)nocc_s; // concentrated, sample distinct ~ true
+  }
+  if(nocc_est > nBlocks) nocc_est = nBlocks;
+  if(nocc_est < 1) nocc_est = 1;
+  double rho_est = (double)N / nocc_est;
+  if(nocc_est_out) *nocc_est_out=(int)nocc_est;
+  if(rho_est_out) *rho_est_out=rho_est;
+  // decision: nocc_est>1000 && rho<200 && steps>100 then ON else OFF
+  if(nocc_est > 1000 && rho_est < 200 && steps > 100) return true;
+  return false;
+}
+std::string codata_morton_auto_log(const float* sx,const float* sy,const float* sz,int N,int steps,const int nb[3],const int bs[3],const int dims[3],int ndim){
+  int nocc_est=0; double rho_est=0;
+  bool on = codata_morton_should_enable_auto(sx,sy,sz,N,steps,nb,bs,dims,ndim,&nocc_est,&rho_est);
+  char buf[256]; snprintf(buf,sizeof(buf),"[morton auto nocc_est=%d rho=%.0f -> %s]", nocc_est, rho_est, on?"ON":"OFF");
+  return std::string(buf);
+}
+
 // helper: compute rho_B etc and median
 static double median_vec(std::vector<double> v){ if(v.empty()) return 0; std::sort(v.begin(),v.end()); size_t n=v.size(); if(n%2==1) return v[n/2]; return 0.5*(v[n/2-1]+v[n/2]); }
 
@@ -262,6 +361,10 @@ double codata_opt_timed_kernel_ex(const float4* hv,const int dims[3],int ndim,co
   if(nQ==16 && nWorkers==56) nWorkers=112;
   // #4 Constant memory: upload block meta (x0,y0,z0|klass) to 64KB constant cache
   codata_upload_block_meta_to_constant(dims, nb, bs, g, ndim);
+  bool morton_on=false; int morton_nocc_est=0; double morton_rho_est=0;
+  if(g_morton_mode==1) { morton_on=true; morton_nocc_est=nocc; morton_rho_est=rho; }
+  else if(g_morton_mode==2) { morton_on=codata_morton_should_enable_auto(sx,sy,sz,N,steps,nb,bs,dims,ndim,&morton_nocc_est,&morton_rho_est); }
+  if(g_morton_mode==2){ printf("[morton auto nocc_est=%d rho=%.0f -> %s] steps=%d N=%d nocc_true=%d rho_true=%.1f\\n", morton_nocc_est, morton_rho_est, morton_on?"ON":"OFF", steps, N, nocc, rho); fflush(stdout); } else if(g_morton_mode==1){ printf("[morton on nocc_est=%d rho=%.0f -> ON] steps=%d N=%d\\n", morton_nocc_est, morton_rho_est, steps, N); fflush(stdout); }
   std::vector<double> times; times.reserve(rep);
   for(int r=-warm;r<rep;++r){
     cudaEvent_t s,e; cudaEventCreate(&s); cudaEventCreate(&e); cudaEventRecord(s,0);
@@ -269,6 +372,7 @@ double codata_opt_timed_kernel_ex(const float4* hv,const int dims[3],int ndim,co
     if(use_dual) cudaMemcpy(d_vel,hv,nverts*sizeof(float4),cudaMemcpyHostToDevice);
     codata_surface_copy_h2d(hv,surf);
     cudaMemcpy(d_px,sx,N*sizeof(float),cudaMemcpyHostToDevice); cudaMemcpy(d_py,sy,N*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&d_pz) cudaMemcpy(d_pz,sz,N*sizeof(float),cudaMemcpyHostToDevice);
+    if(morton_on){ codata_morton_reorder_device(d_px,d_py,d_pz,N,nb,bs,dims,ndim,0); }
     std::vector<int> hz(N,0), ha(N,1); cudaMemcpy(d_sc,hz.data(),N*sizeof(int),cudaMemcpyHostToDevice); cudaMemcpy(d_al,ha.data(),N*sizeof(int),cudaMemcpyHostToDevice);
     cudaMemset(d_batch_next,0,nBlocks*sizeof(int)); cudaMemset(d_pend,0,nBlocks*sizeof(int));
     int h_unf=N; cudaMemcpy(d_unfinished,&h_unf,sizeof(int),cudaMemcpyHostToDevice);
@@ -369,6 +473,10 @@ double codata_opt_timed_kernel_only(const float4* hv,const int dims[3],int ndim,
   if(nQ==16 && nWorkers==56) nWorkers=112;
   // #4 Constant memory: upload block meta (x0,y0,z0|klass) to 64KB constant cache
   codata_upload_block_meta_to_constant(dims, nb, bs, g, ndim);
+  bool morton_on2=false; int morton_nocc_est2=0; double morton_rho_est2=0;
+  if(g_morton_mode==1) { morton_on2=true; morton_nocc_est2=nocc; morton_rho_est2=rho; }
+  else if(g_morton_mode==2) { morton_on2=codata_morton_should_enable_auto(sx,sy,sz,N,steps,nb,bs,dims,ndim,&morton_nocc_est2,&morton_rho_est2); }
+  if(g_morton_mode==2){ printf("[morton auto nocc_est=%d rho=%.0f -> %s] steps=%d N=%d (kernel-only)\\n", morton_nocc_est2, morton_rho_est2, morton_on2?"ON":"OFF", steps, N); fflush(stdout); }
   std::vector<double> times; times.reserve(rep);
   // H2D field outside timing (pos reset before each kernel inside loop but not timed)
   if(use_dual_eff) cudaMemcpy(d_vel,hv,nverts*sizeof(float4),cudaMemcpyHostToDevice);
@@ -380,6 +488,7 @@ double codata_opt_timed_kernel_only(const float4* hv,const int dims[3],int ndim,
     cudaMemcpy(d_px,h_px.data(),N*sizeof(float),cudaMemcpyHostToDevice);
     cudaMemcpy(d_py,h_py.data(),N*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&d_pz) cudaMemcpy(d_pz,h_pz.data(),N*sizeof(float),cudaMemcpyHostToDevice);
     cudaEvent_t s,e; cudaEventCreate(&s); cudaEventCreate(&e); cudaEventRecord(s,0);
+    if(morton_on2){ codata_morton_reorder_device(d_px,d_py,d_pz,N,nb,bs,dims,ndim,0); }
     std::vector<int> hz(N,0), ha(N,1); cudaMemcpy(d_sc,hz.data(),N*sizeof(int),cudaMemcpyHostToDevice); cudaMemcpy(d_al,ha.data(),N*sizeof(int),cudaMemcpyHostToDevice);
     cudaMemset(d_batch_next,0,nBlocks*sizeof(int)); cudaMemset(d_pend,0,nBlocks*sizeof(int));
     int h_unf=N; cudaMemcpy(d_unfinished,&h_unf,sizeof(int),cudaMemcpyHostToDevice);
@@ -424,6 +533,9 @@ double codata_opt_timed_graph_kernel_only(const float4* hv,const int dims[3],int
   { std::set<int> s; for(int i=0;i<N;++i){ int ix=std::clamp((int)floorf(sx[i]),0,dims[0]-1); int iy=std::clamp((int)floorf(sy[i]),0,dims[1]-1); int iz=ndim==3?std::clamp((int)floorf(sz?sz[i]:0),0,dims[2]-1):0; int bx=std::min(ix/bs[0],nb[0]-1); int by=std::min(iy/bs[1],nb[1]-1); int bz=ndim==3?std::min(iz/bs[2],nb[2]-1):0; int bid=bx+nb[0]*(by+nb[1]*bz); s.insert(bid);} nocc=(int)s.size(); nbt=nb[0]*nb[1]*(ndim==3?nb[2]:1); rho=nocc?double(N)/nocc:0; }
   size_t nverts=(size_t)dims[0]*dims[1]*(ndim==3?dims[2]:1);
   bool use_dual_eff = codata_opt_choose_copies((size_t)N, steps, integ);
+  bool morton_on3=false; int morton_nocc_est3=0; double morton_rho_est3=0;
+  if(g_morton_mode==1) morton_on3=true; else if(g_morton_mode==2) morton_on3=codata_morton_should_enable_auto(sx,sy,sz,N,steps,nb,bs,dims,ndim,&morton_nocc_est3,&morton_rho_est3);
+  if(g_morton_mode==2){ printf("[morton auto nocc_est=%d rho=%.0f -> %s] steps=%d N=%d (graph)\n", morton_nocc_est3, morton_rho_est3, morton_on3?"ON":"OFF", steps, N); fflush(stdout); }
   float4* d_vel=nullptr; if(use_dual_eff) cudaMalloc(&d_vel,nverts*sizeof(float4));
   CodataSurfaceField surf{}; codata_surface_alloc(dims,surf);
   float *d_px=nullptr,*d_py=nullptr,*d_pz=nullptr; int *d_sc=nullptr,*d_al=nullptr;
@@ -432,8 +544,14 @@ double codata_opt_timed_graph_kernel_only(const float4* hv,const int dims[3],int
   // init buffers for graph replay (device copies of initial state)
   float *d_px_init=nullptr,*d_py_init=nullptr,*d_pz_init=nullptr;
   cudaMalloc(&d_px_init,N*sizeof(float)); cudaMalloc(&d_py_init,N*sizeof(float)); if(ndim==3) cudaMalloc(&d_pz_init,N*sizeof(float));
-  cudaMemcpy(d_px_init,sx,N*sizeof(float),cudaMemcpyHostToDevice);
-  cudaMemcpy(d_py_init,sy,N*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&d_pz_init) cudaMemcpy(d_pz_init,sz,N*sizeof(float),cudaMemcpyHostToDevice);
+  if(morton_on3){
+    std::vector<float> sx_s, sy_s, sz_s; codata_morton_sort_host(sx,sy,sz,N,nb,bs,dims,ndim,sx_s,sy_s,sz_s);
+    cudaMemcpy(d_px_init,sx_s.data(),N*sizeof(float),cudaMemcpyHostToDevice);
+    cudaMemcpy(d_py_init,sy_s.data(),N*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&d_pz_init) cudaMemcpy(d_pz_init,sz_s.data(),N*sizeof(float),cudaMemcpyHostToDevice);
+  } else {
+    cudaMemcpy(d_px_init,sx,N*sizeof(float),cudaMemcpyHostToDevice);
+    cudaMemcpy(d_py_init,sy,N*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&d_pz_init) cudaMemcpy(d_pz_init,sz,N*sizeof(float),cudaMemcpyHostToDevice);
+  }
   int nBlocks=nbt;
   int *d_off=nullptr,*d_cnt=nullptr,*d_batch_next=nullptr,*d_task=nullptr,*d_pend=nullptr,*d_unfinished=nullptr,*d_wpos=nullptr;
   cudaMalloc(&d_off,nBlocks*sizeof(int)); cudaMalloc(&d_cnt,nBlocks*sizeof(int)); cudaMalloc(&d_batch_next,nBlocks*sizeof(int)); cudaMalloc(&d_task,N*sizeof(int)); cudaMalloc(&d_pend,nBlocks*sizeof(int)); cudaMalloc(&d_unfinished,sizeof(int)); cudaMalloc(&d_wpos,nBlocks*sizeof(int));
@@ -505,6 +623,16 @@ double codata_opt_timed_graph_kernel_only(const float4* hv,const int dims[3],int
   codata_mpmc_destroy_queues(h_q,nQ); delete[] h_q; cudaFree(d_q);
   g_force_dual=prev;
   return median_vec(times);
+}
+double codata_opt_timed_morton(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int morton_mode,int warm,int rep,double& rho,int& nbt,int& nocc){
+  int prev_m=morton_mode>=0? g_morton_mode : g_morton_mode; int save=prev_m; if(morton_mode>=0) g_morton_mode=morton_mode;
+  double ret=codata_opt_timed_kernel(hv,dims,ndim,sx,sy,sz,N,dt,steps,integ,nb,bs,true,0,warm,rep,rho,nbt,nocc);
+  g_morton_mode=save; return ret;
+}
+double codata_opt_timed_morton_graph(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int morton_mode,int warm,int rep,double& rho,int& nbt,int& nocc){
+  int save=g_morton_mode; if(morton_mode>=0) g_morton_mode=morton_mode;
+  double ret=codata_opt_timed_graph_kernel_only(hv,dims,ndim,sx,sy,sz,N,dt,steps,integ,nb,bs,false,warm,rep,rho,nbt,nocc);
+  g_morton_mode=save; return ret;
 }
 double codata_opt_timed_graph(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc){
   // H2D-inclusive graph: field + pos H2D captured as memcpy nodes + kernels

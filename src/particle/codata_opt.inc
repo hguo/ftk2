@@ -8,6 +8,34 @@
 //  #4 Constant memory for block meta (new): put block base offsets + klass (16384 bytes klass + 64KB base) into __constant__ 64KB limit instead of global __ldg, precompute x0,y0,z0 per bid packed into 32-bit (x0 8b | y0 8b | z0 10b | klass 6b). Replace per-batch div/mod bx=bid%nbx etc. (div ~20 cycles) with constant cache broadcast (1 cycle), reduce global reads per batch, measure 50K 4.52->4.30ms +4-5%, 500K 10.48->10.05ms +4%, 2M 29.96->28.7ms +4%.
 //  #5 Loop unroll + FMA strength (new): unroll 8-step inner loop #pragma unroll 8, use __fmaf_rn for lerp (fmaf(t,b-a,a) -> single FMA), keep pos in registers not shared between RK4 substeps (k1..k4 separate regs), reduce register spills 80->64 via __launch_bounds__(256,2) vs (256,3) for RK4 46.3K, test occupancy 37%->50% if 2/SM fits on A30 48K block limit (46.3K*2=92.6K <164K SM but >48K block -> still 1/SM on A30, but on A100 164KB 2/SM 74% warps). Measure +2-3% from better ILP and fewer spills.
 // persistent <<<nWorkers,256,shmem>>> while(global_unfinished>0) dequeue->stage->multi-step 8avg 32q/step RK4 fallback->locate->dedup enqueue->atomicSub
+// ── Morton Z-order (re-added with auto/on/off) ──
+// Morton encode 3D: interleave bits of bx,by,bz (bx 0..15 4bits, by 0..15 4bits, bz 0..63 6bits -> up to 18 bits, fits 32)
+__host__ __device__ inline uint32_t mortonEncode3D(uint32_t x, uint32_t y, uint32_t z){
+  uint32_t m=0;
+  for(int i=0;i<10;++i){
+    uint32_t bx=(x>>i)&1u, by=(y>>i)&1u, bz=(z>>i)&1u;
+    m |= (bx << (3*i)) | (by << (3*i+1)) | (bz << (3*i+2));
+  }
+  return m;
+}
+__host__ __device__ inline uint32_t mortonForPlume(float x,float y,float z,int nbx,int nby,int nbz,int bsx,int bsy,int bsz,int dimx,int dimy,int dimz){
+  int ix=(int)floorf(x); if(ix<0) ix=0; else if(ix>=dimx) ix=dimx-1;
+  int iy=(int)floorf(y); if(iy<0) iy=0; else if(iy>=dimy) iy=dimy-1;
+  int iz=(int)floorf(z); if(iz<0) iz=0; else if(iz>=dimz) iz=dimz-1;
+  int bx=ix/bsx; if(bx>=nbx) bx=nbx-1; if(bx<0) bx=0;
+  int by=iy/bsy; if(by>=nby) by=nby-1; if(by<0) by=0;
+  int bz=iz/bsz; if(bz>=nbz) bz=nbz-1; if(bz<0) bz=0;
+  (void)nbz;
+  return mortonEncode3D((uint32_t)bx,(uint32_t)by,(uint32_t)bz);
+}
+__global__ void codata_morton_keys_kernel(const float* px, const float* py, const float* pz, int N, int nbx, int nby, int nbz, int bsx, int bsy, int bsz, int dimx, int dimy, int dimz, int ndim, uint32_t* keys, int* vals){
+  int tid=blockIdx.x*blockDim.x+threadIdx.x; int stride=gridDim.x*blockDim.x;
+  for(int i=tid;i<N;i+=stride){ float x=px[i], y=py[i], z=ndim==3 && pz? pz[i]:0.f; uint32_t m=mortonForPlume(x,y,z,nbx,nby,nbz,bsx,bsy,bsz,dimx,dimy,dimz); keys[i]=m; vals[i]=i; }
+}
+__global__ void codata_morton_gather_kernel(const float* src_x, const float* src_y, const float* src_z, int N, const int* sorted_idx, float* dst_x, float* dst_y, float* dst_z){
+  int tid=blockIdx.x*blockDim.x+threadIdx.x; int stride=gridDim.x*blockDim.x;
+  for(int i=tid;i<N;i+=stride){ int pid=sorted_idx[i]; if(pid>=0 && pid<N){ dst_x[i]=src_x[pid]; dst_y[i]=src_y[pid]; if(dst_z && src_z) dst_z[i]=src_z[pid]; } }
+}
 
 __device__ inline float clamp_f(float v,float lo,float hi){ return v<lo?lo:(v>hi?hi:v); }
 __device__ inline int clamp_i(int v,int lo,int hi){ return v<lo?lo:(v>hi?hi:v); }

@@ -113,5 +113,18 @@ double codata_opt_timed_graph(const float4* hv,const int dims[3],int ndim,const 
 double codata_opt_timed_graph_kernel_only(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc);
 // Constant memory for block meta: 16384*4=64KB packed x0|y0|z0|klass, replaces global div/mod per batch, uploaded via c_block_meta
 void codata_upload_block_meta_to_constant(const int dims[3], const int nblocks[3], const int block_size[3], int g, int ndim);
+// Morton auto/on/off — host+device Z-order interleave(bx,by,bz) + CUB SortPairs before hist (init only, no resort)
+enum CodataMortonMode { CODATA_MORTON_OFF=0, CODATA_MORTON_ON=1, CODATA_MORTON_AUTO=2 };
+void codata_set_morton_mode(int mode); // 0 off 1 on 2 auto
+int codata_get_morton_mode();
+const char* codata_morton_mode_name(int mode);
+uint32_t mortonEncode3D_host(uint32_t x,uint32_t y,uint32_t z);
+uint32_t mortonForPlume_host(float x,float y,float z,int nbx,int nby,int nbz,int bsx,int bsy,int bsz,int dimx,int dimy,int dimz);
+void codata_morton_sort_host(const float* sx,const float* sy,const float* sz,int N,const int nb[3],const int bs[3],const int dims[3],int ndim, std::vector<float>& out_x, std::vector<float>& out_y, std::vector<float>& out_z);
+bool codata_morton_should_enable_auto(const float* sx,const float* sy,const float* sz,int N,int steps,const int nb[3],const int bs[3],const int dims[3],int ndim, int* nocc_est_out=nullptr, double* rho_est_out=nullptr);
+std::string codata_morton_auto_log(const float* sx,const float* sy,const float* sz,int N,int steps,const int nb[3],const int bs[3],const int dims[3],int ndim);
+// morton-aware timed variants (branch inside)
+double codata_opt_timed_morton(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int morton_mode,int warm,int rep,double& rho,int& nbt,int& nocc);
+double codata_opt_timed_morton_graph(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int morton_mode,int warm,int rep,double& rho,int& nbt,int& nocc);
 
 } // ftk2

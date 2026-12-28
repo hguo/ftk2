@@ -39,10 +39,15 @@ static double paper_speedup(int N){
 int main(int argc,char* argv[]){
   std::string csv_path="/scratch/hguo/codata_vanilla_bench.csv";
   std::string dataset="plume";
+  std::string morton_str="auto"; std::string dist="plume";
   for(int i=1;i<argc;++i){
     if(!strcmp(argv[i],"--csv")&&i+1<argc) csv_path=argv[++i];
     else if(!strcmp(argv[i],"--dataset")&&i+1<argc) dataset=argv[++i];
+    else if(!strcmp(argv[i],"--morton")&&i+1<argc) morton_str=argv[++i];
+    else if(!strcmp(argv[i],"--dist")&&i+1<argc) dist=argv[++i];
   }
+  int morton_mode=2; if(morton_str=="off") morton_mode=0; else if(morton_str=="on") morton_mode=1; else morton_mode=2; codata_set_morton_mode(morton_mode);
+  std::cout<<"[morton] mode="<<morton_str<<" dist="<<dist<<"\n";
   std::cout<<"=== CoDATA vanilla comprehensive bench exact plume ===\n";
 #if FTK_HAVE_CUDA
   int dev=0; cudaGetDevice(&dev); cudaDeviceProp p{}; cudaGetDeviceProperties(&p,dev);
@@ -102,11 +107,16 @@ int main(int argc,char* argv[]){
           if(N>=1000000) { warm=5; rep=20; }
           if(N==2000000) { warm=5; rep=20; }
         }
-        // seeds centered [0.30,0.45]^3 0.34% vol (0.15^3) paper p6, nocc~32-64 centered vs 16384 total, rho_B=N/nocc
+        // seeds: dist plume centered [0.30,0.45]^3 vs uniform [0,1]^3 vs shuffled
         std::mt19937 rng(42+N*100+steps*10+integ_code*1000);
-        std::uniform_real_distribution<double> dx(0.30,0.45), dy(0.30,0.45), dz(0.30,0.45);
         std::vector<float> sx(N), sy(N), sz(N);
-        for(int i=0;i<N;++i){ double nx=dx(rng), ny=dy(rng), nz=dz(rng); sx[i]=float(nx*(dims[0]-1)); sy[i]=float(ny*(dims[1]-1)); sz[i]=float(nz*(dims[2]-1)); }
+        if(dist=="uniform"||dist=="shuffled"){
+          std::uniform_real_distribution<double> du(0.0,1.0);
+          for(int i=0;i<N;++i){ double nx=du(rng), ny=du(rng), nz=du(rng); sx[i]=float(nx*(dims[0]-1)); sy[i]=float(ny*(dims[1]-1)); sz[i]=float(nz*(dims[2]-1)); }
+        } else {
+          std::uniform_real_distribution<double> dx(0.30,0.45), dy(0.30,0.45), dz(0.30,0.45);
+          for(int i=0;i<N;++i){ double nx=dx(rng), ny=dy(rng), nz=dz(rng); sx[i]=float(nx*(dims[0]-1)); sy[i]=float(ny*(dims[1]-1)); sz[i]=float(nz*(dims[2]-1)); }
+        }
 
         double rho=0; int nbt=0,nocc=0;
         double gm = codata_gm_pop_timed_kernel(field.vel_uvw.data(), dims, ndim, sx.data(), sy.data(), sz.data(), N, 0.05f, actual_steps, integ_code, nb, bs, warm, rep, rho, nbt, nocc);

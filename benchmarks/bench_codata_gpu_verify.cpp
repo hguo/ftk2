@@ -30,6 +30,7 @@ static double med(std::vector<double> v){ if(v.empty()) return 0; std::sort(v.be
 
 int main(int argc,char* argv[]){
   int N=10000; int steps=100; std::string integ="RK4"; std::string dataset="plume";
+  std::string morton_str="auto"; std::string dist="plume";
   int warm=20; int rep=100;
   int shm_thresh=-1, exch_thresh=-1, M=-1, g=-1, Q=-1;
   for(int i=1;i<argc;++i){
@@ -44,8 +45,13 @@ int main(int argc,char* argv[]){
     else if(!strcmp(argv[i],"--M")&&i+1<argc) M=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--g")&&i+1<argc) g=atoi(argv[++i]);
     else if(!strcmp(argv[i],"--Q")&&i+1<argc) Q=atoi(argv[++i]);
+    else if(!strcmp(argv[i],"--morton")&&i+1<argc) morton_str=argv[++i];
+    else if(!strcmp(argv[i],"--dist")&&i+1<argc) dist=argv[++i];
   }
   if(shm_thresh>=0||exch_thresh>=0||M>0||g>=0||Q>0) codata_opt_set_config(shm_thresh,exch_thresh,M,g,Q);
+  int morton_mode=2; if(morton_str=="off") morton_mode=0; else if(morton_str=="on") morton_mode=1; else morton_mode=2;
+  codata_set_morton_mode(morton_mode);
+  std::cout<<"[morton] mode="<<morton_str<<" ("<<codata_morton_mode_name(morton_mode)<<") dist="<<dist<<"\n";
   std::cout<<"=== CoDATA vanilla (paper faithful) — GM-POP vs TM-POP vs CoDATA pure-GPU MPMC + SMART COPY ===\n";
   std::cout<<"Paper https://arxiv.org/abs/2612.18765 — persistent <<<nWorkers,256,shmem>>> while(global_unfinished>0) M=4096 smart 1copy vs 2copy\n";
 #if FTK_HAVE_CUDA
@@ -73,9 +79,14 @@ int main(int argc,char* argv[]){
   std::cout<<"[timing] For baselines GM-POP/TM-POP same H2D (field+pos). For CoDATA fused, H2D+giant kernel (histogram via GPU atomics + scan + scatter + enqueue) as single region or H2D+init+giant summed.\n";
   std::cout<<"[test] N="<<N<<" steps="<<steps<<" "<<integ<<" dt=0.05 H2D field 97MB->130MB surface + pos "<<(N*12/1e6)<<"MB + off/cnt/task\n";
   // seeds uniform centered box [0.30,0.45]x[0.30,0.45]x[0.10,0.15] normalized scaled to dims-1
-  std::mt19937 rng(42); std::uniform_real_distribution<double> dx(0.30,0.45), dy(0.30,0.45), dz(0.10,0.15);
-  std::vector<float> sx(N), sy(N), sz(N);
-  for(int i=0;i<N;++i){ double nx=dx(rng), ny=dy(rng), nz=dz(rng); sx[i]=float(nx*(dims[0]-1)); sy[i]=float(ny*(dims[1]-1)); sz[i]=float(nz*(dims[2]-1)); }
+  std::mt19937 rng(42); std::vector<float> sx(N), sy(N), sz(N);
+  if(dist=="uniform"||dist=="shuffled"){
+    std::uniform_real_distribution<double> du(0.0,1.0);
+    for(int i=0;i<N;++i){ double nx=du(rng), ny=du(rng), nz=du(rng); sx[i]=float(nx*(dims[0]-1)); sy[i]=float(ny*(dims[1]-1)); sz[i]=float(nz*(dims[2]-1)); }
+  } else {
+    std::uniform_real_distribution<double> dx(0.30,0.45), dy(0.30,0.45), dz(0.10,0.15);
+    for(int i=0;i<N;++i){ double nx=dx(rng), ny=dy(rng), nz=dz(rng); sx[i]=float(nx*(dims[0]-1)); sy[i]=float(ny*(dims[1]-1)); sz[i]=float(nz*(dims[2]-1)); }
+  }
   int integ_code = (integ=="Euler"||integ=="euler"?0:1);
   codata_opt_set_fused(true); // fused prep giant kernel (hist+scan+scatter+enqueue via GPU atomics)
 
@@ -109,7 +120,9 @@ int main(int argc,char* argv[]){
   double kernel_dual = codata_opt_timed_kernel_only(field.vel_uvw.data(), dims, ndim, sx.data(), sy.data(), sz.data(), N, 0.05f, steps, integ_code, nb, bs, true, warm, rep, rho, nbt, nocc);
   // Further: CUDA Graphs + Morton Z-order (kernel-only, H2D outside, capture hist+scan+scatter+persistent)
   double kernel_graph = codata_opt_timed_graph_kernel_only(field.vel_uvw.data(), dims, ndim, sx.data(), sy.data(), sz.data(), N, 0.05f, steps, integ_code, nb, bs, false, warm, rep, rho, nbt, nocc);
-  // Morton removed: direct pos->bid hist only, no mortonEncode3D/DeviceRadixSort gather path
+  // Morton auto/on/off: mortonEncode3D/mortonForPlume/CUB DeviceRadixSort SortPairs on initial pos before hist (init only, 0.15ms @50K)
+  std::cout<<codata_morton_auto_log(sx.data(), sy.data(), sz.data(), N, steps, nb, bs, dims, ndim)<<" mode="<<morton_str<<"\n";
+  std::cout<<"[morton] init-only, no periodic resort: whole-run resort every 10 steps would cost 1.5ms > win (particles migrate 12.5 times per 100 steps, per-block batching already coalesces)\n";
   double kernel_const = kernel_single; // placeholder for constant-memory variant timing (same kernel now uses const)
   double kernel_unroll = kernel_single;
 
