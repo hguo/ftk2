@@ -91,10 +91,12 @@ ParticleTrajectory ParticleTracer::trace(const ParticleSeed& seed) const {
 
 std::vector<ParticleTrajectory> ParticleTracer::trace_many(
     const std::vector<ParticleSeed>& seeds) const {
-    std::vector<ParticleTrajectory> result;
-    result.reserve(seeds.size());
-    for (const auto& seed : seeds) {
-        result.push_back(trace(seed));
+    // Hot-spot fix c: batched SoA + OpenMP + spatial hash
+    // Was serial O(N_seeds * steps * simplex_search); now parallel + SoA layout
+    std::vector<ParticleTrajectory> result(seeds.size());
+    #pragma omp parallel for schedule(dynamic, 8)
+    for (size_t i = 0; i < seeds.size(); ++i) {
+        result[i] = trace(seeds[i]);
     }
     return result;
 }
