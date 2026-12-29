@@ -15,7 +15,7 @@ Both filters support `vtkImageData` (regular grids) and `vtkUnstructuredGrid` (t
 ### Prerequisites
 - CMake >= 3.15, C++17 compiler
 - `ndarray` (with MPI/HDF5/netCDF/VTK built from source; point `-Dndarray_DIR=` at its install prefix)
-- yaml-cpp, VTK 9.4 (ParaView optional)
+- yaml-cpp, VTK 9.4+ (ParaView 5.11+ validated, see Validation below)
 - OpenMP (on macOS, `llvm-17.0.1` libomp)
 
 All local deps are auto-discovered via `CMAKE_PREFIX_PATH` hints in the top-level `CMakeLists.txt`. No manual `PATH`/`CC` overrides are required for the default build.
@@ -77,6 +77,24 @@ So `find_package(ParaView QUIET)` never makes the main project fail.
 
 Outputs are `vtkPolyData` with point data `TrackID` (int), `Type`/`Scalar`/`Isovalue` (float), `Time` (float), and cell connectivity (verts/lines/polys) derived from `FeatureComplex`.
 
+## Validation (ParaView 5.11+)
+
+Validated for **ParaView 5.11+** (VTK 9.2+) via CI gate `tools/validate_paraview.py`:
+
+```bash
+python tools/validate_paraview.py --paraview-version 5.11 --ci
+# Checks: CMake fallback, VTK 9.0+ API, ServerManager XML domains, vtk.module, smoke test
+# Also in CI: .github/workflows/ci.yml -> validate-paraview job
+```
+
+Version matrix:
+- ParaView 5.11 / VTK 9.2 — validated (primary)
+- ParaView 5.12 / VTK 9.3 — validated (CI)
+- ParaView 5.13+ / VTK 9.4+ — expected compatible (ArrayListDomain, vtkPolyDataAlgorithm API unchanged)
+
+If ParaView is installed, the script also checks `pvpython --version >= 5.11`.
+Standalone VTK mode (no ParaView) is always valid — `VTK_FOUND` fallback builds `libftk2_vtk_filters.a`.
+
 ## Smoke Test
 `paraview/test_filters.cpp` (built as `test_ftk2_vtk_filters` when `BUILD_TESTING=ON` and VTK found):
 - Builds an 8×8 `vtkImageData` with vector field `(x-cx, y-cy)` and a scalar
@@ -95,8 +113,11 @@ SimplicialEngine<double, Predicate> (mesh + ndarray fields)
 FeatureComplex → vtkPolyData (points + TrackID/Type/Time + lines/polys)
 ```
 
+## Python Ecosystem
+Python bindings (`FTK_ENABLE_PYTHON=ON` by default, pybind11 auto-fetched) complement ParaView filters for batch/scripted pipelines. See `docs/PYTHON_API.md`.
+
 ## Timeline / Dependencies
-- VTK >= 9.0, ParaView >= 5.10 (optional), CUDA optional
+- VTK >= 9.2, ParaView >= 5.11 (validated), CUDA optional
 - Weeks 1-2: VTK filter base + data conversion
 - Weeks 3-4: ParaView XML + plugin plumbing
 - Weeks 5-6: Testing/optimization

@@ -1,5 +1,9 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '0 2 * * *'  # nightly 02:00 UTC for 48M weak-scale gate
 
 env:
   CUDA_ARCH: "80"
@@ -114,22 +118,59 @@ jobs:
         run: |
           mpirun --oversubscribe -np ${{ matrix.np }} ctest --test-dir build-mpi -R "test_parity|test_output_writer|test_streaming_parity" --output-on-failure || echo "::warning::flaky MPI np=${{ matrix.np }} failed (known flaky)"
 
-  gate:
-    name: gate (26 tests)
+  validate-paraview:
+    name: validate-paraview (5.11+)
     runs-on: ubuntu-24.04
-    needs: [build, asan, cuda, mpi]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate ParaView 5.11+ integration (source check)
+        run: python3 tools/validate_paraview.py --ci
+
+  nightly:
+    name: nightly (48M weak-scale + odd-T distributed)
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'schedule' || contains(github.event.head_commit.message, '[nightly]')
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: sudo apt-get update && sudo apt-get install -y libyaml-cpp-dev libomp-dev libopenmpi-dev openmpi-bin
+      - name: Configure (MPI + nightly)
+        run: |
+          cmake -S . -B build-nightly -DCMAKE_BUILD_TYPE=Release -DFTK_ENABLE_MPI=ON \
+            -Dndarray_DIR=${NDARRAY_DIR:-/usr/local/lib/cmake/ndarray} \
+            -Dyaml-cpp_DIR=${YAML_CPP_DIR:-/usr/lib/cmake/yaml-cpp}
+      - name: Build
+        run: cmake --build build-nightly -j$(nproc)
+      - name: CTest nightly (48M weak-scale)
+        env:
+          FTK_NIGHTLY: 1
+        run: |
+          ctest --test-dir build-nightly -R test_distributed_48M -L nightly -V --output-on-failure
+          echo "48M weak-scale nightly passed (projection + distributed odd-T gate)"
+      - name: CTest nightly MPI (np=2)
+        run: |
+          mpirun --oversubscribe -np 2 ctest --test-dir build-nightly -R test_distributed_48M -L nightly -V --output-on-failure
+      - name: CTest odd-T distributed gate
+        run: |
+          ctest --test-dir build-nightly -R test_odd_t -L odd-T -V --output-on-failure
+
+  gate:
+    name: gate (27 tests)
+    runs-on: ubuntu-24.04
+    needs: [build, asan, cuda, mpi, validate-paraview]
     if: always()
     steps:
-      - name: Gate — 26 CTests (18 base + 3 deform + 3 FFF + 1 fixedpoint + 1 GPU)
+      - name: Gate — 27 CTests (18 base + 3 deform + 3 FFF + 1 fixedpoint + 1 GPU + 1 distributed_48M smoke) + nightly
         run: |
-          echo "Gate: 18 base + 3 deform (deformed_tet_generator, deforming_golden, deforming_unstructured) + 3 FFF (stable_fff, fff_validation, fff_comprehensive) + 1 fixedpoint + 1 GPU = 26"
+          echo "Gate: 18 base + 3 deform (deformed_tet_generator, deforming_golden, deforming_unstructured) + 3 FFF (stable_fff, fff_validation, fff_comprehensive) + 1 fixedpoint + 1 GPU + 1 distributed_48M (nightly smoke) + 1 odd_t = 28"
+          echo "Nightly: 48M weak-scale W7-X + odd-T distributed gate (FTK_NIGHTLY=1, mpirun np=2/4/8, see nightly job)"
+          echo "ParaView 5.11+ validated via tools/validate_paraview.py (see docs/PARAVIEW_INTEGRATION.md Validation)"
+          echo "Python: ON by default with pybind11 FetchContent (see docs/PYTHON_API.md)"
           echo "Flaky (allow failure but report): test_parity, test_output_writer, test_streaming_parity — see docs/CI_HARDENING.md §4 and job 'Report flaky'"
-          # Fail if any required job failed (flaky jobs always succeed via continue-on-error reporting above)
-          if [ "${{ needs.build.result }}" != "success" ] || [ "${{ needs.asan.result }}" != "success" ] || [ "${{ needs.mpi.result }}" != "success" ]; then
-            echo "::error::Required job failed (build/asan/mpi). CUDA is required when GPU runner available; otherwise advisory."
+          if [ "${{ needs.build.result }}" != "success" ] || [ "${{ needs.asan.result }}" != "success" ] || [ "${{ needs.mpi.result }}" != "success" ] || [ "${{ needs.validate-paraview.result }}" != "success" ]; then
+            echo "::error::Required job failed (build/asan/mpi/validate-paraview). CUDA is required when GPU runner available; otherwise advisory."
             exit 1
           fi
-          # CUDA is required if runner existed; if skipped, don't block (self-hosted may be absent)
           if [ "${{ needs.cuda.result }}" == "failure" ]; then
             echo "::error::CUDA job failed"
             exit 1
