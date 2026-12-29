@@ -219,7 +219,8 @@ public:
         std::cout << "CPU Feed Breakdown: Nodes=" << d_nodes << "ms, Manifold=" << d_manifold << "ms, Total=" << (d_nodes+d_manifold) << "ms" << std::endl;
     }
 
-    void execute_stream(ftk::stream<>& s, const std::vector<std::string>& var_names = {}) {
+    template <typename StreamT>
+    void execute_stream(StreamT& s, const std::vector<std::string>& var_names = {}) {
         int n_timesteps = s.total_timesteps();
         if (n_timesteps < 2) return;
 
