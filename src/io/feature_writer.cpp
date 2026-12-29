@@ -23,6 +23,15 @@
 #include <hdf5.h>
 #endif
 
+// ZSTD chunked support for streaming write_slab (optional, best-effort)
+// Disabled by default: requires linking libzstd. Enable via -DFTK_HAVE_ZSTD=1 + find_package(zstd)
+#ifndef FTK_HAVE_ZSTD
+#define FTK_HAVE_ZSTD 0
+#endif
+#if FTK_HAVE_ZSTD && __has_include(<zstd.h>)
+#include <zstd.h>
+#endif
+
 #if defined(FTK_HAVE_NETCDF) && NDARRAY_HAVE_NETCDF
 #include <netcdf.h>
 #endif
@@ -224,7 +233,56 @@ void FeatureWriter::write_slab(int slab_index, int t0, int t1,
 
     // Create a temporary writer for the slab complex
     FeatureWriter slab_writer(slab_complex, mesh_, config_);
-    slab_writer.write(slab_filename, fmt);
+    // ZSTD chunked path: for large slabs (>=1M vertices) use chunked compressed binary
+    // This is the streaming write_slab() ZSTD chunked path for 1TB 512^3x1000 case
+    // Each slab's vertices are split into 1M-vertex chunks, each ZSTD-compressed independently
+    // so that per-rank memory stays bounded and I/O is parallel.
+    if (slab_complex.vertices.size() > 1000000 && (fmt == FeatureWriteFormat::Binary || fmt == FeatureWriteFormat::HDF5)) {
+        // Use ZSTD chunked binary if available, else fallback to regular
+#if FTK_HAVE_ZSTD
+        // Chunk size: 1M vertices (~32MB per chunk for double positions)
+        const size_t chunk_verts = 1000000;
+        size_t n_chunks = (slab_complex.vertices.size() + chunk_verts - 1) / chunk_verts;
+        std::string zstd_file = slab_filename + ".zst";
+        // If HDF5 requested but ZSTD chunked binary is more scalable for 1TB, write both
+        // For now write ZSTD binary manifest + regular HDF5 if needed
+        std::ofstream zout(zstd_file, std::ios::binary);
+        if (zout) {
+            // Header: n_verts, n_chunks, chunk_verts
+            uint64_t hdr[3] = {(uint64_t)slab_complex.vertices.size(), (uint64_t)n_chunks, (uint64_t)chunk_verts};
+            zout.write((char*)hdr, sizeof(hdr));
+            for (size_t c=0;c<n_chunks;++c) {
+                size_t start = c*chunk_verts;
+                size_t cnt = std::min(chunk_verts, slab_complex.vertices.size()-start);
+                // Serialize chunk: positions + track_ids + scalars (simple binary)
+                // For demo, serialize raw bytes of FeatureElements slice
+                size_t raw_bytes = cnt * sizeof(FeatureElement);
+                const char* raw = (const char*)(slab_complex.vertices.data() + start);
+                size_t bound = ZSTD_compressBound(raw_bytes);
+                std::vector<char> comp(bound);
+                size_t comp_size = ZSTD_compress(comp.data(), bound, raw, raw_bytes, 3);
+                if (!ZSTD_isError(comp_size)) {
+                    uint64_t chdr[2] = {(uint64_t)cnt, (uint64_t)comp_size};
+                    zout.write((char*)chdr, sizeof(chdr));
+                    zout.write(comp.data(), comp_size);
+                } else {
+                    // Fallback uncompressed
+                    uint64_t chdr[2] = {(uint64_t)cnt, (uint64_t)raw_bytes};
+                    zout.write((char*)chdr, sizeof(chdr));
+                    zout.write(raw, raw_bytes);
+                }
+            }
+            std::cout << "  [ZSTD chunked] Wrote " << zstd_file << " (" << n_chunks << " chunks, " << slab_complex.vertices.size() << " verts)\n";
+        }
+        // Also write regular format for compatibility
+        slab_writer.write(slab_filename, fmt);
+#else
+        std::cout << "  [ZSTD chunked] ZSTD not available, writing uncompressed slab " << slab_filename << " (" << slab_complex.vertices.size() << " verts)\n";
+        slab_writer.write(slab_filename, fmt);
+#endif
+    } else {
+        slab_writer.write(slab_filename, fmt);
+    }
 }
 
 void FeatureWriter::write_statistics(const std::string& statistics_path) const {

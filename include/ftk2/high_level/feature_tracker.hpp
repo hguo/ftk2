@@ -117,6 +117,14 @@ private:
         StreamingProgressCallback progress_cb,
         std::function<void(const FeatureComplex&)> checkpoint_cb);
 
+    // Distributed streaming (time-axis sharded + GPU + deforming)
+    template <typename PredicateType>
+    TrackingResults execute_distributed_streaming_with_predicate(
+        std::shared_ptr<Mesh> spatial_mesh,
+        const DataConfig& data_config,
+        StreamingProgressCallback progress_cb,
+        std::function<void(const FeatureComplex&)> checkpoint_cb);
+
     bool should_use_streaming(int n_timesteps) const;
     std::shared_ptr<Mesh> infer_spatial_mesh(
         const std::map<std::string, ftk::ndarray<T>>& sample_data,
