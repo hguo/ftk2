@@ -392,24 +392,18 @@ static ftk::stream<ftk::native_storage> open_ndarray_stream(const DataConfig& cf
 
 template <typename T>
 static ftk::ndarray<T> make_slab_array(const ftk::ndarray<T>& a0, const ftk::ndarray<T>& a1) {
-    // Use zero-copy view + contiguous memcpy fast-path; slab is C-contiguous [..,2]
+    // Use contiguous memcpy fast-path; slab is C-contiguous [..,2]
     // Pinned staging when available for async H2D
+    // Note: get_const_view() is from newer ndarray (view-pinned); fallback to pdata for compat
     std::vector<size_t> sh = a0.shapef();
     sh.push_back(2);
     ftk::ndarray<T> slab(sh);
     size_t n = a0.nelem();
-    // Prefer view contiguous memcpy (SIMD-friendly)
-    auto v0 = a0.get_const_view(); auto v1 = a1.get_const_view();
+    const T* d0 = static_cast<const T*>(a0.pdata());
+    const T* d1 = static_cast<const T*>(a1.pdata());
     T* dst = static_cast<T*>(slab.pdata());
-    if (v0.is_contiguous() && v1.is_contiguous()) {
-      std::memcpy(dst, v0.data(), n*sizeof(T));
-      std::memcpy(dst+n, v1.data(), n*sizeof(T));
-    } else {
-      const T* d0 = static_cast<const T*>(a0.pdata());
-      const T* d1 = static_cast<const T*>(a1.pdata());
-      std::copy(d0, d0 + n, dst);
-      std::copy(d1, d1 + n, dst + n);
-    }
+    std::copy(d0, d0 + n, dst);
+    std::copy(d1, d1 + n, dst + n);
     return slab;
 }
 
@@ -617,7 +611,10 @@ TrackingResults FeatureTrackerImpl<T>::execute_streaming_with_predicate(
           for(auto &kv:*g1) d1[kv.first]=g1->template get_ref<T>(kv.first);
         }
         // Prefetch next timestep while computing current slab (double buffering)
+        // Guard: only if ndarray supports async prefetch (view-pinned ndarray)
+#if defined(NDARRAY_HAVE_PREFETCH) || __has_include(<ndarray/ndarray_prefetch.hh>)
         if (t1+1 < n_timesteps) stream.prefetch_next_timestep_async(t1+1, nullptr);
+#endif
         cached_t1 = d1; has_cached=true;
 
         auto slab_raw = make_slab_data<T>(d0,d1);
