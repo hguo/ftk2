@@ -39,9 +39,11 @@ struct PrivateQueue {
 // affinity cache sh_cache_bid reuse without flush, Q8 M4096 thresh8 (paper default 4, optimized 8), single persistent <<<nWorkers,256,shmem>>> 56 RK4 1/SM 168 Euler 3/SM
 // Smart copy: use_dual true => surf+gm dual 260MB (staging via __ldg 729×16 coalesced), false => surf only 130MB (staging via surf3Dread cooperative 3/thread, fallback always surf)
 // float3q: vel_uvw3 12B linear (97MB vs 130MB), 12^3=1728*12=20.7K vs 27.6K float4, total 36.7K <48K; private queues 56×4096 without CAS
+struct Half4 { uint32_t xy; uint32_t zw; };
 struct ParticleDeviceDataOpt {
   const float4* vel_uvw=nullptr;
   const float3* vel_uvw3=nullptr; // float3 storage 12B (float3q)
+  const Half4* vel_half=nullptr; // FP16 variant: 8B per corner 65MB, load as half2 convert to float
   float* pos_x=nullptr;
   float* pos_y=nullptr;
   float* pos_z=nullptr;
@@ -75,15 +77,18 @@ inline void codata_default_blocking(const int dims[3], int ndim, int n_blocks[3]
 #if defined(__CUDACC__)
 // kernels (defined in .cu via codata_opt.inc)
 __device__ bool mpmc_enqueue(MPMCQueue* q,int val);
+__device__ bool mpmc_enqueue_warp_batch(MPMCQueue* q,int val,bool has_val);
 __device__ int mpmc_dequeue(MPMCQueue* q);
 __device__ int mpmc_dequeue_multi(MPMCQueue* qs,int nQ,int seed);
 __global__ void codata_mpmc_init_seq_kernel(int* seq,int cap);
+__global__ void codata_enqueue_blocklets_kernel_warpagg(const int* cnt,int nB,MPMCQueue* qs,int nQ);
 template<int NDIM> __global__ void codata_persistent_full(MPMCQueue* qs,int nQ,const int* off,const int* cnt,int* batch_next,const int* task,ParticleDeviceDataOpt dd,float* px,float* py,float* pz,int* sc,int* al,int* pend,int* unfinished);
 __global__ void codata_fused_hist_from_pos(const float* px, const float* py, const float* pz, int N, int nbx, int nby, int nbz, int bsx, int bsy, int bsz, int dimx, int dimy, int dimz, int ndim, int* cnt);
 __global__ void codata_fused_scan_single_block(const int* cnt, int* off, int nB);
 __global__ void codata_fused_scatter_from_pos(const float* px, const float* py, const float* pz, int N, int nbx, int nby, int nbz, int bsx, int bsy, int bsz, int dimx, int dimy, int dimz, int ndim, const int* off, int* wpos, int* task);
 __global__ void codata_enqueue_blocklets_kernel(const int* cnt,int nB,MPMCQueue* qs,int nQ);
 __global__ void codata_gm_pop_kernel(const float4* vel, ParticleDeviceDataOpt dd, float* nx,float* ny,float* nz,int* na);
+__global__ void codata_gm_pop_kernel_fp16(const Half4* vel_half, ParticleDeviceDataOpt dd, float* nx,float* ny,float* nz,int* na);
 __global__ void codata_surface_simple_kernel(cudaSurfaceObject_t surf, ParticleDeviceDataOpt dd,float* nx,float* ny,float* nz,int* na);
 // float3 12B + private queue kernels (codata_float3q.inc)
 __device__ bool private_enqueue(PrivateQueue* q,int val);
@@ -168,6 +173,15 @@ uint32_t mortonForPlume_host(float x,float y,float z,int nbx,int nby,int nbz,int
 void codata_morton_sort_host(const float* sx,const float* sy,const float* sz,int N,const int nb[3],const int bs[3],const int dims[3],int ndim, std::vector<float>& out_x, std::vector<float>& out_y, std::vector<float>& out_z);
 bool codata_morton_should_enable_auto(const float* sx,const float* sy,const float* sz,int N,int steps,const int nb[3],const int bs[3],const int dims[3],int ndim, int* nocc_est_out=nullptr, double* rho_est_out=nullptr);
 std::string codata_morton_auto_log(const float* sx,const float* sy,const float* sz,int N,int steps,const int nb[3],const int bs[3],const int dims[3],int ndim);
+// warp-aggregated MPMC enqueue variant
+void codata_set_warpagg(bool on);
+bool codata_get_warpagg();
+double codata_opt_timed_kernel_warpagg(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc);
+double codata_opt_timed_kernel_only_warpagg(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc);
+// FP16 mixed lerp variant
+void codata_convert_float4_to_half4(const float4* src, Half4* dst, size_t n);
+double codata_gm_pop_timed_kernel_fp16(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int warm,int rep,double& rho,int& nbt,int& nocc, double* max_err_out=nullptr);
+double codata_opt_timed_kernel_only_fp16(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],bool use_dual,int warm,int rep,double& rho,int& nbt,int& nocc, double* max_err_out=nullptr);
 // morton-aware timed variants (branch inside)
 double codata_opt_timed_morton(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int morton_mode,int warm,int rep,double& rho,int& nbt,int& nocc);
 double codata_opt_timed_morton_graph(const float4* hv,const int dims[3],int ndim,const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ,const int nb[3],const int bs[3],int morton_mode,int warm,int rep,double& rho,int& nbt,int& nocc);

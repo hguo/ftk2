@@ -77,7 +77,7 @@ target_include_directories(ftk2 PUBLIC
 target_link_libraries(ftk2 PUBLIC ndarray::ndarray OpenMP::OpenMP_CXX yaml-cpp::yaml-cpp)
 if(FTK_ENABLE_MPI AND MPI_FOUND)
     target_link_libraries(ftk2 PUBLIC MPI::MPI_CXX)
-    target_compile_definitions(ftk2 PUBLIC FTK_HAVE_MPI=1)
+    target_compile_definitions(ftk2 PUBLIC FTK_HAVE_MPI=1 NDARRAY_HAVE_MPI=1)
 endif()
 
 # Numeric kernels (CUDA-accelerated unstructured gradient, etc.)

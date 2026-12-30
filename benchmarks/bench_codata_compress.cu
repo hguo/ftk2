@@ -25,14 +25,14 @@ using namespace ftk2;
 
 static double med(std::vector<double> v){ if(v.empty()) return 0; std::sort(v.begin(),v.end()); size_t n=v.size(); if(n%2==1) return v[n/2]; return 0.5*(v[n/2-1]+v[n/2]); }
 
-// Half4 struct 8B
-struct Half4 { __half x,y,z,w; };
+// BenchHalf4 struct 8B
+struct BenchHalf4 { __half x,y,z,w; };
 
 // Quantized 4x: uchar4 4B per vertex (8 bits per component, 4x vs float4 16B)
 struct Q4 { unsigned char x,y,z,w; };
 
 // Host conversion helpers
-static void convert_float4_to_half4(const std::vector<float4>& src, std::vector<Half4>& dst){
+static void convert_float4_to_half4(const std::vector<float4>& src, std::vector<BenchHalf4>& dst){
   dst.resize(src.size());
   for(size_t i=0;i<src.size();++i){
     dst[i].x = __float2half(src[i].x);
@@ -82,7 +82,7 @@ static void cpu_trilinear_float4(const std::vector<float4>& vel, const int dims[
     vout[c]=a0*(1-fz)+a1*fz;
   }
 }
-static void cpu_trilinear_half4(const std::vector<Half4>& vel, const int dims[3], const float pos[3], float vout[3]){
+static void cpu_trilinear_half4(const std::vector<BenchHalf4>& vel, const int dims[3], const float pos[3], float vout[3]){
   int nx=dims[0],ny=dims[1],nz=dims[2];
   float x=std::clamp(pos[0],0.f,float(nx-1)-1e-6f), y=std::clamp(pos[1],0.f,float(ny-1)-1e-6f), z=std::clamp(pos[2],0.f,float(nz-1)-1e-6f);
   int ix=(int)floorf(x), iy=(int)floorf(y), iz=(int)floorf(z);
@@ -90,7 +90,7 @@ static void cpu_trilinear_half4(const std::vector<Half4>& vel, const int dims[3]
   float fx=x-ix, fy=y-iy, fz=z-iz;
   auto idx=[&](int dx,int dy,int dz){return (ix+dx)+nx*((iy+dy)+ny*(iz+dz));};
   auto toF=[&](__half h){return __half2float(h);};
-  Half4 c000=vel[idx(0,0,0)],c100=vel[idx(1,0,0)],c010=vel[idx(0,1,0)],c110=vel[idx(1,1,0)],c001=vel[idx(0,0,1)],c101=vel[idx(1,0,1)],c011=vel[idx(0,1,1)],c111=vel[idx(1,1,1)];
+  BenchHalf4 c000=vel[idx(0,0,0)],c100=vel[idx(1,0,0)],c010=vel[idx(0,1,0)],c110=vel[idx(1,1,0)],c001=vel[idx(0,0,1)],c101=vel[idx(1,0,1)],c011=vel[idx(0,1,1)],c111=vel[idx(1,1,1)];
   for(int c=0;c<3;++c){
     float a000=(c==0?toF(c000.x):(c==1?toF(c000.y):toF(c000.z)));
     float a100=(c==0?toF(c100.x):(c==1?toF(c100.y):toF(c100.z)));
@@ -138,11 +138,11 @@ __device__ inline float clamp_f_c(float v,float lo,float hi){ return v<lo?lo:(v>
 __device__ inline int clamp_i_c(int v,int lo,int hi){ return v<lo?lo:(v>hi?hi:v); }
 __device__ inline bool inside_regular_c(const float p[3],const int dims[3],int ndim){ for(int d=0;d<ndim;++d) if(p[d]<0.f||p[d]>float(dims[d]-1)) return false; return true; }
 
-__device__ inline void trilinear_half4_global(const Half4* vel,const int dims[3],const float pos[3],float vout[3],int ndim){
+__device__ inline void trilinear_half4_global(const BenchHalf4* vel,const int dims[3],const float pos[3],float vout[3],int ndim){
   if(ndim==2){
-    int nx=dims[0],ny=dims[1]; float x=clamp_f_c(pos[0],0.f,float(nx-1)-1e-6f),y=clamp_f_c(pos[1],0.f,float(ny-1)-1e-6f); int ix=(int)floorf(x),iy=(int)floorf(y); ix=clamp_i_c(ix,0,nx-2); iy=clamp_i_c(iy,0,ny-2); float fx=x-ix,fy=y-iy; auto idx=[&](int dx,int dy)->int{return (ix+dx)+nx*(iy+dy);}; Half4 f00=vel[idx(0,0)],f10=vel[idx(1,0)],f01=vel[idx(0,1)],f11=vel[idx(1,1)]; float v00=__half2float(f00.x),v10=__half2float(f10.x),v01=__half2float(f01.x),v11=__half2float(f11.x); float v0=v00*(1-fx)+v10*fx,v1=v01*(1-fx)+v11*fx; vout[0]=v0*(1-fy)+v1*fy; v00=__half2float(f00.y);v10=__half2float(f10.y);v01=__half2float(f01.y);v11=__half2float(f11.y); v0=v00*(1-fx)+v10*fx;v1=v01*(1-fx)+v11*fx; vout[1]=v0*(1-fy)+v1*fy; vout[2]=0.f;
+    int nx=dims[0],ny=dims[1]; float x=clamp_f_c(pos[0],0.f,float(nx-1)-1e-6f),y=clamp_f_c(pos[1],0.f,float(ny-1)-1e-6f); int ix=(int)floorf(x),iy=(int)floorf(y); ix=clamp_i_c(ix,0,nx-2); iy=clamp_i_c(iy,0,ny-2); float fx=x-ix,fy=y-iy; auto idx=[&](int dx,int dy)->int{return (ix+dx)+nx*(iy+dy);}; BenchHalf4 f00=vel[idx(0,0)],f10=vel[idx(1,0)],f01=vel[idx(0,1)],f11=vel[idx(1,1)]; float v00=__half2float(f00.x),v10=__half2float(f10.x),v01=__half2float(f01.x),v11=__half2float(f11.x); float v0=v00*(1-fx)+v10*fx,v1=v01*(1-fx)+v11*fx; vout[0]=v0*(1-fy)+v1*fy; v00=__half2float(f00.y);v10=__half2float(f10.y);v01=__half2float(f01.y);v11=__half2float(f11.y); v0=v00*(1-fx)+v10*fx;v1=v01*(1-fx)+v11*fx; vout[1]=v0*(1-fy)+v1*fy; vout[2]=0.f;
   } else {
-    int nx=dims[0],ny=dims[1],nz=dims[2]; float x=clamp_f_c(pos[0],0.f,float(nx-1)-1e-6f),y=clamp_f_c(pos[1],0.f,float(ny-1)-1e-6f),z=clamp_f_c(pos[2],0.f,float(nz-1)-1e-6f); int ix=(int)floorf(x),iy=(int)floorf(y),iz=(int)floorf(z); ix=clamp_i_c(ix,0,nx-2);iy=clamp_i_c(iy,0,ny-2);iz=clamp_i_c(iz,0,nz-2); float fx=x-ix,fy=y-iy,fz=z-iz; auto idx=[&](int dx,int dy,int dz)->int{return (ix+dx)+nx*((iy+dy)+ny*(iz+dz));}; Half4 c000=vel[idx(0,0,0)],c100=vel[idx(1,0,0)],c010=vel[idx(0,1,0)],c110=vel[idx(1,1,0)],c001=vel[idx(0,0,1)],c101=vel[idx(1,0,1)],c011=vel[idx(0,1,1)],c111=vel[idx(1,1,1)];
+    int nx=dims[0],ny=dims[1],nz=dims[2]; float x=clamp_f_c(pos[0],0.f,float(nx-1)-1e-6f),y=clamp_f_c(pos[1],0.f,float(ny-1)-1e-6f),z=clamp_f_c(pos[2],0.f,float(nz-1)-1e-6f); int ix=(int)floorf(x),iy=(int)floorf(y),iz=(int)floorf(z); ix=clamp_i_c(ix,0,nx-2);iy=clamp_i_c(iy,0,ny-2);iz=clamp_i_c(iz,0,nz-2); float fx=x-ix,fy=y-iy,fz=z-iz; auto idx=[&](int dx,int dy,int dz)->int{return (ix+dx)+nx*((iy+dy)+ny*(iz+dz));}; BenchHalf4 c000=vel[idx(0,0,0)],c100=vel[idx(1,0,0)],c010=vel[idx(0,1,0)],c110=vel[idx(1,1,0)],c001=vel[idx(0,0,1)],c101=vel[idx(1,0,1)],c011=vel[idx(0,1,1)],c111=vel[idx(1,1,1)];
     float a000=__half2float(c000.x),a100=__half2float(c100.x),a010=__half2float(c010.x),a110=__half2float(c110.x),a001=__half2float(c001.x),a101=__half2float(c101.x),a011=__half2float(c011.x),a111=__half2float(c111.x); float a00=a000*(1-fx)+a100*fx,a01=a001*(1-fx)+a101*fx; float a10=a010*(1-fx)+a110*fx,a11=a011*(1-fx)+a111*fx; float a0=a00*(1-fy)+a10*fy,a1=a01*(1-fy)+a11*fy; vout[0]=a0*(1-fz)+a1*fz;
     a000=__half2float(c000.y);a100=__half2float(c100.y);a010=__half2float(c010.y);a110=__half2float(c110.y);a001=__half2float(c001.y);a101=__half2float(c101.y);a011=__half2float(c011.y);a111=__half2float(c111.y); a00=a000*(1-fx)+a100*fx,a01=a001*(1-fx)+a101*fx; a10=a010*(1-fx)+a110*fx,a11=a011*(1-fx)+a111*fx; a0=a00*(1-fy)+a10*fy,a1=a01*(1-fy)+a11*fy; vout[1]=a0*(1-fz)+a1*fz;
     a000=__half2float(c000.z);a100=__half2float(c100.z);a010=__half2float(c010.z);a110=__half2float(c110.z);a001=__half2float(c001.z);a101=__half2float(c101.z);a011=__half2float(c011.z);a111=__half2float(c111.z); a00=a000*(1-fx)+a100*fx,a01=a001*(1-fx)+a101*fx; a10=a010*(1-fx)+a110*fx,a11=a011*(1-fx)+a111*fx; a0=a00*(1-fy)+a10*fy,a1=a01*(1-fy)+a11*fy; vout[2]=a0*(1-fz)+a1*fz;
@@ -162,7 +162,7 @@ __device__ inline void trilinear_q4_global(const Q4* vel,const int dims[3],const
 }
 
 // GM-POP kernels for each scheme
-__global__ void gm_pop_half_kernel(const Half4* vel, ParticleDeviceDataOpt dd, float* nx,float* ny,float* nz,int* na){
+__global__ void gm_pop_half_kernel(const BenchHalf4* vel, ParticleDeviceDataOpt dd, float* nx,float* ny,float* nz,int* na){
   int pid=blockIdx.x*blockDim.x+threadIdx.x; if(pid>=dd.n_particles) return; if(!dd.alive[pid]){ if(na) na[pid]=0; return; }
   float pos[3]={dd.pos_x[pid],dd.pos_y[pid],0.f}; if(dd.ndim==3 && dd.pos_z) pos[2]=dd.pos_z[pid];
   if(!inside_regular_c(pos,dd.dims,dd.ndim)){ if(na) na[pid]=0; return; }
@@ -231,10 +231,10 @@ double timed_gm_fp32(const float4* hv, const int dims[3], int ndim, const float*
   if(h2d_inclusive && !h2ds.empty()) h2d_ms_out = med(h2ds); else h2d_ms_out = 0;
   return med(times);
 }
-double timed_gm_fp16(const Half4* hv, const int dims[3], int ndim, const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ, const int nb[3],const int bs[3], int warm,int rep, double& rho,int& nocc, bool h2d_inclusive, double& h2d_ms_out){
+double timed_gm_fp16(const BenchHalf4* hv, const int dims[3], int ndim, const float* sx,const float* sy,const float* sz,int N,float dt,int steps,int integ, const int nb[3],const int bs[3], int warm,int rep, double& rho,int& nocc, bool h2d_inclusive, double& h2d_ms_out){
   { std::set<int> s; for(int i=0;i<N;++i){ int ix=std::clamp((int)floorf(sx[i]),0,dims[0]-1); int iy=std::clamp((int)floorf(sy[i]),0,dims[1]-1); int iz=ndim==3?std::clamp((int)floorf(sz?sz[i]:0),0,dims[2]-1):0; int bx=std::min(ix/bs[0],nb[0]-1); int by=std::min(iy/bs[1],nb[1]-1); int bz=ndim==3?std::min(iz/bs[2],nb[2]-1):0; int bid=bx+nb[0]*(by+nb[1]*bz); s.insert(bid);} nocc=(int)s.size(); rho=nocc? double(N)/nocc:0; }
   size_t nverts=(size_t)dims[0]*dims[1]*(ndim==3?dims[2]:1);
-  Half4* d_vel=nullptr; cudaMalloc(&d_vel,nverts*sizeof(Half4));
+  BenchHalf4* d_vel=nullptr; cudaMalloc(&d_vel,nverts*sizeof(BenchHalf4));
   float *d_px=nullptr,*d_py=nullptr,*d_pz=nullptr,*d_nx=nullptr,*d_ny=nullptr,*d_nz=nullptr; int *d_alive=nullptr,*d_nalive=nullptr;
   cudaMalloc(&d_px,N*sizeof(float)); cudaMalloc(&d_py,N*sizeof(float)); if(ndim==3) cudaMalloc(&d_pz,N*sizeof(float));
   cudaMalloc(&d_nx,N*sizeof(float)); cudaMalloc(&d_ny,N*sizeof(float)); if(ndim==3) cudaMalloc(&d_nz,N*sizeof(float));
@@ -247,14 +247,14 @@ double timed_gm_fp16(const Half4* hv, const int dims[3], int ndim, const float* 
     float h2d_ms=0;
     if(h2d_inclusive){
       cudaEventRecord(h0);
-      cudaMemcpy(d_vel,hv,nverts*sizeof(Half4),cudaMemcpyHostToDevice);
+      cudaMemcpy(d_vel,hv,nverts*sizeof(BenchHalf4),cudaMemcpyHostToDevice);
       cudaMemcpy(d_px,h_px.data(),N*sizeof(float),cudaMemcpyHostToDevice);
       cudaMemcpy(d_py,h_py.data(),N*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&d_pz) cudaMemcpy(d_pz,h_pz.data(),N*sizeof(float),cudaMemcpyHostToDevice);
       std::vector<int> ha(N,1); cudaMemcpy(d_alive,ha.data(),N*sizeof(int),cudaMemcpyHostToDevice);
       cudaEventRecord(h1); cudaEventSynchronize(h1); cudaEventElapsedTime(&h2d_ms,h0,h1);
       cudaEventRecord(s);
     } else {
-      cudaMemcpy(d_vel,hv,nverts*sizeof(Half4),cudaMemcpyHostToDevice);
+      cudaMemcpy(d_vel,hv,nverts*sizeof(BenchHalf4),cudaMemcpyHostToDevice);
       cudaMemcpy(d_px,h_px.data(),N*sizeof(float),cudaMemcpyHostToDevice);
       cudaMemcpy(d_py,h_py.data(),N*sizeof(float),cudaMemcpyHostToDevice); if(ndim==3&&d_pz) cudaMemcpy(d_pz,h_pz.data(),N*sizeof(float),cudaMemcpyHostToDevice);
       std::vector<int> ha(N,1); cudaMemcpy(d_alive,ha.data(),N*sizeof(int),cudaMemcpyHostToDevice);
@@ -350,14 +350,14 @@ int main(int argc,char* argv[]){
   std::cout<<"[test] N="<<N<<" steps="<<steps<<" "<<integ<<" dt=0.05 warmup"<<warm<<" median"<<rep<<" h2d="<<(h2d?"inclusive":"kernel-only")<<"\n";
 
   // Build compressed fields
-  std::vector<Half4> h_half; convert_float4_to_half4(field.vel_uvw, h_half);
+  std::vector<BenchHalf4> h_half; convert_float4_to_half4(field.vel_uvw, h_half);
   // for q4, determine vmin/vmax from field
   float vmin=1e9f, vmax=-1e9f;
   for(auto &f: field.vel_uvw){ vmin = std::min({vmin, f.x, f.y, f.z}); vmax = std::max({vmax, f.x, f.y, f.z}); }
   // expand slightly
   vmin -= 0.5f; vmax += 0.5f;
   std::vector<Q4> h_q4; convert_float4_to_q4(field.vel_uvw, h_q4, vmin, vmax);
-  std::cout<<"[compress] float4 130MB -> half4 "<<h_half.size()*sizeof(Half4)/1e6<<" MB (2x), q4 "<<h_q4.size()*sizeof(Q4)/1e6<<" MB (4x) vmin="<<vmin<<" vmax="<<vmax<<"\n";
+  std::cout<<"[compress] float4 130MB -> half4 "<<h_half.size()*sizeof(BenchHalf4)/1e6<<" MB (2x), q4 "<<h_q4.size()*sizeof(Q4)/1e6<<" MB (4x) vmin="<<vmin<<" vmax="<<vmax<<"\n";
 
   // seeds
   std::mt19937 rng(42); std::uniform_real_distribution<double> dx(0.30,0.45), dy(0.30,0.45), dz(0.10,0.15);
