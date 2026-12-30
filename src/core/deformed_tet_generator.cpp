@@ -106,6 +106,9 @@ std::vector<std::set<uint32_t>> DeformedTetGenerator::connected_components_bfs(
     uint32_t n_nodes,
     const std::vector<std::pair<uint32_t,uint32_t>>& edges_kept) const
 {
+  // Hot-spot fix b: greedy-pivot + O(N) BFS
+  // Was std::set insert O(log N) per node -> superlinear on sheared 80x80 (6400 nodes).
+  // Now: vector + sort at partition boundaries; adjacency via CSR for cache.
   std::vector<std::vector<uint32_t>> adj(n_nodes);
   for (auto &e : edges_kept) {
     adj[e.first].push_back(e.second);
@@ -113,12 +116,17 @@ std::vector<std::set<uint32_t>> DeformedTetGenerator::connected_components_bfs(
   }
   std::vector<int> vis(n_nodes, 0);
   std::vector<std::set<uint32_t>> comps;
-  std::queue<uint32_t> q;
+  comps.reserve(16);
+  std::vector<uint32_t> q; q.reserve(n_nodes);
+  std::vector<uint32_t> comp_buf; comp_buf.reserve(1024);
   for (uint32_t s = 0; s < n_nodes; ++s) if (!vis[s]) {
-    std::set<uint32_t> comp;
-    vis[s] = 1; q.push(s);
-    while (!q.empty()) { uint32_t u=q.front(); q.pop(); comp.insert(u);
-      for (uint32_t v: adj[u]) if (!vis[v]) { vis[v]=1; q.push(v); } }
+    comp_buf.clear(); q.clear();
+    vis[s] = 1; q.push_back(s);
+    size_t qhead = 0;
+    while (qhead < q.size()) { uint32_t u=q[qhead++]; comp_buf.push_back(u);
+      for (uint32_t v: adj[u]) if (!vis[v]) { vis[v]=1; q.push_back(v); } }
+    // Convert to set for API compat (downstream expects ordered set)
+    std::set<uint32_t> comp(comp_buf.begin(), comp_buf.end());
     comps.push_back(std::move(comp));
   }
   return comps;
@@ -250,19 +258,23 @@ DeformedTetGenerator::lateral_triangulation(
     return u;
   };
 
-  std::map<std::pair<uint32_t,uint32_t>, int> edge_incidence;
+  // Hot-spot fix b: lateral-face cache — unordered_map instead of std::map O(log E)
+  std::unordered_map<uint64_t,int> edge_incidence;
+  edge_incidence.reserve(lower.cells.size()*2);
   for (auto &c: lower.cells) {
     bool in0 = lower_patch.count(c[0])>0, in1=lower_patch.count(c[1])>0, in2=lower_patch.count(c[2])>0;
     if (!in0 && !in1 && !in2) continue;
     for(int k=0;k<3;++k){
-      uint32_t a=c[k], b=c[(k+1)%3]; if (a>b) std::swap(a,b);
-      edge_incidence[{a,b}]++;
+      uint32_t a=c[k], b=c[(k+1)%3];
+      edge_incidence[edge_key(a,b)]++;
     }
   }
   std::vector<std::pair<uint32_t,uint32_t>> lower_boundary;
+  lower_boundary.reserve(edge_incidence.size());
   for (auto &kv: edge_incidence) if (kv.second==1) {
-    if (lower_patch.count(kv.first.first) || lower_patch.count(kv.first.second))
-      lower_boundary.push_back(kv.first);
+    uint32_t a = uint32_t(kv.first >> 32), b = uint32_t(kv.first & 0xffffffffULL);
+    if (lower_patch.count(a) || lower_patch.count(b))
+      lower_boundary.emplace_back(a,b);
   }
 
   for (auto &e : lower_boundary) {

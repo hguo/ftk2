@@ -75,7 +75,10 @@ void SimplicialEngine<T, PredicateType, IDType>::feed(std::shared_ptr<Mesh> slab
         all_extracted_elements_.insert(all_extracted_elements_.end(),
                                        elements.begin(), elements.end());
     } else {
-        std::sort(elements.begin(), elements.end(), [](const FeatureElement& a, const FeatureElement& b) { return a.simplex < b.simplex; });
+        // Use flat hash: no sort needed for dedup — unordered_map handles it
+        active_nodes_.reserve(elements.size()*2);
+        node_elements_.reserve(elements.size()*2);
+        node_id_to_simplex_.reserve(elements.size()*2);
         for (const auto& el : elements) {
             if (active_nodes_.find(el.simplex) == active_nodes_.end()) {
                 uint64_t node_id = uf_.add();

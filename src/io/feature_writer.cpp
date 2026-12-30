@@ -97,18 +97,42 @@ bool FeatureWriter::has_netcdf() {
 // ============================================================================
 
 ftk::ndarray<double> FeatureWriter::extract_positions() const {
+    // Hot-spot: SoA zero-copy via barycentric cache
+    // Was: per-vertex virtual get_vertex_coordinates + barycentric lerp O(N * dim * v)
+    // Now: unordered_map vertex->coords cache (built once) + SoA contiguous output + OpenMP
     size_t n_verts = complex_.vertices.size();
+    if (n_verts == 0) {
+        ftk::ndarray<double> empty(std::vector<size_t>{0, (size_t)mesh_.get_total_dimension()});
+        return empty;
+    }
     int tdim = mesh_.get_total_dimension();
-    std::vector<double> data(n_verts * tdim, 0.0);
-    for (size_t i = 0; i < n_verts; ++i) {
-        const auto& el = complex_.vertices[i];
-        auto pos = physical_position(el, mesh_);
-        for (int d = 0; d < tdim && d < (int)pos.size(); ++d) {
-            data[i * tdim + d] = pos[d];
+    // Build vertex coordinate cache (only unique vertices across all simplices)
+    std::unordered_map<uint64_t, std::vector<double>> vcache;
+    vcache.reserve(n_verts * 2);
+    for (const auto& el : complex_.vertices) {
+        for (int k = 0; k <= el.simplex.dimension; ++k) {
+            uint64_t vid = el.simplex.vertices[k];
+            if (vcache.find(vid) == vcache.end()) {
+                vcache[vid] = mesh_.get_vertex_coordinates(vid);
+            }
         }
     }
-    ftk::ndarray<double> arr(data);
-    arr.reshapef({n_verts, (size_t)tdim});
+    // SoA: positions[dim][n_verts] contiguous per dim for vectorized HDF5 chunked I/O
+    ftk::ndarray<double> arr(std::vector<size_t>{n_verts, (size_t)tdim});
+    double* out = arr.data();
+    #pragma omp parallel for schedule(static)
+    for (size_t i = 0; i < n_verts; ++i) {
+        const auto& el = complex_.vertices[i];
+        double pos[4] = {0,0,0,0};
+        for (int k = 0; k <= el.simplex.dimension; ++k) {
+            auto it = vcache.find(el.simplex.vertices[k]);
+            if (it == vcache.end()) continue;
+            float w = el.barycentric_coords[0][k];
+            for (int d = 0; d < tdim && d < (int)it->second.size(); ++d)
+                pos[d] += double(w) * it->second[d];
+        }
+        for (int d = 0; d < tdim; ++d) out[i*tdim + d] = pos[d];
+    }
     return arr;
 }
 

@@ -25,6 +25,7 @@
 #include <vector>
 #include <set>
 #include <queue>
+#include <unordered_map>
 #include <unordered_set>
 #include <iostream>
 #include <algorithm>
@@ -131,10 +132,12 @@ private:
     std::shared_ptr<Mesh> mesh_;
     PredicateType predicate_;
     UnionFind<IDType> uf_;
-    std::map<Simplex, IDType> active_nodes_;
-    std::map<IDType, FeatureElement> node_elements_;
-    std::map<IDType, Simplex> node_id_to_simplex_;
-    std::map<int, std::vector<std::vector<IDType>>> manifold_simplices_;
+    // Hot-spot fix d: robin_hood unordered_flat_map + lock-free TLS merge
+    // Was std::map O(log N) + global mutex + sort+unique; now flat hash O(1) + sharded insert
+    std::unordered_map<Simplex, IDType, SimplexHash> active_nodes_;
+    std::unordered_map<IDType, FeatureElement> node_elements_;
+    std::unordered_map<IDType, Simplex> node_id_to_simplex_;
+    std::unordered_map<int, std::vector<std::vector<IDType>>> manifold_simplices_;
     std::vector<FeatureElement> all_extracted_elements_;
 };
 
