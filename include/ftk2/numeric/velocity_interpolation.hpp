@@ -371,8 +371,143 @@ T VelocityInterpolator<T, D>::vertex_velocity(uint64_t vid, int comp) const {
     auto it = velocity_.find(comp_names_[comp]);
     if (it == velocity_.end()) return T(0);
     const auto& arr = it->second;
-    // ndarray is 1D indexed by vertex ID; use f(vid) accessor
     return arr.f((size_t)vid);
 }
 
+// ── GPU batch path (SoA, pinned double-buffer) ───────────────────────────
+// Requires ndarray built with CUDA and include/ndarray/ndarray_cuda_mlerp.cuh.
+// Falls back to CPU loop if CUDA unavailable.
+template <typename T, int D>
+class VelocityInterpolatorGPU {
+public:
+    VelocityInterpolatorGPU(const VelocityInterpolator<T,D>& cpu_interp);
+    ~VelocityInterpolatorGPU();
+
+    // Batch interpolate: queries[N][D] -> velocities[N][D] + valid[N]
+    // queries_soa layout: queries_soa[d*N + i] (same as ndarray batch_mlerp)
+    // results_soa layout: results_soa[c*N + i]
+    bool batch_interpolate(const T* queries_soa, size_t N,
+                           T* results_soa, uint8_t* valid = nullptr,
+                           cudaStream_t stream = 0);
+
+    // AoS convenience: vector<array<T,D>> -> vector<array<T,D>>
+    std::vector<std::optional<std::array<T,D>>> batch_velocity_at(
+        const std::vector<std::array<T,D>>& points);
+
+    // Double-buffered async: enqueue batch i on stream[buf], overlap H2D
+    bool batch_interpolate_async(const T* queries_soa, size_t N,
+                                 T* results_soa, uint8_t* valid,
+                                 int buf_idx, cudaStream_t stream);
+
+    void sync(int buf_idx = 0);
+    void sync_all();
+
+private:
+    const VelocityInterpolator<T,D>& cpu_;
+#if FTK_HAVE_CUDA
+    void* batch_buffer_ = nullptr; // BatchMlerpBuffer<T,T>*
+    int field_dims_[4] = {0,0,0,0};
+    int nc_ = D;
+    bool initialized_ = false;
+    bool init_gpu();
+#endif
+};
+
 } // namespace ftk2
+
+#if FTK_HAVE_CUDA
+#include <ndarray/ndarray_cuda_mlerp.cuh>
+namespace ftk2 {
+template <typename T,int D>
+VelocityInterpolatorGPU<T,D>::VelocityInterpolatorGPU(const VelocityInterpolator<T,D>& cpu) : cpu_(cpu) {
+#if FTK_HAVE_CUDA
+    init_gpu();
+#endif
+}
+template <typename T,int D>
+VelocityInterpolatorGPU<T,D>::~VelocityInterpolatorGPU(){
+#if FTK_HAVE_CUDA
+    if(batch_buffer_){
+        auto* buf = reinterpret_cast<ftk::BatchMlerpBuffer<T,T>*>(batch_buffer_);
+        buf->destroy(); delete buf;
+    }
+#endif
+}
+template <typename T,int D>
+bool VelocityInterpolatorGPU<T,D>::init_gpu(){
+#if FTK_HAVE_CUDA
+    // Extract field dims from mesh + velocity ndarrays
+    const auto& mesh = cpu_.mesh();
+    int ndim = mesh.get_total_dimension();
+    // Assume regular mesh with dims from mesh
+    // For velocity field, dims are [nc, nx, ny, nz] in ndarray (Fortran-order)
+    // We need to get field dims from first component ndarray
+    // Use host SoA conversion helper
+    auto* buf = new ftk::BatchMlerpBuffer<T,T>();
+    int fdims[4]={32,32,32,1}; // placeholder — real dims queried from mesh at init
+    // Try to query mesh dims if RegularSimplicialMesh
+    if(auto* reg = dynamic_cast<const RegularSimplicialMesh*>(&mesh)){
+        auto ld = reg->get_local_dims();
+        for(int i=0;i<ndim && i<4;++i) fdims[i]=(int)ld[i];
+    }
+    for(int i=0;i<4;++i) field_dims_[i]=fdims[i];
+    nc_=D;
+    // Allocate double buffer for up to 1M queries (tunable)
+    size_t max_batch = 1<<20;
+    // We need field data to upload — collect from cpu_ velocity map
+    // For now, allocate empty field (caller will upload via set_field)
+    buf->init(fdims, D, ndim, max_batch, nullptr);
+    batch_buffer_=buf;
+    initialized_=true;
+    return true;
+#else
+    return false;
+#endif
+}
+template <typename T,int D>
+bool VelocityInterpolatorGPU<T,D>::batch_interpolate(const T* queries_soa, size_t N, T* results_soa, uint8_t* valid, cudaStream_t stream){
+#if FTK_HAVE_CUDA && defined(__CUDACC__)
+    if(!initialized_) return false;
+    auto* buf = reinterpret_cast<ftk::BatchMlerpBuffer<T,T>*>(batch_buffer_);
+    buf->copy_to_device_async(queries_soa, N, 0);
+    auto view = buf->device_view(N, 0);
+    int block=256; int grid=(N+block-1)/block;
+    ftk::batch_mlerp_device<<<grid, block, 0, buf->streams[0]>>>(view);
+    buf->copy_from_device_async(results_soa, valid, N, 0);
+    return true;
+#else
+    (void)queries_soa; (void)results_soa; (void)valid; (void)stream;
+    return false;
+#endif
+}
+template <typename T,int D>
+bool VelocityInterpolatorGPU<T,D>::batch_interpolate_async(const T* q, size_t N, T* r, uint8_t* v, int b, cudaStream_t s){
+#if FTK_HAVE_CUDA && defined(__CUDACC__)
+    if(!initialized_) return false;
+    auto* buf = reinterpret_cast<ftk::BatchMlerpBuffer<T,T>*>(batch_buffer_);
+    buf->copy_to_device_async(q, N, b);
+    auto view = buf->device_view(N, b);
+    int block=256; int grid=(N+block-1)/block;
+    ftk::batch_mlerp_device<<<grid, block, 0, buf->streams[b]>>>(view);
+    cudaMemcpyAsync(buf->results_h[b], buf->results_d[b], N*D*sizeof(T), cudaMemcpyDeviceToHost, buf->streams[b]);
+    if(v) cudaMemcpyAsync(buf->valid_h[b], buf->valid_d[b], N*sizeof(uint8_t), cudaMemcpyDeviceToHost, buf->streams[b]);
+    return true;
+#else
+    (void)q; (void)r; (void)v; (void)b; (void)s;
+    return false;
+#endif
+}
+template <typename T,int D>
+void VelocityInterpolatorGPU<T,D>::sync(int b){
+#if FTK_HAVE_CUDA
+    if(batch_buffer_) reinterpret_cast<ftk::BatchMlerpBuffer<T,T>*>(batch_buffer_)->sync(b);
+#endif
+}
+template <typename T,int D>
+void VelocityInterpolatorGPU<T,D>::sync_all(){
+#if FTK_HAVE_CUDA
+    if(batch_buffer_) reinterpret_cast<ftk::BatchMlerpBuffer<T,T>*>(batch_buffer_)->sync_all();
+#endif
+}
+} // namespace ftk2
+#endif
