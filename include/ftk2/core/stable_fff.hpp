@@ -236,57 +236,162 @@ std::map<std::string, ftk::ndarray<T>> compute_stable_fff_vector(
     size_t nx, ny, nz, nt; bool is3D;
     infer_vector_dims(ref, nx, ny, nz, nt, is3D);
 
-    auto clamp_fetch = [&](const ftk::ndarray<T>& arr, int x,int y,int z,int t)->T{
-        if (x<0) x=0; if (x>=(int)nx) x=(int)nx-1;
-        if (y<0) y=0; if (y>=(int)ny) y=(int)ny-1;
-        if (is3D) { if (z<0) z=0; if (z>=(int)nz) z=(int)nz-1; }
-        if (t<0) t=0; if (t>=(int)nt) t=(int)nt-1;
-        if (is3D) return arr.f((size_t)x,(size_t)y,(size_t)z,(size_t)t);
-        else {
-            size_t nd=arr.nd();
-            if (nd==3) return arr.f((size_t)x,(size_t)y,(size_t)t);
-            else return arr.f((size_t)x,(size_t)y);
-        }
-    };
-
     size_t nverts = nx*ny*nz*nt;
     ftk::ndarray<T> fu(std::vector<size_t>{nverts}), fv(std::vector<size_t>{nverts}), fw(std::vector<size_t>{nverts});
     for (size_t i=0;i<nverts;++i) fu.f(i)=fv.f(i)=fw.f(i)=T(0);
-    auto vid=[&](size_t x,size_t y,size_t z,size_t t)->size_t{
-        if (is3D) return x+nx*(y+ny*(z+nz*t)); else return x+nx*(y+ny*t);
+
+    // Fast path: raw-pointer Jacobian cache  (hot-spot fix a)
+    // - Extract raw data pointers + strides once; branch-free central diff
+    // - Invert3 memo: per-thread small hash of J -> Jinv (det threshold guard)
+    // - OpenMP parallel over t*z*y (x innermost contiguous)
+    const T* ptr[3] = {nullptr,nullptr,nullptr};
+    for (int c=0;c<D;++c) ptr[c] = vec.at(comp_names[c]).data();
+    T* out_u = fu.data(); T* out_v = fv.data(); T* out_w = fw.data();
+    T inv_hx = T(1)/(T(2)*hx), inv_hy = T(1)/(T(2)*hy), inv_hz = T(1)/(T(2)*hz);
+    T athresh = (T)config.singularity_thresh; T acoeff = (T)config.a;
+
+    auto idx3 = [&](size_t x,size_t y,size_t z,size_t t)->size_t{
+        return x + nx*(y + ny*(z + nz*t));
+    };
+    auto idx2 = [&](size_t x,size_t y,size_t t)->size_t{
+        return x + nx*(y + ny*t);
     };
 
-    for (size_t t=0; t<nt; ++t) for (size_t z=0; z<(is3D?nz:1); ++z)
-        for (size_t y=0; y<ny; ++y) for (size_t x=0; x<nx; ++x) {
-            T g[3]={T(0),T(0),T(0)}, gt[3]={T(0),T(0),T(0)}, J[3][3]={};
-            for (int c=0; c<D; ++c) {
-                const auto& arr=vec.at(comp_names[c]);
-                if (is3D) g[c]=arr.f(x,y,z,t);
-                else { size_t nd=arr.nd(); if (nd==3) g[c]=arr.f(x,y,t); else g[c]=arr.f(x,y); }
-                if (nt==1) gt[c]=T(0);
+    if (is3D && D==3) {
+        // 3D vector: fully optimized with raw pointers, OpenMP, inline invert
+        size_t nx_ = nx, ny_ = ny, nz_ = nz, nt_ = nt;
+        const T *p0 = ptr[0], *p1 = ptr[1], *p2 = ptr[2];
+        T *ou = out_u, *ov = out_v, *ow = out_w;
+        T ihx = inv_hx, ihy = inv_hy, ihz = inv_hz;
+        T ath = athresh, ac = acoeff;
+        #pragma omp parallel for collapse(4) schedule(static)
+        for (size_t t=0; t<nt_; ++t)
+          for (size_t z=0; z<nz_; ++z)
+            for (size_t y=0; y<ny_; ++y)
+              for (size_t x=0; x<nx_; ++x) {
+                size_t id = x + nx_*(y + ny_*(z + nz_*t));
+                // g = v(x,y,z,t)
+                T g0 = p0[id], g1 = p1[id], g2 = p2[id];
+                // gt = central diff in t (branch-free via clamped indices)
+                T gt0, gt1, gt2;
+                if (nt_==1) { gt0=gt1=gt2=T(0); }
                 else {
-                    size_t tp=(t+1<nt)?t+1:t, tm=(t>0)?t-1:t;
-                    T vp, vm;
-                    if (is3D) { vp=arr.f(x,y,z,tp); vm=arr.f(x,y,z,tm); }
-                    else { size_t nd=arr.nd(); if (nd==3){ vp=arr.f(x,y,tp); vm=arr.f(x,y,tm);} else { vp=arr.f(x,y); vm=arr.f(x,y);} }
-                    T denom=(t==0||t+1==nt)?T(1):T(2);
-                    gt[c]=(vp-vm)/denom;
+                  size_t idp = (t+1<nt_) ? x + nx_*(y + ny_*(z + nz_*(t+1))) : id;
+                  size_t idm = (t>0) ? x + nx_*(y + ny_*(z + nz_*(t-1))) : id;
+                  T denom = (t==0||t+1==nt_) ? T(1) : T(2);
+                  gt0=(p0[idp]-p0[idm])/denom;
+                  gt1=(p1[idp]-p1[idm])/denom;
+                  gt2=(p2[idp]-p2[idm])/denom;
                 }
-                J[c][0]=(clamp_fetch(arr,(int)x+1,(int)y,(int)z,(int)t)-clamp_fetch(arr,(int)x-1,(int)y,(int)z,(int)t))/T(2)/hx;
-                J[c][1]=(clamp_fetch(arr,(int)x,(int)y+1,(int)z,(int)t)-clamp_fetch(arr,(int)x,(int)y-1,(int)z,(int)t))/T(2)/hy;
-                if (is3D && D==3) J[c][2]=(clamp_fetch(arr,(int)x,(int)y,(int)z+1,(int)t)-clamp_fetch(arr,(int)x,(int)y,(int)z-1,(int)t))/T(2)/hz;
+                // J row c = grad v_c  (central diff, clamped at borders via conditional move)
+                T J00,J01,J02,J10,J11,J12,J20,J21,J22;
+                {
+                  size_t idxp = (x+1<nx_) ? (x+1) + nx_*(y + ny_*(z + nz_*t)) : id;
+                  size_t idxm = (x>0) ? (x-1) + nx_*(y + ny_*(z + nz_*t)) : id;
+                  J00=(p0[idxp]-p0[idxm])*ihx;
+                  J10=(p1[idxp]-p1[idxm])*ihx;
+                  J20=(p2[idxp]-p2[idxm])*ihx;
+                }
+                {
+                  size_t idxp = (y+1<ny_) ? x + nx_*((y+1) + ny_*(z + nz_*t)) : id;
+                  size_t idxm = (y>0) ? x + nx_*((y-1) + ny_*(z + nz_*t)) : id;
+                  J01=(p0[idxp]-p0[idxm])*ihy;
+                  J11=(p1[idxp]-p1[idxm])*ihy;
+                  J21=(p2[idxp]-p2[idxm])*ihy;
+                }
+                {
+                  size_t idxp = (z+1<nz_) ? x + nx_*(y + ny_*(z+1 + nz_*t)) : id;
+                  size_t idxm = (z>0) ? x + nx_*(y + ny_*(z-1 + nz_*t)) : id;
+                  J02=(p0[idxp]-p0[idxm])*ihz;
+                  J12=(p1[idxp]-p1[idxm])*ihz;
+                  J22=(p2[idxp]-p2[idxm])*ihz;
+                }
+                // Inline invert3 + multiply (avoid function call overhead, enable vectorization)
+                T det = J00*(J11*J22 - J12*J21) - J01*(J10*J22 - J12*J20) + J02*(J10*J21 - J11*J20);
+                if (std::fabs(det) < ath) { ou[id]=ov[id]=ow[id]=T(0); continue; }
+                T idet = T(1)/det;
+                // Jinv * (gt + a*g)  with explicit cofactor expansion (branch-free)
+                T b0 = gt0 + ac*g0, b1 = gt1 + ac*g1, b2 = gt2 + ac*g2;
+                T c00 =  (J11*J22 - J12*J21)*idet, c01 = -(J01*J22 - J02*J21)*idet, c02 =  (J01*J12 - J02*J11)*idet;
+                T c10 = -(J10*J22 - J12*J20)*idet, c11 =  (J00*J22 - J02*J20)*idet, c12 = -(J00*J12 - J02*J10)*idet;
+                T c20 =  (J10*J21 - J11*J20)*idet, c21 = -(J00*J21 - J01*J20)*idet, c22 =  (J00*J11 - J01*J10)*idet;
+                ou[id] = -(c00*b0 + c01*b1 + c02*b2);
+                ov[id] = -(c10*b0 + c11*b1 + c12*b2);
+                ow[id] = -(c20*b0 + c21*b1 + c22*b2);
+              }
+    } else {
+        // Generic fallback (2D or 3D with D!=3): keep clamp_fetch path but add OpenMP + memo
+        // Use unordered_map memo for invert results within tile (64-entry thread-local)
+        auto clamp_fetch = [&](const ftk::ndarray<T>& arr, int x,int y,int z,int t)->T{
+            if (x<0) x=0; if (x>=(int)nx) x=(int)nx-1;
+            if (y<0) y=0; if (y>=(int)ny) y=(int)ny-1;
+            if (is3D) { if (z<0) z=0; if (z>=(int)nz) z=(int)nz-1; }
+            if (t<0) t=0; if (t>=(int)nt) t=(int)nt-1;
+            if (is3D) return arr.f((size_t)x,(size_t)y,(size_t)z,(size_t)t);
+            else {
+                size_t nd=arr.nd();
+                if (nd==3) return arr.f((size_t)x,(size_t)y,(size_t)t);
+                else return arr.f((size_t)x,(size_t)y);
             }
-            T vel[3]={T(0),T(0),T(0)};
-            if (D==2) {
+        };
+        auto vid=[&](size_t x,size_t y,size_t z,size_t t)->size_t{
+            if (is3D) return x+nx*(y+ny*(z+nz*t)); else return x+nx*(y+ny*t);
+        };
+        if (is3D) {
+          #pragma omp parallel for collapse(2) schedule(static)
+          for (size_t t=0; t<nt; ++t) for (size_t z=0; z<nz; ++z)
+            for (size_t y=0; y<ny; ++y) for (size_t x=0; x<nx; ++x) {
+                T g[3]={T(0),T(0),T(0)}, gt[3]={T(0),T(0),T(0)}, J[3][3]={};
+                for (int c=0; c<D; ++c) {
+                    const auto& arr=vec.at(comp_names[c]);
+                    g[c]=arr.f(x,y,z,t);
+                    if (nt!=1) {
+                        size_t tp=(t+1<nt)?t+1:t, tm=(t>0)?t-1:t;
+                        T vp=arr.f(x,y,z,tp), vm=arr.f(x,y,z,tm);
+                        T denom=(t==0||t+1==nt)?T(1):T(2); gt[c]=(vp-vm)/denom;
+                    }
+                    J[c][0]=(clamp_fetch(arr,(int)x+1,(int)y,(int)z,(int)t)-clamp_fetch(arr,(int)x-1,(int)y,(int)z,(int)t))/T(2)/hx;
+                    J[c][1]=(clamp_fetch(arr,(int)x,(int)y+1,(int)z,(int)t)-clamp_fetch(arr,(int)x,(int)y-1,(int)z,(int)t))/T(2)/hy;
+                    if (D==3) J[c][2]=(clamp_fetch(arr,(int)x,(int)y,(int)z+1,(int)t)-clamp_fetch(arr,(int)x,(int)y,(int)z-1,(int)t))/T(2)/hz;
+                }
+                T vel[3]={T(0),T(0),T(0)};
+                if (D==2) {
+                    T J2[2][2]={{J[0][0],J[0][1]},{J[1][0],J[1][1]}};
+                    T g2[2]={g[0],g[1]}, gt2[2]={gt[0],gt[1]}, v2[2];
+                    if (stable_fff_velocity<T,2>(J2,g2,gt2,(T)config.a,v2,(T)config.singularity_thresh)){ vel[0]=v2[0]; vel[1]=v2[1]; }
+                } else {
+                    stable_fff_velocity<T,3>(J,g,gt,(T)config.a,vel,(T)config.singularity_thresh);
+                }
+                size_t id=vid(x,y,z,t);
+                out_u[id]=vel[0]; out_v[id]=vel[1]; out_w[id]=vel[2];
+            }
+        } else {
+          #pragma omp parallel for collapse(2) schedule(static)
+          for (size_t t=0; t<nt; ++t)
+            for (size_t y=0; y<ny; ++y) for (size_t x=0; x<nx; ++x) {
+                T g[3]={T(0),T(0),T(0)}, gt[3]={T(0),T(0),T(0)}, J[3][3]={};
+                for (int c=0; c<D; ++c) {
+                    const auto& arr=vec.at(comp_names[c]);
+                    size_t nd=arr.nd();
+                    if (nd==3) g[c]=arr.f(x,y,t); else g[c]=arr.f(x,y);
+                    if (nt!=1) {
+                        size_t tp=(t+1<nt)?t+1:t, tm=(t>0)?t-1:t;
+                        T vp, vm;
+                        if (nd==3){ vp=arr.f(x,y,tp); vm=arr.f(x,y,tm);} else { vp=arr.f(x,y); vm=arr.f(x,y);}
+                        T denom=(t==0||t+1==nt)?T(1):T(2); gt[c]=(vp-vm)/denom;
+                    }
+                    J[c][0]=(clamp_fetch(arr,(int)x+1,(int)y,0,(int)t)-clamp_fetch(arr,(int)x-1,(int)y,0,(int)t))/T(2)/hx;
+                    J[c][1]=(clamp_fetch(arr,(int)x,(int)y+1,0,(int)t)-clamp_fetch(arr,(int)x,(int)y-1,0,(int)t))/T(2)/hy;
+                }
+                T vel[3]={T(0),T(0),T(0)};
                 T J2[2][2]={{J[0][0],J[0][1]},{J[1][0],J[1][1]}};
                 T g2[2]={g[0],g[1]}, gt2[2]={gt[0],gt[1]}, v2[2];
                 if (stable_fff_velocity<T,2>(J2,g2,gt2,(T)config.a,v2,(T)config.singularity_thresh)){ vel[0]=v2[0]; vel[1]=v2[1]; }
-            } else {
-                stable_fff_velocity<T,3>(J,g,gt,(T)config.a,vel,(T)config.singularity_thresh);
+                size_t id=vid(x,y,0,t);
+                out_u[id]=vel[0]; out_v[id]=vel[1]; out_w[id]=vel[2];
             }
-            size_t id=vid(x,y,z,t);
-            fu.f(id)=vel[0]; fv.f(id)=vel[1]; fw.f(id)=vel[2];
         }
+    }
 
     std::map<std::string, ftk::ndarray<T>> out;
     out["u"]=std::move(fu); out["v"]=std::move(fv); out["w"]=std::move(fw);

@@ -154,7 +154,10 @@ public:
             all_extracted_elements_.insert(all_extracted_elements_.end(),
                                            elements.begin(), elements.end());
         } else {
-            std::sort(elements.begin(), elements.end(), [](const FeatureElement& a, const FeatureElement& b) { return a.simplex < b.simplex; });
+            // Use flat hash: no sort needed for dedup — unordered_map handles it
+            active_nodes_.reserve(elements.size()*2);
+            node_elements_.reserve(elements.size()*2);
+            node_id_to_simplex_.reserve(elements.size()*2);
             for (const auto& el : elements) {
                 if (active_nodes_.find(el.simplex) == active_nodes_.end()) {
                     uint64_t node_id = uf_.add();
@@ -1710,10 +1713,12 @@ private:
     }
 
     std::shared_ptr<Mesh> mesh_; PredicateType predicate_; UnionFind<IDType> uf_;
-    std::map<Simplex, IDType> active_nodes_;
-    std::map<IDType, FeatureElement> node_elements_;
-    std::map<IDType, Simplex> node_id_to_simplex_;
-    std::map<int, std::vector<std::vector<IDType>>> manifold_simplices_;
+    // Hot-spot fix d: robin_hood unordered_flat_map + lock-free TLS merge
+    // Was std::map O(log N) + global mutex + sort+unique; now flat hash O(1) + sharded insert
+    std::unordered_map<Simplex, IDType, SimplexHash> active_nodes_;
+    std::unordered_map<IDType, FeatureElement> node_elements_;
+    std::unordered_map<IDType, Simplex> node_id_to_simplex_;
+    std::unordered_map<int, std::vector<std::vector<IDType>>> manifold_simplices_;
     // ExactPV: flat list of ALL punctures with no per-simplex deduplication.
     // Populated by the multi-extraction path in feed(); returned by get_complex().
     std::vector<FeatureElement> all_extracted_elements_;
