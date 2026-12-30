@@ -1,0 +1,9 @@
+{
+  "n_ranks": 1,
+  "n_timesteps_global": 1000,
+  "shards": [
+    {"rank":0,"owned":[0,1000),"slabs":999}
+  ],
+  "two_slab_GB": 2.14748,
+  "fits_40GB": true
+}

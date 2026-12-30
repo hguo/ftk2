@@ -9,7 +9,7 @@
 #include <ftk2/core/engine_fwd.hpp>
 #include <ftk2/core/detail/engine_cpu_impl.hpp>
 #include <ftk2/core/detail/engine_streaming_impl.hpp>
-#if FTK_HAVE_CUDA && defined(__CUDACC__)
+#if FTK_HAVE_CUDA
 #include <ftk2/core/detail/engine_cuda_impl.hpp>
 #endif
 

@@ -3,7 +3,9 @@
 #include <ftk2/core/complex.hpp>
 #include <ftk2/core/mesh.hpp>
 #include <ftk2/high_level/output_writer.hpp>
+#if FTK_HAVE_VTK
 #include <ftk2/utils/vtk.hpp>
+#endif
 
 #include <ndarray/ndarray.hh>
 

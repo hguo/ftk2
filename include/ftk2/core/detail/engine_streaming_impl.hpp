@@ -6,7 +6,7 @@
 namespace ftk2 {
 
 template <typename T, typename PredicateType, typename IDType>
-void SimplicialEngine<T, PredicateType, IDType>::execute_stream(ftk::stream<>& s, const std::vector<std::string>& var_names) {
+void SimplicialEngine<T, PredicateType, IDType>::execute_stream(ftk::stream<ftk::native_storage>& s, const std::vector<std::string>& var_names) {
     int n_timesteps = s.total_timesteps();
     if (n_timesteps < 2) return;
 

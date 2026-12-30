@@ -98,7 +98,7 @@ public:
     void feed(std::shared_ptr<Mesh> slab_mesh, const std::map<std::string, ftk::ndarray<T>>& data, const std::vector<std::string>& var_names = {});
 
     // Streaming API (2-timestep sliding window)
-    void execute_stream(ftk::stream<>& s, const std::vector<std::string>& var_names = {});
+    void execute_stream(ftk::stream<ftk::native_storage>& s, const std::vector<std::string>& var_names = {});
 
 #if FTK_HAVE_CUDA && defined(__CUDACC__)
     // CUDA API (regular / unstructured / extruded / streaming)

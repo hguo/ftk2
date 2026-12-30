@@ -3,6 +3,7 @@
 #include <ftk2/core/complex.hpp>
 #include <ftk2/core/mesh.hpp>
 #include <string>
+#if FTK_HAVE_VTK
 #include <vtkUnstructuredGrid.h>
 #include <vtkPolyData.h>
 #include <vtkXMLUnstructuredGridWriter.h>
@@ -17,7 +18,8 @@
 #include <vtkXMLUnstructuredGridReader.h>
 #include <vtkCell.h>
 #include <ftk2/core/unstructured_mesh.hpp>
-
+#endif // FTK_HAVE_VTK guard end for VTK headers -- close after includes but reopen for impls
+#if FTK_HAVE_VTK
 namespace ftk2 {
 
 /**
@@ -192,3 +194,4 @@ inline std::shared_ptr<UnstructuredSimplicialMesh> read_vtu(const std::string& f
 }
 
 } // namespace ftk2
+#endif // FTK_HAVE_VTK

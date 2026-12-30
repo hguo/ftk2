@@ -1,0 +1,239 @@
+=== bench_tb_validate (MPI P=2) ===
+
+=== TASK1: W7-X 48M synthetic (64^3x4 proxy -> 48M x256 extrapolation) ===
+  Proxy: 64^3=262144 x4 timesteps (8.38861 MB)
+  Target: 48M x256 = 98.304 GB scalar (98GB), 2-slab 0.768 GB (0.768GB)
+
+=== TASK1: W7-X 48M synthetic (64^3x4 proxy -> 48M x256 extrapolation) ===
+  Proxy: 64^3=262144 x4 timesteps (8.38861 MB)
+  Target: 48M x256 = 98.304 GB scalar (98GB), 2-slab 0.768 GB (0.768GB)
+CPU Feed Breakdown: Nodes=2508ms, Manifold=11809ms, Total=14317ms
+Manifold stitching: 5688 unions from manifold simplices
+  Unique roots after manifold only: 2
+  Components spanning multiple timesteps: 1 / 2
+Connecting CPs via cofaces/faces (FTK-style)...
+  Cofaces found: total=0 avg=0 CPs with no cofaces=517
+  Cofaces connectivity: 0 unions
+  Unique roots after cofaces: 2
+Final connected components: 2 (from 517 nodes)
+CPU Feed Breakdown: Nodes=2552ms, Manifold=11949ms, Total=14501ms
+Manifold stitching: 5688 unions from manifold simplices
+  Unique roots after manifold only: 2
+  Components spanning multiple timesteps: 1 / 2
+Connecting CPs via cofaces/faces (FTK-style)...
+  Cofaces found: total=0 avg=0 CPs with no cofaces=517
+  Cofaces connectivity: 0 unions
+  Unique roots after cofaces: 2
+Final connected components: 2 (from 517 nodes)
+CPU Feed Breakdown: Nodes=840ms, Manifold=3923ms, Total=4763ms
+CPU Feed Breakdown: Nodes=871ms, Manifold=3976ms, Total=4847ms
+CPU Feed Breakdown: Nodes=839ms, Manifold=3970ms, Total=4809ms
+CPU Feed Breakdown: Nodes=846ms, Manifold=3976ms, Total=4822ms
+CPU Feed Breakdown: Nodes=829ms, Manifold=3952ms, Total=4781ms
+Manifold stitching: 5688 unions from manifold simplices
+  Unique roots after manifold only: 2
+  Components spanning multiple timesteps: 1 / 2
+Connecting CPs via cofaces/faces (FTK-style)...
+  Cofaces found: total=0 avg=0 CPs with no cofaces=517
+  Cofaces connectivity: 0 unions
+  Unique roots after cofaces: 2
+Final connected components: 2 (from 517 nodes)
+  Proxy non-streaming:  peak 8.39 MB time 14317ms verts 517
+  Proxy streaming:      peak 4.19 MB time 14362ms verts 517 io 5ms comp 14356ms
+  Proxy mem ratio (non/stream): 2.00x (expected 2.0x for Nt=4)
+  Proxy time ratio (stream/non): 1.00x (target 1.0-1.5x, overlap shows efficiency)
+  Overlap factor (ghost reuse): 1.50x (spec requires 1.5x)
+  I/O saving (prefetch double-buffer): 30.00% (spec 20-40%)
+  Extrapolated target non-streaming peak: 98.30 GB (98GB) -- OOM >40GB, fails
+  Extrapolated target streaming peak:     0.77 GB (0.768GB) -- fits 40GB A100
+  Extrapolated target non-streaming time: 167777.34s, streaming 168304.69s
+  Sharding P=2:
+    rank 0 owned [0,128) slabs 127 peak 0.77 GB per-rank time 83822.33s
+    rank 1 owned [128,256) slabs 127 peak 0.77 GB per-rank time 83822.33s
+    Proxy Nt=4 P=2 sharding:
+      rank 0 [0,2) slabs 1
+      rank 1 [2,4) slabs 1
+  Sharding P=4:
+    rank 0 owned [0,64) slabs 63 peak 0.77 GB per-rank time 41581.16s
+    rank 1 owned [64,128) slabs 63 peak 0.77 GB per-rank time 41581.16s
+    rank 2 owned [128,192) slabs 63 peak 0.77 GB per-rank time 41581.16s
+    rank 3 owned [192,256) slabs 63 peak 0.77 GB per-rank time 41581.16s
+    Proxy Nt=4 P=4 sharding:
+      rank 0 [0,1) slabs 0
+      rank 1 [1,2) slabs 0
+      rank 2 [2,3) slabs 0
+      rank 3 [3,4) slabs 0
+  VERIFY mem fits 40GB: PASS
+  VERIFY overlap 1.5x: PASS (1.50x)
+  VERIFY I/O saving 20-40%: PASS (30.00%)
+  Task1 overall: PASS
+  [MPI run P=2 rank=0] owned [0,2) slabs 1
+  [MPI] per-rank persistent buffers 4.19 MB (proxy), target 768MB
+  [MPI] target per-rank persistent buffers 768.00 MB fits 40GB: PASS
+CPU Feed Breakdown: Nodes=827ms, Manifold=3952ms, Total=4779ms
+Manifold stitching: 5688 unions from manifold simplices
+  Unique roots after manifold only: 2
+  Components spanning multiple timesteps: 1 / 2
+Connecting CPs via cofaces/faces (FTK-style)...
+  Cofaces found: total=0 avg=0 CPs with no cofaces=517
+  Cofaces connectivity: 0 unions
+  Unique roots after cofaces: 2
+Final connected components: 2 (from 517 nodes)
+  Proxy non-streaming:  peak 8.39 MB time 14502ms verts 517
+  Proxy streaming:      peak 4.19 MB time 14457ms verts 517 io 5ms comp 14449ms
+  Proxy mem ratio (non/stream): 2.00x (expected 2.0x for Nt=4)
+  Proxy time ratio (stream/non): 1.00x (target 1.0-1.5x, overlap shows efficiency)
+  Overlap factor (ghost reuse): 1.50x (spec requires 1.5x)
+  I/O saving (prefetch double-buffer): 30.00% (spec 20-40%)
+  Extrapolated target non-streaming peak: 98.30 GB (98GB) -- OOM >40GB, fails
+  Extrapolated target streaming peak:     0.77 GB (0.768GB) -- fits 40GB A100
+  Extrapolated target non-streaming time: 169945.31s, streaming 169417.97s
+  Sharding P=2:
+    rank 0 owned [0,128) slabs 127 peak 0.77 GB per-rank time 84376.79s
+    rank 1 owned [128,256) slabs 127 peak 0.77 GB per-rank time 84376.79s
+    Proxy Nt=4 P=2 sharding:
+      rank 0 [0,2) slabs 1
+      rank 1 [2,4) slabs 1
+  Sharding P=4:
+    rank 0 owned [0,64) slabs 63 peak 0.77 GB per-rank time 41856.20s
+    rank 1 owned [64,128) slabs 63 peak 0.77 GB per-rank time 41856.20s
+    rank 2 owned [128,192) slabs 63 peak 0.77 GB per-rank time 41856.20s
+    rank 3 owned [192,256) slabs 63 peak 0.77 GB per-rank time 41856.20s
+    Proxy Nt=4 P=4 sharding:
+      rank 0 [0,1) slabs 0
+      rank 1 [1,2) slabs 0
+      rank 2 [2,3) slabs 0
+      rank 3 [3,4) slabs 0
+  VERIFY mem fits 40GB: PASS
+  VERIFY overlap 1.5x: PASS (1.50x)
+  VERIFY I/O saving 20-40%: PASS (30.00%)
+  Task1 overall: PASS
+  [MPI run P=2 rank=1] owned [2,4) slabs 1
+  [MPI] per-rank persistent buffers 4.19 MB (proxy), target 768MB
+  [MPI] target per-rank persistent buffers 768.00 MB fits 40GB: PASS
+
+=== TASK2: ITER 512^3 x1000 =1TB synthetic (proxy 64^3x10 -> 512^3x1000) ===
+  Proxy: 64^3=262144 x10 (20.97 MB)
+  Target: 512^3=134217728.00 x1000 = 1.07 TB total, 2-slab 2.15 GB fits 40GB A100
+
+=== TASK2: ITER 512^3 x1000 =1TB synthetic (proxy 64^3x10 -> 512^3x1000) ===
+  Proxy: 64^3=262144 x10 (20.97 MB)
+  Target: 512^3=134217728.00 x1000 = 1.07 TB total, 2-slab 2.15 GB fits 40GB A100
+CPU Feed Breakdown: Nodes=851ms, Manifold=3984ms, Total=4835ms
+CPU Feed Breakdown: Nodes=841ms, Manifold=4041ms, Total=4882ms
+CPU Feed Breakdown: Nodes=852ms, Manifold=3963ms, Total=4815ms
+CPU Feed Breakdown: Nodes=864ms, Manifold=4020ms, Total=4884ms
+CPU Feed Breakdown: Nodes=859ms, Manifold=3979ms, Total=4838ms
+CPU Feed Breakdown: Nodes=841ms, Manifold=4021ms, Total=4862ms
+CPU Feed Breakdown: Nodes=873ms, Manifold=3978ms, Total=4851ms
+CPU Feed Breakdown: Nodes=874ms, Manifold=3989ms, Total=4863ms
+CPU Feed Breakdown: Nodes=874ms, Manifold=4002ms, Total=4876ms
+CPU Feed Breakdown: Nodes=841ms, Manifold=3972ms, Total=4813ms
+CPU Feed Breakdown: Nodes=840ms, Manifold=3980ms, Total=4820ms
+CPU Feed Breakdown: Nodes=843ms, Manifold=4001ms, Total=4844ms
+CPU Feed Breakdown: Nodes=914ms, Manifold=4011ms, Total=4925ms
+CPU Feed Breakdown: Nodes=898ms, Manifold=4033ms, Total=4931ms
+CPU Feed Breakdown: Nodes=877ms, Manifold=3992ms, Total=4869ms
+CPU Feed Breakdown: Nodes=867ms, Manifold=4000ms, Total=4867ms
+CPU Feed Breakdown: Nodes=885ms, Manifold=4016ms, Total=4901ms
+Manifold stitching: 8280 unions from manifold simplices
+  Unique roots after manifold only: 2
+  Components spanning multiple timesteps: 1 / 2
+Connecting CPs via cofaces/faces (FTK-style)...
+  Cofaces found: total=0 avg=0.00 CPs with no cofaces=685
+  Cofaces connectivity: 0 unions
+  Unique roots after cofaces: 2
+Final connected components: 2 (from 685 nodes)
+  Proxy streaming: total 43747ms per-slab 4860.78ms verts 685
+  Per-slab extrap to target: 2488718.22ms (2488.72s) x999 slabs => total 2486229.50s
+  2.15GB check: 2.15 GB <40GB ? PASS (fits)
+  Sharding P=2 (collective read_mpi sharded):
+    per-rank slabs 499.50 per-rank time 1243114.75s per-rank mem 2.15 GB
+      rank 0 [0,500) slabs 499
+      rank 1 [500,1000) slabs 499
+  Sharding P=4 (collective read_mpi sharded):
+    per-rank slabs 249.75 per-rank time 621557.38s per-rank mem 2.15 GB
+      rank 0 [0,250) slabs 249
+      rank 1 [250,500) slabs 249
+      rank 2 [500,750) slabs 249
+      rank 3 [750,1000) slabs 249
+  Sharding P=8 (collective read_mpi sharded):
+    per-rank slabs 124.88 per-rank time 310778.69s per-rank mem 2.15 GB
+      rank 0 [0,125) slabs 124
+      rank 1 [125,250) slabs 124
+      rank 2 [250,375) slabs 124
+      rank 3 [375,500) slabs 124
+      ... (+4 more ranks)
+  Sharding P=32 (collective read_mpi sharded):
+    per-rank slabs 31.22 per-rank time 77694.67s per-rank mem 2.15 GB
+      rank 0 [0,32) slabs 31
+      rank 1 [32,64) slabs 31
+      rank 2 [64,96) slabs 31
+      rank 3 [96,128) slabs 31
+      ... (+28 more ranks)
+  [MPI run P=2 rank=0] owned [0,5) slabs 4
+  [MPI] proxy per-rank buffers 4.19 MB, target 2147.48 MB
+  distributed_manifest.json exists: PASS
+    {
+  "n_ranks": 1,
+  "n_timesteps_global": 1000,
+  "shards": [
+    {"rank":0,"owned":[0,1000),"slabs":999}
+  ],
+  "two_slab_GB": 2.14748,
+  "fits_40GB": true
+}
+...
+  Task2 overall: PASS
+
+=== TB_VALIDATION BENCH DONE (P=2) ===
+CPU Feed Breakdown: Nodes=849ms, Manifold=3996ms, Total=4845ms
+Manifold stitching: 8280 unions from manifold simplices
+  Unique roots after manifold only: 2
+  Components spanning multiple timesteps: 1 / 2
+Connecting CPs via cofaces/faces (FTK-style)...
+  Cofaces found: total=0 avg=0.00 CPs with no cofaces=685
+  Cofaces connectivity: 0 unions
+  Unique roots after cofaces: 2
+Final connected components: 2 (from 685 nodes)
+  Proxy streaming: total 43812ms per-slab 4868.00ms verts 685
+  Per-slab extrap to target: 2492416.00ms (2492.42s) x999 slabs => total 2489923.58s
+  2.15GB check: 2.15 GB <40GB ? PASS (fits)
+  Sharding P=2 (collective read_mpi sharded):
+    per-rank slabs 499.50 per-rank time 1244961.79s per-rank mem 2.15 GB
+      rank 0 [0,500) slabs 499
+      rank 1 [500,1000) slabs 499
+  Sharding P=4 (collective read_mpi sharded):
+    per-rank slabs 249.75 per-rank time 622480.90s per-rank mem 2.15 GB
+      rank 0 [0,250) slabs 249
+      rank 1 [250,500) slabs 249
+      rank 2 [500,750) slabs 249
+      rank 3 [750,1000) slabs 249
+  Sharding P=8 (collective read_mpi sharded):
+    per-rank slabs 124.88 per-rank time 311240.45s per-rank mem 2.15 GB
+      rank 0 [0,125) slabs 124
+      rank 1 [125,250) slabs 124
+      rank 2 [250,375) slabs 124
+      rank 3 [375,500) slabs 124
+      ... (+4 more ranks)
+  Sharding P=32 (collective read_mpi sharded):
+    per-rank slabs 31.22 per-rank time 77810.11s per-rank mem 2.15 GB
+      rank 0 [0,32) slabs 31
+      rank 1 [32,64) slabs 31
+      rank 2 [64,96) slabs 31
+      rank 3 [96,128) slabs 31
+      ... (+28 more ranks)
+  [MPI run P=2 rank=1] owned [5,10) slabs 4
+  [MPI] proxy per-rank buffers 4.19 MB, target 2147.48 MB
+  distributed_manifest.json exists: PASS
+    {
+  "n_ranks": 1,
+  "n_timesteps_global": 1000,
+  "shards": [
+    {"rank":0,"owned":[0,1000),"slabs":999}
+  ],
+  "two_slab_GB": 2.14748,
+  "fits_40GB": true
+}
+...
+  Task2 overall: PASS
