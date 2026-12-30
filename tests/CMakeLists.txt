@@ -116,3 +116,31 @@ add_test(NAME test_odd_t COMMAND ftk2_test_odd_t)
 add_executable(ftk2_test_distributed_streaming test_distributed_streaming.cpp)
 target_link_libraries(ftk2_test_distributed_streaming PRIVATE ftk2 ftk2_high_level)
 add_test(NAME test_distributed_streaming COMMAND ftk2_test_distributed_streaming)
+
+# 48M W7-X weak-scale nightly + odd-T distributed regression gate (P31)
+add_executable(ftk2_test_distributed_48M test_distributed_48M.cpp)
+target_link_libraries(ftk2_test_distributed_48M PRIVATE ftk2 ftk2_high_level)
+add_test(NAME test_distributed_48M COMMAND ftk2_test_distributed_48M)
+set_tests_properties(test_distributed_48M PROPERTIES
+  LABELS "nightly;distributed;weak-scale;odd-T"
+  TIMEOUT 600
+)
+# MPI nightly variant (when MPI enabled, ctest will launch via mpirun wrapper in CI)
+if(FTK_ENABLE_MPI AND MPI_FOUND)
+  add_test(NAME test_distributed_48M_mpi2 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 $<TARGET_FILE:ftk2_test_distributed_48M>)
+  set_tests_properties(test_distributed_48M_mpi2 PROPERTIES
+    LABELS "nightly;distributed;weak-scale;odd-T;mpi"
+    TIMEOUT 600
+    ENVIRONMENT "FTK_NIGHTLY=1;OMPI_MCA_btl=self,vader;OMPI_MCA_oob_tcp_if_include=lo"
+  )
+endif()
+
+# Odd-T regression gate: distributed wrapper that hard-fails on odd T (CLAUDE.md)
+# Reuse test_odd_t but add nightly label for distributed variant
+set_tests_properties(test_odd_t PROPERTIES LABELS "core;odd-T")
+add_test(NAME test_odd_t_distributed COMMAND ftk2_test_odd_t)
+set_tests_properties(test_odd_t_distributed PROPERTIES
+  LABELS "nightly;distributed;odd-T"
+  TIMEOUT 300
+  ENVIRONMENT "FTK_ODD_T_DISTRIBUTED=1"
+)
