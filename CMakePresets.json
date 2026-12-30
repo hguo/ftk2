@@ -1,0 +1,155 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_CXX_STANDARD": "20",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "FTK_FETCH_NDARRAY": "OFF"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release (optimized, IPO, ccache)",
+      "description": "Production build with -O3, IPO/LTO, ccache, and FetchContent ndarray fallback",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_INTERPROCEDURAL_OPTIMIZATION": "ON",
+        "FTK_ENABLE_CUDA": "OFF",
+        "FTK_ENABLE_MPI": "OFF"
+      }
+    },
+    {
+      "name": "asan",
+      "displayName": "Asan (address+undefined sanitizers)",
+      "description": "Sanitizer build for CI hardening -- detects memory errors and UB",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -g",
+        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer -g",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "FTK_ENABLE_CUDA": "OFF",
+        "FTK_ENABLE_MPI": "OFF"
+      }
+    },
+    {
+      "name": "mpi",
+      "displayName": "MPI (distributed CCL)",
+      "description": "Distributed-parallel build with MPI support (arXiv:2003.02351)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "FTK_ENABLE_MPI": "ON",
+        "FTK_ENABLE_CUDA": "OFF"
+      }
+    },
+    {
+      "name": "cuda",
+      "displayName": "CUDA (GPU acceleration)",
+      "description": "GPU-accelerated build with CUDA (regular/unstructured/extruded/streaming)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CUDA_ARCHITECTURES": "70;80;90",
+        "FTK_ENABLE_CUDA": "ON",
+        "FTK_ENABLE_MPI": "OFF"
+      }
+    },
+    {
+      "name": "cuda-mpi",
+      "displayName": "CUDA+MPI (distributed GPU)",
+      "description": "Full distributed GPU build -- CUDA streaming + MPI union-find",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CUDA_ARCHITECTURES": "70;80;90",
+        "FTK_ENABLE_CUDA": "ON",
+        "FTK_ENABLE_MPI": "ON"
+      }
+    },
+    {
+      "name": "debug",
+      "displayName": "Debug (no optimization, debug symbols)",
+      "description": "Debug build for development",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "FTK_ENABLE_CUDA": "OFF",
+        "FTK_ENABLE_MPI": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "jobs": 0
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan"
+    },
+    {
+      "name": "mpi",
+      "configurePreset": "mpi"
+    },
+    {
+      "name": "cuda",
+      "configurePreset": "cuda"
+    },
+    {
+      "name": "cuda-mpi",
+      "configurePreset": "cuda-mpi"
+    },
+    {
+      "name": "debug",
+      "configurePreset": "debug"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "stopOnFailure": false
+      }
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "mpi",
+      "configurePreset": "mpi",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "cuda",
+      "configurePreset": "cuda",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

@@ -90,7 +90,7 @@ if(FTK_ENABLE_BENCHMARKS)
 endif()
 
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_codata_compress.cu")
-    add_executable(bench_codata_compress bench_codata_compress.cu)
+    add_executable(bench_codata_compress EXCLUDE_FROM_ALL bench_codata_compress.cu)
     target_link_libraries(bench_codata_compress PRIVATE ftk2_particle ftk2)
     target_include_directories(bench_codata_compress PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
     set_target_properties(bench_codata_compress PROPERTIES CXX_STANDARD 17 CUDA_STANDARD 17)
