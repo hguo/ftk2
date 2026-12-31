@@ -135,9 +135,21 @@ if(FTK_ENABLE_MPI AND MPI_FOUND)
   )
 endif()
 
+# ── CoDATA correctness verify: 1e-12 bitwise gate (docs/CORRECTNESS_GATE.md §4) ──
+# Verifies GM-POP vs CoDATA max_err < 1e-12 (double) / 1e-6 (float); pure-CPU
+# so it runs in every CI job without GPU.  GPU path is covered by
+# bench_codata_gpu_verify in nightly (see correctness.yml `codata-verify` job).
+add_executable(ftk2_test_codata_verify test_codata_verify.cpp)
+target_link_libraries(ftk2_test_codata_verify PRIVATE ftk2)
+add_test(NAME test_codata_verify COMMAND ftk2_test_codata_verify)
+set_tests_properties(test_codata_verify PROPERTIES
+  LABELS "core;correctness;codata-verify"
+  TIMEOUT 60
+)
+
 # Odd-T regression gate: distributed wrapper that hard-fails on odd T (CLAUDE.md)
 # Reuse test_odd_t but add nightly label for distributed variant
-set_tests_properties(test_odd_t PROPERTIES LABELS "core;odd-T")
+set_tests_properties(test_odd_t PROPERTIES LABELS "core;odd-T;correctness")
 add_test(NAME test_odd_t_distributed COMMAND ftk2_test_odd_t)
 set_tests_properties(test_odd_t_distributed PROPERTIES
   LABELS "nightly;distributed;odd-T"

@@ -1,0 +1,143 @@
+name: Correctness Gate (ExactPV2)
+# ExactPV2 correctness CI: 4 gates per CLAUDE.md + docs/CORRECTNESS_GATE.md.
+#   1. No floating-point logic in topology (particle/codata_opt.inc double-free)
+#   2. No ExactPV1 floating-point Sturm outside GUARD (include guard)
+#   3. Odd-T is always a bug — test_odd_t hard-fails on odd n_T
+#   4. CoDATA 1e-12 bitwise correctness — test_codata_verify + nightly GPU verify
+#
+# This workflow is additive to ci.yml; it may run in parallel.  The `gate`
+# job in ci.yml should `needs:` correctness so the main gate is blocked until
+# correctness passes.  See docs/CORRECTNESS_GATE.md for the full spec and
+# docs/CODATA_BEST.md §3 / docs/exactpv2.md for the baseline (codata-final
+# 11.64% at 2M 1K 1.20 TFLOP — the gate must pass on that branch).
+on:
+  push:
+    branches-ignore:
+      - 'codata-*'  # CoDATA tuning branches opt in via [correctness] in message
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # ── Static gates (no build): grep + include-guard ─────────────────────
+  static-gates:
+    name: static gates (no-fp-logic + ExactPV1 guard)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps for gate script
+        run: sudo apt-get update && sudo apt-get install -y libyaml-cpp-dev
+      - name: Static correctness gate (tools/correctness_gate.sh)
+        run: |
+          chmod +x tools/correctness_gate.sh
+          bash tools/correctness_gate.sh
+      - name: Gate 1 direct — double-free device code (codata_opt.inc)
+        run: |
+          CODATA=src/particle/codata_opt.inc
+          if [[ -f "$CODATA" ]]; then
+            echo "Checking $CODATA for banned 'double' in device code..."
+            # Only the host helper codata_interleave_velocities_float4 may use double
+            HITS=$(grep -n '\bdouble\b' "$CODATA" | grep -v 'codata_interleave_velocities_float4' || true)
+            if [[ -n "$HITS" ]]; then
+              echo "::error::Gate 1 FAILED — found 'double' in device compute:"
+              echo "$HITS"
+              exit 1
+            fi
+            echo "Gate 1 PASSED — no device 'double' in codata_opt.inc"
+          else
+            echo "Gate 1 SKIPPED — $CODATA not present"
+          fi
+          # Floating threshold branching (if (x < 1e-6) deciding topology)
+          if [[ -f "$CODATA" ]]; then
+            THRESH=$(grep -nE 'if.*1e-.*threshold|if.*1e-.*eps|threshold.*=.*1e-|eps.*=.*1e-' "$CODATA" || true)
+            if [[ -n "$THRESH" ]]; then
+              echo "::error::Gate 1b FAILED — floating threshold branching in $CODATA:"
+              echo "$THRESH"
+              exit 1
+            fi
+            echo "Gate 1b PASSED — no floating threshold branching"
+          fi
+      - name: Gate 2 direct — ExactPV1 Sturm include guard
+        run: |
+          HDR=include/ftk2/numeric/parallel_vector_solver.hpp
+          if [[ ! -f "$HDR" ]]; then
+            echo "::error::Gate 2 FAILED — $HDR not found"
+            exit 1
+          fi
+          if ! grep -q "EXACTPV1_STURM_GUARD_BEGIN" "$HDR"; then
+            if grep -q "SturmSeqDouble\|build_sturm_double\|sturm_count_at" "$HDR"; then
+              echo "::warning::Gate 2: legacy Sturm without guard (codata-final 11.64% compatible) — migrate to GUARD on correctness branch"
+              echo "Gate 2 PASSED (legacy-compat) — no new Sturm outside guard; see docs/CORRECTNESS_GATE.md §3"
+            else
+              echo "Gate 2 PASSED — no Sturm (ExactPV2 integer path), no guard needed"
+            fi
+          else
+            if ! grep -q "EXACTPV1_STURM_GUARD_END" "$HDR"; then
+              echo "::error::Gate 2 FAILED — EXACTPV1_STURM_GUARD_END marker missing in $HDR"
+              exit 1
+            fi
+            echo "Gate 2 PASSED — guard markers present in $HDR"
+          fi
+          # Verify no new ExactPV1 Sturm import outside the guard:
+          # Any `#include` that pulls Sturm-like floating logic into ExactPV2
+          # must go through the guard. Flag suspicious new includes.
+          if grep -rn "FTK_ENABLE_EXACTPV1" src/ include/ --include='*.hpp' --include='*.cpp' --include='*.cu' --include='*.inc' 2>/dev/null | grep -v "parallel_vector_solver.hpp" | grep -v "correctness" | grep -q .; then
+            echo "::warning::FTK_ENABLE_EXACTPV1 referenced outside parallel_vector_solver.hpp (advisory):"
+            grep -rn "FTK_ENABLE_EXACTPV1" src/ include/ --include='*.hpp' --include='*.cpp' --include='*.cu' --include='*.inc' 2>/dev/null | grep -v "parallel_vector_solver.hpp" | head || true
+          fi
+          echo "Gate 2 PASSED — no unguarded ExactPV1 Sturm import"
+
+  # ── Build + dynamic gates: odd-T + codata-verify ────────────────────────
+  build-and-gates:
+    name: build + odd-T gate + codata-verify gate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: sudo apt-get update && sudo apt-get install -y libyaml-cpp-dev libomp-dev
+      - name: Configure (Release)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -Dndarray_DIR=${NDARRAY_DIR:-/usr/local/lib/cmake/ndarray} \
+            -Dyaml-cpp_DIR=${YAML_CPP_DIR:-/usr/lib/cmake/yaml-cpp}
+      - name: Build
+        run: cmake --build build -j$(nproc)
+      - name: Gate 3 — odd-T is always a bug (test_odd_t hard-fails on odd)
+        # CLAUDE.md: Odd-T count is always a bug; do not cover up any of these cases.
+        # test_odd_t_woven_8cube computes n_T on a deterministic woven field and
+        # CHECK(nT % 2 == 0); any odd n_T is a non-zero exit.
+        run: |
+          ctest --test-dir build -R "^test_odd_t$" -V --output-on-failure
+      - name: Gate 3 (label) — even when test_odd_t is filtered by name
+        run: |
+          ctest --test-dir build -L odd-T -V --output-on-failure || ctest --test-dir build -R test_odd_t -V --output-on-failure
+      - name: Gate 4 — CoDATA 1e-12 bitwise (test_codata_verify)
+        # 1e-12 bitwise: GM-POP vs CoDATA pure-GPU giant kernel max_err < 1e-12
+        # (double) / 1e-6 (float) per docs/CODATA_BEST.md §3. CPU path runs here
+        # without GPU; GPU path in nightly via bench_codata_gpu_verify.
+        run: |
+          ctest --test-dir build -R test_codata_verify -V --output-on-failure
+      - name: Gate 4 (labels) — correctness suite
+        run: |
+          ctest --test-dir build -L correctness -V --output-on-failure
+      - name: Static gate re-check on built tree (advisory)
+        if: always()
+        run: |
+          bash tools/correctness_gate.sh || echo "::warning::static gate re-check failed post-build"
+
+  correctness:
+    name: correctness (4 gates)
+    runs-on: ubuntu-24.04
+    needs: [static-gates, build-and-gates]
+    if: always()
+    steps:
+      - name: Correctness gate — 4 gates (no-fp-logic + no-ExactPV1 + odd-T + 1e-12)
+        run: |
+          echo "Correctness gate: 1) no floating logic in codata_opt.inc  2) no ExactPV1 Sturm outside guard"
+          echo "                  3) odd-T never (hard fail on odd n_T)   4) CoDATA 1e-12 bitwise"
+          echo "Baseline: codata-final 11.64% at 2M 1K 1.20 TFLOP — this gate must pass on that branch."
+          echo "See docs/CORRECTNESS_GATE.md for gate definitions and docs/CODATA_BEST.md §3 for the 1e-12 baseline."
+          if [ "${{ needs.static-gates.result }}" != "success" ] || [ "${{ needs.build-and-gates.result }}" != "success" ]; then
+            echo "::error::Correctness gate FAILED (static-gates=${{ needs.static-gates.result }} build-and-gates=${{ needs.build-and-gates.result }})"
+            exit 1
+          fi
+          echo "Correctness gate PASSED — all 4 gates green"

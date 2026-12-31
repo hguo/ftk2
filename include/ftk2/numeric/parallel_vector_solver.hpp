@@ -2713,9 +2713,11 @@ FTK_HOST_DEVICE inline int compare_roots_i128(const __int128* f, int df, int f_n
 }
 
 // ============================================================================
-// Sturm-Sequence Root Isolation  (Subtask 4)
+// Sturm-Sequence Root Isolation  (Subtask 4) — EXACTPV1 legacy [GUARDED]
 // ============================================================================
-//
+// EXACTPV1_STURM_GUARD_BEGIN — floating-point Sturm is ExactPV1 logic.
+// ExactPV2 must use integer PRS/resultant (docs/exactpv2.md).  See
+// docs/CORRECTNESS_GATE.md for the CI guard check.
 // where V(x) = # sign changes in (S₀(x), S₁(x), S₂(x), S₃(x)), zeros skipped.
 //
 // DERIVATION (pseudo-remainder chain for cubic):
@@ -2941,6 +2943,8 @@ FTK_HOST_DEVICE inline int isolate_cubic_roots(const double P[4],
     return n_iso;
 }
 
+// EXACTPV1_STURM_GUARD_END (cubic Sturm region)
+
 // --- 1.9  RP1 Interval Pairing ----------------------------------------------
 // Unified pairing for both 2D (n_faces=3, deg≤2) and 3D (n_faces=4, deg≤3).
 //
@@ -3118,7 +3122,9 @@ FTK_HOST_DEVICE inline int pair_punctures_rp1(
 
 // ============================================================================
 // Exact Barycentric Sign via Sturm Count on Numerator Polynomial  (Subtask 6)
+// — EXACTPV1 legacy [GUARDED]
 // ============================================================================
+// EXACTPV1_STURM_GUARD_BEGIN (deg-4 Sturm region)
 //
 // For a fixed Sturm interval [λ_lo, λ_hi] containing exactly one root λ*,
 // determine the sign of each barycentric coordinate μ_k(λ*) without any
@@ -3252,6 +3258,7 @@ FTK_HOST_DEVICE inline int sturm_count_d4(const SturmSeqDeg4& seq, double x) {
     }
     return changes;
 }
+// EXACTPV1_STURM_GUARD_END (deg-4 Sturm region)
 
 /// Named helper: multiply two degree-2 polynomials → degree-4 (__int128 version)
 FTK_HOST_DEVICE inline void mul2_poly_i128(__int128* P, __int128* Q, __int128* R) {
