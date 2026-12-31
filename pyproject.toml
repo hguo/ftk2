@@ -32,6 +32,11 @@ where = ["python"]
 [tool.setuptools.package-dir]
 "" = "python"
 
+[tool.pytest.ini_options]
+testpaths = ["python/tests"]
+pythonpath = ["python"]
+addopts = "-v"
+
 # Note: the compiled extension _ftk2 is built via CMake.
 # For a full pip build, use scikit-build-core or manual cmake step:
 #   mkdir build && cmake -Dpybind11_DIR=$(python -c "import pybind11; print(pybind11.get_cmake_dir())") -Dndarray_DIR=$NDARRAY_DIR .. && make -j

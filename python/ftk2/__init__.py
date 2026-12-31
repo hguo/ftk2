@@ -63,6 +63,19 @@ except ImportError as _e:
         raise ImportError(f"PyFTK2 native extension not available: {_import_error}")
 
 
+# Ecosystem helpers (pure-Python, always available — GPU/MPI emulation)
+try:
+    from .batch_mlerp import BatchMlerp, BatchMlerpConfig, plume_synthetic_field  # noqa: F401
+    from .distributed_streaming import (  # noqa: F401
+        TimeShardSpec,
+        PersistentDeviceBuffers,
+        simulate_distributed_streaming,
+        weak_scale_projections,
+    )
+except Exception:
+    pass
+
+
 def is_available():
     """Return True if native extension was loaded."""
     return _native_available

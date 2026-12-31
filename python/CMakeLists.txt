@@ -70,13 +70,41 @@ target_include_directories(_ftk2 PRIVATE
 
 target_compile_features(_ftk2 PRIVATE cxx_std_17)
 
-# Install the extension next to python/ftk2 package
+# ── Install: extension + pure-Python package + examples ────────────────
 install(TARGETS _ftk2
     DESTINATION python/ftk2
 )
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ftk2/__init__.py")
-    install(FILES ftk2/__init__.py DESTINATION python/ftk2)
+# Install all pure-Python sources (including new BatchMlerp / distributed streaming helpers)
+install(DIRECTORY ftk2/
+    DESTINATION python/ftk2
+    FILES_MATCHING PATTERN "*.py"
+)
+# Install tutorial-adjacent examples (codata_demo.py etc.)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/codata_demo.py")
+    install(FILES examples/codata_demo.py
+        DESTINATION python/examples
+    )
+    install(DIRECTORY examples/
+        DESTINATION python/examples
+        FILES_MATCHING PATTERN "*.py" PATTERN "*.ipynb"
+    )
 endif()
 
 message(STATUS "  Python bindings will be installed to: ${CMAKE_INSTALL_PREFIX}/python/ftk2")
+message(STATUS "  Python examples will be installed to: ${CMAKE_INSTALL_PREFIX}/python/examples")
 message(STATUS "  Disable with: cmake -DFTK_ENABLE_PYTHON=OFF")
+
+# ── pytest integration (ctest) ─────────────────────────────────────────
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_FOUND)
+    # Discover pytest; CTest runs `python -m pytest python/tests -v` from source dir.
+    # This test always runs (no native extension required) — fallback mode tested.
+    add_test(NAME test_python_pytest
+        COMMAND ${Python3_EXECUTABLE} -m pytest ${CMAKE_CURRENT_SOURCE_DIR}/tests -v
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+    set_tests_properties(test_python_pytest PROPERTIES
+        LABELS "python;ecosystem"
+        TIMEOUT 60
+    )
+endif()
