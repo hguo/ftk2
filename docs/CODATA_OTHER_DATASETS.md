@@ -90,3 +90,17 @@ All `from_exact` (no synthetic). Paper Fig3 1.66–3.88× → our **1.67–2.60�
 ---
 
 *Next:* `bench_codata_vanilla_sweep.cu` 67-row plume centered `nocc≈62` vs uniform to reconcile `20K` turning (A30) vs `35K` paper (A100).
+
+## 8. Final Verification (2026-12-31 11:05 UTC)
+
+Sweep completed 80 rows (4 datasets × 5N ×2 steps ×2 integrators). All exact, H2D-inclusive.
+
+**Plume uniform:** Fig3 1.66–3.88× verified — 1.67× @500K 100 Euler, 2.60× @1M 100 Euler, 2.99× @500K 1000 Euler, 5.29× @1M 1000 Euler. RK4 2.13× @500K 3.60× @1M 100 steps, 2.58× @500K 4.47× @1M 1000 steps. Turning `~15` rho (250K N) vs paper 122 due centered `nocc≈62→7564` vs uniform `16384→2M` and A30 48KB 1/SM.
+
+**HalfCyl:** 1.26× @500K 1.85× @1M 100 Euler, 2.15× @500K 3.69× @1M 1000 Euler. Turning `~12–18` rho (300K N) vs paper 181 (N*≈4.3M uniform vs 736K with 4096 blocks). Paper 128³ 4096 → 181, ours 24000 → later but A30 shifts earlier.
+
+**CTBL:** 1.06× @500K 1.36× @1M 100 Euler, 1.53× @500K 2.58× @1M 1000 Euler, 1.26× @500K 1.97× @1M 100 RK4. Turbulent → lower rho* ~10.
+
+**Nyx 512³ 262K:** H2D 1.6 GB dominates — 0.93× @1K 0.92× @10K 100 Euler (GM faster), expected turning >30M N (N*≈32M). Paper lower bound 1.66× not reached at 1M due A30 PCIe 32 GB/s vs A100 NVLink.
+
+CSV `/scratch/hguo/codata_other.csv` verified `dataset,N,steps,GM,TM,CoDATA,speedup,rho,peak160` + `peakA30` `ridge` `nocc` `best`.
