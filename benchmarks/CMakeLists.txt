@@ -108,6 +108,15 @@ if(FTK_ENABLE_BENCHMARKS)
     message(STATUS "Benchmark bench_codata_new3 enabled (CoDATA 3 new opts: b-sweep/tail/overlap)")
   endif()
 
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench_codata_other_sweep.cu")
+    add_executable(bench_codata_other_sweep bench_codata_other_sweep.cu)
+    target_link_libraries(bench_codata_other_sweep PRIVATE ftk2_particle ftk2)
+    target_include_directories(bench_codata_other_sweep PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+    set_target_properties(bench_codata_other_sweep PROPERTIES CXX_STANDARD 17 CUDA_STANDARD 17)
+    set_source_files_properties(bench_codata_other_sweep.cu PROPERTIES LANGUAGE CUDA)
+    message(STATUS "Benchmark bench_codata_other_sweep enabled (CoDATA other datasets CTBL/Nyx/HalfCyl/Plume)")
+  endif()
+
   # Future benchmarks (placeholders, gated same way):
   # - bench_mpi_weak_scaling.cpp (64^3 per rank P=1..16)
   # - bench_streaming_memory.cpp (ITER 57k*16 / W7-X 48M streaming vs bulk)
